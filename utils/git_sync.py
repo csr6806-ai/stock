@@ -65,7 +65,7 @@ def git(*args: str, timeout: float = 60, check: bool = True) -> subprocess.Compl
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C.UTF-8"}
     proc = subprocess.run(
         [git_exe(), "-c", "core.quotepath=false", *args], cwd=ROOT, capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=timeout, env=env,
+        encoding="utf-8", errors="replace", timeout=timeout, env=env, stdin=subprocess.DEVNULL,
     )
     if check and proc.returncode != 0:
         raise GitError((proc.stderr or proc.stdout).strip() or f"git {args[0]} 실패 (코드 {proc.returncode})")
@@ -213,7 +213,13 @@ def _sync(message: str | None, *, push: bool) -> SyncResult:
         commit = git("rev-parse", "--short", "HEAD").stdout.strip()
     if not push:
         return SyncResult(True, f"[Git Sync] 커밋 {commit} (push 생략) · 파일 {len(files)}개", commit, files)
-    proc = git("push", "-u", "origin", BRANCH, timeout=PUSH_TIMEOUT_SEC, check=False)
+    try:
+        proc = git("push", "-u", "origin", BRANCH, timeout=PUSH_TIMEOUT_SEC, check=False)
+    except subprocess.TimeoutExpired:
+        # 인증 도우미(GCM)가 출력 파이프를 붙잡아 끝나지 않아도 push 자체는 끝났을 수 있다 → 원격 추적 브랜치로 확인
+        if not _pushed_to_remote():
+            raise
+        proc = subprocess.CompletedProcess([], 0, "", "")
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout).strip()
         hint = _auth_hint(err)
@@ -226,6 +232,13 @@ def _sync(message: str | None, *, push: bool) -> SyncResult:
     detail = f"\n- 커밋 {head} · 파일 {len(files)}개" + (f" · 미전송 커밋 {len(unpushed)}건 포함" if unpushed and not files else "")
     detail += f"\n- {message or default_message()}" if files else ""
     return SyncResult(True, SUCCESS_TEXT + detail, head, files, pushed=True)
+
+
+def _pushed_to_remote() -> bool:
+    """로컬 origin/main 이 HEAD 와 같으면 push 완료 (push 성공 시에만 갱신되는 원격 추적 브랜치)."""
+    head = git("rev-parse", "HEAD", check=False).stdout.strip()
+    remote = git("rev-parse", f"origin/{BRANCH}", check=False).stdout.strip()
+    return bool(head) and head == remote
 
 
 def _unpushed_commits() -> list[str]:

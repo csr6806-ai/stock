@@ -57,6 +57,23 @@ class CommandTest(unittest.TestCase):
             result = gs.sync(notify=False)
         self.assertEqual((result.ok, result.message), (True, "수정된 파일이 없습니다."))
 
+    def test_push_timeout_but_remote_updated_is_success(self) -> None:
+        import subprocess
+
+        def fake_git(*args, **kw):
+            if args[0] == "push":
+                raise subprocess.TimeoutExpired("git push", 180)
+            return subprocess.CompletedProcess([], 0, "abc1234\n", "")
+
+        with mock.patch.object(gs, "ensure_repo", return_value=[]), \
+                mock.patch.object(gs, "changed_files", return_value=[]), \
+                mock.patch.object(gs, "_unpushed_commits", return_value=["abc1234"]), \
+                mock.patch.object(gs, "_pushed_to_remote", return_value=True), \
+                mock.patch.object(gs, "git", side_effect=fake_git):
+            result = gs.sync(notify=False)
+        self.assertTrue(result.pushed)
+        self.assertTrue(result.message.startswith(gs.SUCCESS_TEXT))
+
     def test_blocked_commit_is_reset(self) -> None:
         calls = []
         with mock.patch.object(gs, "ensure_repo", return_value=[]), \
