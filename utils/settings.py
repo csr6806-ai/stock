@@ -360,6 +360,12 @@ def get_daily_briefing() -> dict:
     return _merged_block("daily_briefing")
 
 
+def get_git_sync_time() -> str:
+    """매일 GitHub 자동 업로드 시각 (HH:MM, 주말 포함). git_sync.enabled=false 면 빈 문자열."""
+    cfg = _merged_block("git_sync")
+    return str(cfg.get("time") or "").strip() if cfg.get("enabled", True) else ""
+
+
 def get_watch_real_schedule() -> dict[str, list[str]]:
     """장중 타사 계좌 정기 점검 {계좌: [HH:MM, …]} (watch real {계좌} 자동 실행). enabled=false 면 빈 dict."""
     cfg = _merged_block("watch_real_schedule")

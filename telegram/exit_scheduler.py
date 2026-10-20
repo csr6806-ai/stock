@@ -7,6 +7,7 @@
   daily_briefing.time(기본 10:00)                 : AI 시스템 점검 브리핑 (telegram/daily_reviewer.py, 로그인 불필요)
   watch_real_schedule.accounts                    : 타사 계좌 정기 점검 — watch real {계좌} 자동 실행
                                                    (기본 한투 10:00·12:00·14:00 · 삼증 11:00·13:00·15:00)
+  git_sync.time(기본 00:00, 주말 포함 매일)        : GitHub 자동 업로드 (utils/git_sync.py) — 변경 있을 때만 커밋·푸시·알림
 매도 진단·성과 갱신·타사 계좌 점검은 로그인 세션이 없거나 장 시간(mkhr)이 아니면 그 회차는 건너뛴다.
 """
 
@@ -16,7 +17,13 @@ import threading
 from datetime import datetime
 
 from telegram.tel_send import send_message
-from utils.settings import get_auto_sell_settings, get_daily_briefing, get_recm_perf_time, get_watch_real_schedule
+from utils.settings import (
+    get_auto_sell_settings,
+    get_daily_briefing,
+    get_git_sync_time,
+    get_recm_perf_time,
+    get_watch_real_schedule,
+)
 
 _stop_event = threading.Event()
 _thread: threading.Thread | None = None
@@ -92,6 +99,15 @@ def _run_watch_real(account: str, hhmm: str) -> None:
         send_message(f"[정기 계좌 점검 {hhmm} · {account}] {reply}")
 
 
+def _run_git_sync() -> None:
+    """매일 GitHub 자동 업로드 — 변경이 있을 때만 커밋·푸시하고 결과(성공·실패)를 텔레그램으로. 변경 없으면 조용히 넘어감."""
+    from utils.git_sync import NO_CHANGES_TEXT, default_message, sync
+
+    message = default_message().replace("auto: sync", "auto: daily sync", 1)
+    result = sync(message, notify=True)
+    print(f"[exit_scheduler] GitHub 자동 업로드: {result.message if result.message != NO_CHANGES_TEXT else '변경 없음'}", flush=True)
+
+
 def _run_daily_briefing() -> None:
     """AI 시스템 점검 브리핑 — Gemini·로컬 기록만 쓰므로 로그인·장 시간과 무관하게 실행."""
     from telegram.daily_reviewer import run_daily_briefing
@@ -113,9 +129,10 @@ def _loop() -> None:
             perf_time = get_recm_perf_time() if weekday else ""
             real_schedule = get_watch_real_schedule() if weekday else {}
             briefing = get_daily_briefing()
+            git_time = get_git_sync_time()
         except Exception as exc:
             print(f"[exit_scheduler] 설정 읽기 실패: {exc}", flush=True)
-            schedule, perf_time, real_schedule, briefing = [], "", {}, {}
+            schedule, perf_time, real_schedule, briefing, git_time = [], "", {}, {}, ""
         jobs = [(t, "sell", _run_sell_diagnosis, (t,)) for t in schedule]
         jobs += [
             (t, f"real-{account}", _run_watch_real, (account, t))
@@ -126,6 +143,8 @@ def _loop() -> None:
             jobs.append((perf_time, "perf", _run_recm_perf, ()))
         if briefing.get("enabled") and briefing.get("time") and (weekday or briefing.get("weekends", True)):
             jobs.append((str(briefing["time"]), "briefing", _run_daily_briefing, ()))
+        if git_time:
+            jobs.append((git_time, "gitsync", _run_git_sync, ()))
         for at, kind, fn, args in jobs:
             key = f"{today} {at} {kind}"
             if hhmm == at and key not in _done:

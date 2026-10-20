@@ -219,6 +219,7 @@
 - **보안 2중 차단:** ① `.gitignore` — `config/config.py`·`appkey.txt`·`app_secret.txt`·`.env`·`*.xlsx/xls/csv`·`logs/`·`*.bak`·`config/data/*`(기본값 `settings-default.json`·`sector_map.json`·`event_calendar.json` 만 추적)·계좌 초기화 스크립트·토큰 테스트 스크립트 ② 커밋 직전 검사 — 민감 파일 이름 · 텔레그램 토큰/Google·OpenAI 키 형태 · **config.py 의 실제 시크릿 값**이 들어간 파일이 있으면 스테이징을 되돌리고 중단 (사유에는 파일 이름만)
 - **인증:** Git Credential Manager — 첫 push 때 브라우저로 GitHub 로그인 1회, 이후 자동. 실패하면 PC 터미널에서 `python scripts/git_sync.py` 를 직접 실행해 로그인
 - push 가 실패해도 커밋은 로컬에 남고, 다음 `gitpush` 때 미전송 커밋까지 함께 올린다
+- **매일 자동 업로드:** 주말 포함 매일 **00:00** (`settings.json` `git_sync`: `{"enabled": true, "time": "00:00"}`) — 변경이 있을 때만 `auto: daily sync source code …` 로 커밋·푸시하고 결과를 텔레그램으로, 변경이 없으면 알림 없음 (스케줄러: `telegram/exit_scheduler.py`)
 
 #### `변경이력` (`changelog`)
 

@@ -156,6 +156,10 @@
     "loss_reentry_days": 2
   },
   "recm_perf_time": "16:10",
+  "git_sync": {
+    "enabled": true,
+    "time": "00:00"
+  },
   "watch_real_schedule": {
     "enabled": true,
     "accounts": {
