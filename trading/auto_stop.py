@@ -1,0 +1,559 @@
+"""자동 청산 감시 큐 — 손절·1/2차 익절·동적 트레일링 (trading/exit_policy.py 정책).
+
+매수 주문이 접수되면(auto buy·watch buy·텔레그램 buy·jggs·패닉 추매) 종목별 청산 계획과 함께
+config/data/auto_stops.json 에 등록된다. exit_policy.cover_all_holdings 가 켜져 있으면 감시 시작 시와
+SYNC_SEC 마다 잔고를 대조해 등록 안 된 보유 종목(블랙리스트 제외)도 평단 기준으로 자동 등록한다.
+장 시간(mkhr) 동안 POLL_INTERVAL_SEC 마다 kt00004 보유 현재가를 한 번에 조회해
+
+  하한선(평단 −7%) 이하            → 확인 없이 즉시 등록 수량 전량 시장가 매도
+  손절가 이하 (장 초반 09:10 전 유예) → confirm_sec(60초) 연속 이탈 확인 후 전량 시장가 매도
+  1차 익절가 이상 (stage 0)        → 기준 수량 1/3 매도, 손절가를 본전(평단 +0.3%)으로 올리고 트레일링 시작
+  2차 익절가 이상 (stage 1)        → 기준 수량 1/3 매도 (최소 1주는 남김), 잔량은 트레일링
+  stage ≥ 1                      → 손절가 = max(현 손절가, 본전, 고점 × (1 − 동적 트레일링 폭)) 로 래칫 상향
+
+  pending : 접수 후 아직 보유에 안 잡힘 → 체결되면 held 로 전환, 등록일이 지나도록 미체결이면 해제
+  held    : 보유 중 → 위 규칙으로 매도 / 다른 경로로 전량 매도돼 보유에서 사라지면 해제
+
+WebSocket 0B 시세 구독은 trst 가 단독 사용하므로 REST 폴링으로 감시한다.
+이 큐에 있는 종목은 stls(익절·손절)·trst(트레일링) 감시에서 제외해 이중 매도를 막는다.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from dataclasses import asdict, dataclass, fields
+from datetime import datetime
+from pathlib import Path
+
+from telegram.tel_send import send_message
+from trading import exit_policy
+from utils.stock_blacklist import normalize_stk_cd
+
+POLL_INTERVAL_SEC = 3
+SELL_RETRY_SEC = 30
+SYNC_SEC = 60
+STRATEGY_TAG = "auto_stop"
+STATUS_PENDING = "pending"
+STATUS_HELD = "held"
+
+_FILE = Path(__file__).resolve().parent.parent / "config" / "data" / "auto_stops.json"
+_lock = threading.RLock()
+_thread: threading.Thread | None = None
+_last_sync = 0.0
+
+
+@dataclass
+class StopEntry:
+    stk_cd: str
+    stk_nm: str
+    qty: int
+    stop_price: int
+    entry_price: int
+    ord_no: str
+    registered_at: str
+    status: str = STATUS_PENDING
+    retry_at: float = 0.0
+    hard_floor: int = 0
+    tp1: int = 0
+    tp2: int = 0
+    stage: int = 0  # 0 = 익절 전 · 1 = 1차 익절(본전 손절·트레일링) · 2 = 2차 익절
+    base_qty: int = 0  # 익절 1/3 계산 기준 수량
+    high_water: int = 0
+    atr_pct: float = 0.0
+    breach_at: float = 0.0  # 손절가 첫 이탈 시각 (확인 대기)
+    source: str = ""  # auto_buy · telegram · jggs · sync 등
+
+    @property
+    def label(self) -> str:
+        return f"{self.stk_nm}({self.stk_cd})"
+
+    @property
+    def stage_text(self) -> str:
+        return ("익절 전", "1차 익절 완료·트레일링", "2차 익절 완료·트레일링")[min(self.stage, 2)]
+
+
+_FIELD_NAMES = {f.name for f in fields(StopEntry)}
+
+
+def _load() -> dict[str, StopEntry]:
+    if not _FILE.exists():
+        return {}
+    try:
+        data = json.loads(_FILE.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+    entries: dict[str, StopEntry] = {}
+    for raw in data.get("items", []) if isinstance(data, dict) else []:
+        try:
+            entry = StopEntry(**{k: v for k, v in raw.items() if k in _FIELD_NAMES})
+        except TypeError:
+            continue
+        entries[entry.stk_cd] = entry
+    return entries
+
+
+def _save(entries: dict[str, StopEntry]) -> None:
+    _FILE.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"items": [asdict(e) for e in entries.values()]}
+    _FILE.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _apply_plan(entry: StopEntry, plan: exit_policy.ExitPlan) -> None:
+    entry.stop_price = plan.stop
+    entry.hard_floor = plan.hard_floor
+    entry.tp1, entry.tp2 = plan.tp1, plan.tp2
+    entry.atr_pct = plan.atr_pct
+    entry.stage, entry.high_water, entry.breach_at = 0, 0, 0.0
+
+
+def _current_host() -> str | None:
+    from utils import session
+
+    return session.get_host_url()
+
+
+def register_stop(
+    stk_cd: str,
+    stk_nm: str,
+    qty: int,
+    stop_price: int,
+    entry_price: int,
+    ord_no: str,
+    *,
+    plan_target: int = 0,
+    atr_pct: float | None = None,
+    source: str = "",
+) -> StopEntry:
+    """매수 접수 즉시 호출. 같은 종목이 이미 있으면 수량을 합치고 청산 계획을 새 평단으로 다시 잡는다.
+    stop_price = 추천 계획 손절가(없으면 0) — 정책 손절가와 비교해 높은 쪽을 쓴다."""
+    code = normalize_stk_cd(stk_cd)
+    if atr_pct is None:
+        host = _current_host()
+        atr_pct = exit_policy.load_atr_pct(host, code) if host else None
+    plan = exit_policy.build_plan(entry_price, atr_pct, plan_stop=stop_price, plan_target=plan_target)
+    entry = StopEntry(
+        stk_cd=code,
+        stk_nm=stk_nm,
+        qty=qty,
+        stop_price=plan.stop,
+        entry_price=entry_price,
+        ord_no=ord_no,
+        registered_at=datetime.now().isoformat(timespec="seconds"),
+        source=source,
+    )
+    _apply_plan(entry, plan)
+    with _lock:
+        entries = _load()
+        prev = entries.get(code)
+        if prev:
+            entry.qty += prev.qty
+            entry.status = prev.status
+        entry.base_qty = entry.qty
+        entries[code] = entry
+        _save(entries)
+    ensure_running()
+    return entry
+
+
+def register_order_fill(
+    host: str, stk_cd: str, stk_nm: str, qty: int, price: int, ord_no: str, *, source: str
+) -> StopEntry | None:
+    """텔레그램·jggs 등 일반 매수 접수 직후 호출. 보유 중이면 예상 새 평단 기준으로 계획을 다시 잡는다."""
+    from trading.portfolio_manager import try_portfolio
+    from utils.stock_blacklist import is_blacklisted
+
+    code = normalize_stk_cd(stk_cd)
+    if qty <= 0 or price <= 0 or is_blacklisted(code):
+        return None
+    portfolio = try_portfolio(host)
+    pos = portfolio.position(code) if portfolio else None
+    entry_price, stop_qty = price, qty
+    if pos is not None and pos.qty > 0 and pos.avg_price > 0:
+        entry_price = (pos.qty * pos.avg_price + qty * price) // (pos.qty + qty)
+        if code not in registered_codes():
+            stop_qty = pos.qty + qty
+    return register_stop(code, stk_nm or code, stop_qty, 0, entry_price, ord_no, source=source)
+
+
+def remove_stop(stk_cd: str) -> StopEntry | None:
+    code = normalize_stk_cd(stk_cd)
+    with _lock:
+        entries = _load()
+        entry = entries.pop(code, None)
+        if entry:
+            _save(entries)
+    return entry
+
+
+def restore_stop(entry: StopEntry) -> None:
+    """remove_stop 으로 꺼낸 항목을 그대로 되돌린다 (다른 경로 매도 실패 시)."""
+    with _lock:
+        entries = _load()
+        entries.setdefault(entry.stk_cd, entry)
+        _save(entries)
+    ensure_running()
+
+
+def list_stops() -> list[StopEntry]:
+    with _lock:
+        return list(_load().values())
+
+
+def registered_codes() -> set[str]:
+    with _lock:
+        return set(_load())
+
+
+def _notify(text: str) -> None:
+    print(text, flush=True)
+    try:
+        send_message(text)
+    except Exception as exc:
+        print(f"[auto_stop] 텔레그램 전송 실패: {exc}", flush=True)
+
+
+def _abs_int(raw) -> int:
+    text = str(raw or "").replace(",", "").strip().lstrip("+-")
+    try:
+        return int(float(text)) if text else 0
+    except ValueError:
+        return 0
+
+
+@dataclass
+class Held:
+    qty: int
+    price: int
+    avg: int = 0
+    name: str = ""
+
+
+def _fetch_holdings(host: str) -> dict[str, Held]:
+    from api.kt00004 import fn_kt00004
+    from utils.account import get_api_account_number
+    from utils.kt00004_fields import holdings_rows
+
+    result = fn_kt00004(host, get_api_account_number())
+    if result.get("return_code") not in (0, "0", None):
+        raise RuntimeError(f"계좌 조회 실패: {result.get('return_msg')}")
+    out: dict[str, Held] = {}
+    for row in holdings_rows(result):
+        code = normalize_stk_cd(str(row.get("stk_cd", "")))
+        if code:
+            out[code] = Held(
+                _abs_int(row.get("rmnd_qty")),
+                _abs_int(row.get("cur_prc")),
+                _abs_int(row.get("avg_prc") or row.get("buy_uv")),
+                str(row.get("stk_nm") or "").strip(),
+            )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 판단 (순수 함수 — 테스트 대상)
+# ---------------------------------------------------------------------------
+
+
+def decide(entry: StopEntry, price: int, held_qty: int, now: float, opening: bool, cfg: dict | None = None):
+    """엔트리 상태를 갱신하고 (사유, 수량) 또는 None 을 돌려준다.
+    사유: hard(하한선) · stop(손절) · trail(트레일링·본전) · tp1 · tp2. tp 수량 0 = 매도 없이 단계만 올림."""
+    qty = min(entry.qty, held_qty)
+    if qty <= 0 or price <= 0:
+        return None
+    if entry.hard_floor and price <= entry.hard_floor:
+        return "hard", qty
+    if entry.stage >= 1:
+        entry.high_water = max(entry.high_water, price)
+        ratchet = max(
+            exit_policy.trail_stop(entry.high_water, entry.entry_price, entry.atr_pct, cfg),
+            exit_policy.breakeven(entry.entry_price, cfg),
+        )
+        entry.stop_price = max(entry.stop_price, ratchet)
+    if price <= entry.stop_price:
+        if opening:
+            entry.breach_at = 0.0
+            return None
+        if not entry.breach_at:
+            entry.breach_at = now
+            return None
+        if now - entry.breach_at < exit_policy.confirm_sec(cfg):
+            return None
+        return ("trail" if entry.stage >= 1 else "stop"), qty
+    entry.breach_at = 0.0
+    third = max(1, (entry.base_qty or qty) // 3)
+    if entry.stage == 0 and entry.tp1 and price >= entry.tp1:
+        return "tp1", (min(third, qty - 1) if qty >= 2 else 0)
+    if entry.stage == 1 and entry.tp2 and price >= entry.tp2:
+        return "tp2", (min(third, qty - 1) if qty >= 2 else 0)
+    return None
+
+
+_REASONS = {
+    "hard": "하한선 이탈 즉시 손절",
+    "stop": "손절가 이탈 (60초 확인)",
+    "trail": "트레일링·본전 손절가 이탈 (60초 확인)",
+    "tp1": "1차 익절",
+    "tp2": "2차 익절",
+}
+
+
+def _sell(host: str, entry: StopEntry, qty: int, price: int, held_qty: int, reason: str) -> bool:
+    from api.kt10001 import fn_kt10001
+    from trading.trade_log import register_order
+    from trading.safety_guard import record_trade_result
+    from utils.sell_cooldown import record_loss_sell, record_sell
+    from utils.trade_strategy import strategy_scope
+
+    full = reason in ("hard", "stop", "trail")
+    try:
+        with strategy_scope(STRATEGY_TAG):
+            register_order(
+                entry.stk_cd, "sell", strategy=STRATEGY_TAG, qty=qty, stk_nm=entry.stk_nm,
+                reason=f"{_REASONS.get(reason, reason)} · 현재가 {price:,}원 · 손절가 {entry.stop_price:,}원",
+            )
+            result = fn_kt10001(host, entry.stk_cd, qty)
+    except Exception as exc:
+        _notify(f"[ERR] 자동 청산 {entry.label} 매도 주문 오류: {exc} ({SELL_RETRY_SEC}초 후 재시도)")
+        return False
+    if result.get("return_code") not in (0, "0", None):
+        _notify(
+            f"[ERR] 자동 청산 {entry.label} 매도 실패: {result.get('return_msg', '알 수 없는 오류')} "
+            f"({SELL_RETRY_SEC}초 후 재시도)"
+        )
+        return False
+    record_sell(entry.stk_cd)
+    if price < entry.entry_price:
+        record_loss_sell(entry.stk_cd)
+    record_trade_result(entry.stk_cd, loss=price < entry.entry_price)
+    from trading.fractional_manager import MAX_STEP, manager as fractional
+
+    ord_no = str(result.get("ord_no") or "-")
+    if full:
+        fractional.register_sell(
+            entry.stk_cd, entry.stk_nm, ord_no, qty,
+            to_step=MAX_STEP, held_before=held_qty, full=True, create=False,
+        )
+    else:
+        fractional.register_sell(
+            entry.stk_cd, entry.stk_nm, ord_no, qty,
+            to_step=entry.stage + 1, held_before=held_qty, base_qty=entry.base_qty, create=True,
+        )
+    ret = (price / entry.entry_price - 1) * 100 if entry.entry_price else 0.0
+    level = {
+        "hard": f"하한선 {entry.hard_floor:,}원",
+        "tp1": f"1차 익절가 {entry.tp1:,}원",
+        "tp2": f"2차 익절가 {entry.tp2:,}원",
+    }.get(reason, f"손절가 {entry.stop_price:,}원")
+    left = f" · 잔량 {held_qty - qty:,}주 계속 감시" if not full and held_qty > qty else ""
+    _notify(
+        "\n".join([
+            "====================",
+            f"[1] 자동 청산 ({_REASONS[reason]})",
+            "====================",
+            f"* 종목: {entry.label}",
+            f"* 현재가: {price:,}원 / 기준: {level}",
+            f"* 평단 대비: {ret:+.1f}%",
+            f"* 매도 수량: {qty:,}주 (시장가 · 주문번호 {ord_no}){left}",
+        ])
+    )
+    return True
+
+
+def _advance_stage(entry: StopEntry, price: int) -> None:
+    """익절 단계 상향: 본전 손절 + 트레일링 시작."""
+    entry.stage += 1
+    entry.high_water = max(entry.high_water, price)
+    entry.stop_price = max(entry.stop_price, exit_policy.breakeven(entry.entry_price))
+
+
+# ---------------------------------------------------------------------------
+# 전 보유 종목 동기화
+# ---------------------------------------------------------------------------
+
+
+def _sync(host: str, entries: dict[str, StopEntry], holdings: dict[str, Held]) -> bool:
+    """등록 안 된 보유 종목을 평단 기준 정책으로 등록. 이미 손절선 아래면 현재가 기준으로 다시 잡고 알림."""
+    from utils.stock_blacklist import is_blacklisted
+
+    changed = False
+    for code, h in holdings.items():
+        if h.qty <= 0 or is_blacklisted(code):
+            continue
+        entry = entries.get(code)
+        if entry is not None:
+            if entry.status == STATUS_HELD and h.qty > entry.qty:
+                entry.qty = h.qty
+                changed = True
+            continue
+        if h.avg <= 0:
+            continue
+        atr = exit_policy.load_atr_pct(host, code)
+        plan = exit_policy.build_plan(h.avg, atr)
+        note = ""
+        if 0 < h.price <= plan.stop:
+            plan_now = exit_policy.build_plan(h.price, atr)
+            plan.stop, plan.hard_floor = plan_now.stop, plan_now.hard_floor
+            note = (
+                f"\n> 이미 평단 기준 손절선 아래({(h.price / h.avg - 1) * 100:+.1f}%)라 즉시 매도하지 않고 "
+                "현재가 기준으로 손절을 다시 잡았습니다. auto sell 진단을 권장합니다."
+            )
+        entry = StopEntry(
+            code, h.name or code, h.qty, plan.stop, h.avg, "-",
+            datetime.now().isoformat(timespec="seconds"), STATUS_HELD, source="sync",
+        )
+        _apply_plan(entry, plan)
+        entry.base_qty = h.qty
+        entries[code] = entry
+        changed = True
+        _notify(
+            "\n".join([
+                "====================",
+                "[1] 자동 청산 등록 (Auto Stop)",
+                "====================",
+                f"* 종목: {entry.label}",
+                f"* 보유 수량: {h.qty:,}주",
+                f"* 평단: {h.avg:,}원",
+                f"* 계획: {plan.summary}",
+            ]) + note
+        )
+    return changed
+
+
+def _check_once() -> None:
+    global _last_sync
+    from utils.market_hours import is_market_open
+    from utils.settings import get_exit_policy
+    from utils import session
+
+    host = session.get_host_url()
+    if not host or not session.is_logged_in() or not is_market_open():
+        return
+    cfg = get_exit_policy()
+    cover_all = bool(cfg.get("cover_all_holdings", True))
+    with _lock:
+        entries = _load()
+        if not entries and not cover_all:
+            return
+        holdings = _fetch_holdings(host)
+        changed = False
+        if cover_all and time.monotonic() - _last_sync >= SYNC_SEC:
+            _last_sync = time.monotonic()
+            changed = _sync(host, entries, holdings)
+        today = datetime.now().date().isoformat()
+        now = time.time()
+        opening = exit_policy.in_open_guard(cfg=cfg)
+        for code, entry in list(entries.items()):
+            h = holdings.get(code, Held(0, 0))
+            if h.qty <= 0:
+                if entry.status == STATUS_HELD:
+                    del entries[code]
+                    changed = True
+                    _notify(f"[자동 청산] {entry.label} 보유 해제 확인 → 감시 종료")
+                elif entry.registered_at[:10] < today:
+                    del entries[code]
+                    changed = True
+                    _notify(f"[자동 청산] {entry.label} 접수 후 체결되지 않아 감시 해제")
+                continue
+            if entry.status == STATUS_PENDING:
+                entry.status = STATUS_HELD
+                changed = True
+                print(f"[auto_stop] {entry.label} 체결 확인 {h.qty}주 · 손절가 {entry.stop_price:,}", flush=True)
+            if not entry.tp1:
+                atr = exit_policy.load_atr_pct(host, code)
+                _apply_plan(entry, exit_policy.build_plan(entry.entry_price, atr, plan_stop=entry.stop_price))
+                entry.base_qty = entry.base_qty or entry.qty
+                changed = True
+            if entry.retry_at > now:
+                continue
+            before = (entry.stop_price, entry.high_water, entry.breach_at)
+            action = decide(entry, h.price, h.qty, now, opening, cfg)
+            if before != (entry.stop_price, entry.high_water, entry.breach_at):
+                changed = True
+            if action is None:
+                continue
+            reason, qty = action
+            changed = True
+            if reason in ("tp1", "tp2") and qty <= 0:
+                _advance_stage(entry, h.price)
+                _notify(
+                    f"{_REASONS[reason]} 도달 {entry.label} — 보유 1주라 매도 없이 손절가를 본전 "
+                    f"{entry.stop_price:,}원으로 올리고 트레일링 시작"
+                )
+                continue
+            if not _sell(host, entry, qty, h.price, h.qty, reason):
+                entry.retry_at = now + SELL_RETRY_SEC
+                continue
+            if reason in ("tp1", "tp2"):
+                entry.qty -= qty
+                _advance_stage(entry, h.price)
+            else:
+                del entries[code]
+        if changed:
+            _save(entries)
+
+
+def _run() -> None:
+    print(f"[auto_stop] 자동 청산 감시 시작 ({POLL_INTERVAL_SEC}초 주기)", flush=True)
+    while True:
+        try:
+            _check_once()
+        except Exception as exc:
+            print(f"[auto_stop] 감시 중 오류 (계속): {exc}", flush=True)
+        time.sleep(POLL_INTERVAL_SEC)
+
+
+def ensure_running() -> None:
+    global _thread
+    with _lock:
+        if _thread is not None and _thread.is_alive():
+            return
+        _thread = threading.Thread(target=_run, name="auto_stop", daemon=True)
+        _thread.start()
+
+
+def refresh_final_levels(cfg: dict | None = None) -> int:
+    """이미 감시 중인 종목의 하한선·2차(최종) 익절가를 현재 정책(hard_floor_pct·final_take_pct)으로 다시 맞춘다.
+    손절가·1차 익절가·진행 단계는 그대로. 하한선은 더 느슨해지는 쪽(낮은 값)만 반영 — 손절가 아래로 다시 잡은 종목은 유지.
+    2차 익절은 아직 닿지 않은 종목(stage ≤ 1)만. 반환: 바뀐 종목 수."""
+    from utils.settings import get_exit_policy
+
+    cfg = cfg or get_exit_policy()
+    changed = 0
+    with _lock:
+        entries = _load()
+        for e in entries.values():
+            if e.entry_price <= 0:
+                continue
+            floor = exit_policy.hard_floor_price(e.entry_price, e.stop_price, cfg)
+            floor = min(e.hard_floor, floor) if e.hard_floor else floor
+            tp2 = e.tp2
+            if e.stage <= 1:
+                tp2 = exit_policy.final_take_price(e.entry_price, e.tp1, cfg) or e.tp2
+            if (floor, tp2) != (e.hard_floor, e.tp2):
+                e.hard_floor, e.tp2 = floor, tp2
+                changed += 1
+        if changed:
+            _save(entries)
+    return changed
+
+
+def resume_auto_stops() -> str | None:
+    """프로그램 시작 시 감시 재개 후 안내 문자열 (전 보유 감시가 켜져 있으면 등록 종목이 없어도 시작)."""
+    from utils.settings import get_exit_policy
+
+    refreshed = refresh_final_levels()
+    entries = list_stops()
+    cover_all = bool(get_exit_policy().get("cover_all_holdings", True))
+    if not entries and not cover_all:
+        return None
+    ensure_running()
+    if not entries:
+        return "[OK] 자동 청산 감시 시작 — 장 시간에 보유 종목을 ATR 기준 손절·익절·트레일링으로 자동 등록합니다."
+    names = ", ".join(f"{e.stk_nm} {e.stop_price:,}원" for e in entries)
+    floor_pct, take_pct = exit_policy.final_levels_pct()
+    note = (
+        f"\n> 하한선 -{floor_pct:g}% · 최종 익절 +{take_pct:g}% 정책으로 {refreshed}종목 갱신" if refreshed else ""
+    )
+    return f"[OK] 자동 청산 감시 재개 ({len(entries)}종목, 손절가): {names}{note}"

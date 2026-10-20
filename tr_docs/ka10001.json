@@ -1,0 +1,33 @@
+import json
+import os
+
+_token_cache_file = "token_cache.json"
+
+def clear_token_cache_file() -> None:
+    if os.path.exists(_token_cache_file):
+        os.remove(_token_cache_file)
+        print(f"[DEBUG] 토큰 캐시 파일 삭제됨: {_token_cache_file}")
+
+def save_token_cache_file() -> None:
+    global _tokens, _trading_mode, _host_url
+    data = {
+        "tokens": _tokens,
+        "trading_mode": _trading_mode,
+        "host_url": _host_url,
+    }
+    with open(_token_cache_file, "w") as f:
+        json.dump(data, f)
+
+def load_token_cache_file() -> None:
+    global _tokens, _trading_mode, _host_url
+    if os.path.exists(_token_cache_file):
+        with open(_token_cache_file, "r") as f:
+            data = json.load(f)
+        _tokens = data.get("tokens", {})
+        _trading_mode = data.get("trading_mode")
+        _host_url = data.get("host_url")
+        print(f"[DEBUG] 토큰 캐시 파일 로드 됨: {_token_cache_file}")
+    else:
+        _tokens = {}
+        _trading_mode = None
+        _host_url = None

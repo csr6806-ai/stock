@@ -1,0 +1,88 @@
+{
+  "api_id": "kt00004",
+  "api_name": "계좌평가현황요청",
+  "menu_path": "국내주식 > 계좌 > 계좌평가현황요청",
+  "method": "POST",
+  "domain": {
+    "operating": "https://api.kiwoom.com",
+    "mock": "https://mockapi.kiwoom.com"
+  },
+  "url": "/api/dostk/acnt",
+  "request": {
+    "headers": {
+      "api-id": "kt00004 (필수, 8자리 TR코드)",
+      "authorization": "Bearer <접근토큰> (필수)",
+      "cont-yn": "연속조회여부 (선택, Y일 경우 다음 데이터 요청)",
+      "next-key": "연속조회키 (선택, Y일 경우 다음 키값 요청)"
+    },
+    "body": {
+      "acnt_no": "계좌번호 (String, 필수)",
+      "inqr_gbcd": "조회구분 (String, 필수) - 1:전체, 2:매수금액순, 3:평가금액순, 4:평가손익순, 5:수익률순"
+    }
+  },
+  "response": {
+    "headers": {
+      "api-id": "kt00004",
+      "cont-yn": "연속조회여부",
+      "next-key": "연속조회키"
+    },
+    "body": {
+      "acnt_no": "계좌번호",
+      "acnt_nm": "계좌명",
+      "evlt_amt": "평가금액",
+      "tot_buy_amt": "총매입금액",
+      "tot_evlt_amt": "총평가금액",
+      "tot_evltv_prft": "총평가손익",
+      "tot_prft_rt": "총수익률",
+      "dbst_bal": "예수금",
+      "day_stk_asst": "당일주식자산",
+      "buy_wght": "매수비중",
+      "acnt_evlt_dtl": [
+        {
+          "stk_cd": "종목코드",
+          "stk_nm": "종목명",
+          "rmnd_qty": "보유수량",
+          "buy_uv": "매입단가",
+          "cur_prc": "현재가",
+          "buy_wght": "매수비중",
+          "evltv_prft": "평가손익",
+          "prft_rt": "수익률",
+          "evlt_amt": "평가금액",
+          "evlt_wght": "평가비중"
+        }
+      ]
+    }
+  },
+  "request_example": {
+    "acnt_no": "1234567890",
+    "inqr_gbcd": "1"
+  },
+  "response_example": {
+    "acnt_no": "1234567890",
+    "acnt_nm": "종합계좌",
+    "evlt_amt": "5000000",
+    "tot_buy_amt": "4800000",
+    "tot_evlt_amt": "5000000",
+    "tot_evltv_prft": "200000",
+    "tot_prft_rt": "4.17",
+    "dbst_bal": "1000000",
+    "day_stk_asst": "6000000",
+    "buy_wght": "80.0",
+    "acnt_evlt_dtl": [
+      {
+        "stk_cd": "005930",
+        "stk_nm": "삼성전자",
+        "rmnd_qty": "10",
+        "buy_uv": "48000",
+        "cur_prc": "50000",
+        "buy_wght": "80.0",
+        "evltv_prft": "20000",
+        "prft_rt": "4.17",
+        "evlt_amt": "500000",
+        "evlt_wght": "10.0"
+      }
+    ],
+    "return_code": 0,
+    "return_msg": "정상적으로 처리되었습니다"
+  }
+}

@@ -1,0 +1,184 @@
+{
+  "market_hours": {
+    "start": "09:00",
+    "end": "15:30"
+  },
+  "take_profit_rate": 5,
+  "stop_loss_rate": -7,
+  "gdcrs_interval": {
+    "short": 5,
+    "long": 20
+  },
+  "jggs_stex_tp": "A",
+  "trailing_stop": {
+    "drawdown_pct": 3.5,
+    "min_profit_pct": 5.0
+  },
+  "buy_time": {
+    "timeout_sec": 0,
+    "mode": "off"
+  },
+  "sell_cooldown_hours": 0,
+  "max_holdings": 0,
+  "nextday_pick": {
+    "enabled": true,
+    "time": "21:00",
+    "cond_seq": "1",
+    "top_n": 3,
+    "morning_enabled": true,
+    "morning_time": "09:30"
+  },
+  "total_score": {
+    "weights": {
+      "supply": 0.55,
+      "chart": 0.25,
+      "sector": 0.05,
+      "market": 0.05,
+      "liquidity": 0.05,
+      "event": 0.05
+    }
+  },
+  "safety_guard": {
+    "enabled": true,
+    "daily_loss_pct": 3.0,
+    "loss_streak": 3,
+    "loss_streak_pause_min": 120,
+    "index_drop_pct": -2.0,
+    "index_drop_any_pct": -3.0,
+    "stock_surge_pct": 15.0,
+    "upper_limit_pct": 97.0,
+    "vi_cooldown_min": 10,
+    "max_daily_buys": 10,
+    "max_daily_buy_pct": 50.0
+  },
+  "event_driven": {
+    "enabled": true,
+    "anticipation_days": 7,
+    "traffic_flow_min": 60,
+    "released_window_days": 2,
+    "exit_on_sell_news": true,
+    "exit_thirds": 1,
+    "traffic_baseline_days": 20,
+    "traffic_min_recent": 5,
+    "traffic_min_ratio": 3.0,
+    "traffic_min_z": 2.0,
+    "traffic_surge_cap_pct": 15.0,
+    "traffic_half_pct": 5.0
+  },
+  "portfolio_risk": {
+    "enabled": true,
+    "sector_max_count": 3,
+    "sector_hard_pct": 30.0,
+    "sector_soft_pct": 20.0,
+    "sector_soft2_pct": 25.0,
+    "bull_min_score": 20,
+    "bear_max_score": -15,
+    "equity_bull_pct": 100.0,
+    "equity_neutral_pct": 70.0,
+    "equity_bear_pct": 30.0,
+    "rebalance_enabled": true,
+    "rebalance_min_excess_pct": 2.0
+  },
+  "expert_review": {
+    "enabled": true,
+    "timeout_sec": 60
+  },
+  "position_action": {
+    "hard_stop_pct": -8.0,
+    "take_profit_pct": 20.0,
+    "exit_score": 60,
+    "hold_score": 70,
+    "partial_sell_ratio": 0.5
+  },
+  "portfolio_advisor": {
+    "enabled": true,
+    "timeout_sec": 60,
+    "total_timeout_sec": 150,
+    "thinking_level": "low",
+    "loss_deadline_pct": -15,
+    "concentration_pct": 20
+  },
+  "auto_buy": {
+    "cond_seq": "1",
+    "min_score": 60,
+    "max_stocks": 30,
+    "limit_ticks": 2,
+    "panic_mode": "review"
+  },
+  "auto_sell": {
+    "confirm_timeout_sec": 300,
+    "schedule": ["09:15", "10:30", "13:30", "14:50"],
+    "loss_zone_pct": -3.0,
+    "time_stop_days": 5,
+    "time_stop_max_return_pct": 1.0
+  },
+  "exit_policy": {
+    "cover_all_holdings": true,
+    "stop_atr_mult": 1.5,
+    "stop_min_pct": 3.0,
+    "stop_max_pct": 6.0,
+    "hard_floor_pct": 8.0,
+    "final_take_pct": 20.0,
+    "tp1_atr_mult": 1.5,
+    "tp1_min_pct": 3.0,
+    "tp2_atr_mult": 3.0,
+    "breakeven_pct": 0.3,
+    "trail_k": [1.2, 1.0, 0.8],
+    "trail_tiers_pct": [10.0, 20.0],
+    "trail_min_pct": 2.0,
+    "trail_max_pct": 6.0,
+    "confirm_sec": 60,
+    "open_guard_until": "09:10"
+  },
+  "entry_guard": {
+    "enabled": true,
+    "start": "09:10",
+    "end": "15:15",
+    "bear_max_entries": 1,
+    "min_avg_value_kospi_mil": 5000,
+    "min_avg_value_kosdaq_mil": 3000,
+    "min_value_pace": 0.8,
+    "volume_burst_ratio": 1.5,
+    "min_strength": 100.0,
+    "block_strength": 90.0,
+    "max_spread_ticks": 2,
+    "book_depth_mult": 3.0,
+    "vwap_max_premium_pct": 3.0,
+    "rsi_max": 75.0,
+    "max_change_pct": 8.0,
+    "gap_pct": 4.0,
+    "gap_wait_until": "10:00",
+    "plan_max_premium_pct": 2.0,
+    "min_rr": 1.5,
+    "early_until": "10:30",
+    "early_max_entries": 3,
+    "upper_limit_pct": 97.0,
+    "loss_reentry_days": 2
+  },
+  "recm_perf_time": "16:10",
+  "watch_real_schedule": {
+    "enabled": true,
+    "accounts": {
+      "한투": ["10:00", "12:00", "14:00"],
+      "삼증": ["11:00", "13:00", "15:00"]
+    }
+  },
+  "daily_briefing": {
+    "enabled": true,
+    "time": "10:00",
+    "weekends": true,
+    "review_days": 30,
+    "history_days": 14,
+    "timeout_sec": 90,
+    "total_timeout_sec": 240,
+    "thinking_level": "medium"
+  },
+  "watchlist": {
+    "min_score": 60,
+    "top_n": 3
+  },
+  "us_watchlist": {
+    "min_score": 60,
+    "top_n": 3
+  }
+}

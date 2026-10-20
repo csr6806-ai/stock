@@ -1,0 +1,148 @@
+"""정기 매도 진단·추천 성과 갱신 스케줄러 (평일) + AI 시스템 점검 브리핑 (daily_briefing.weekends 면 주말 포함 매일).
+
+  auto_sell.schedule(기본 09:15·10:30·13:30·14:50) : auto sell 진단 자동 실행 → 대상이 있으면 기존과 같이 y/n 승인 대기
+                                                   event_driven.exit_on_sell_news 면 재료 일정 점검 포함
+                                                   (재료 소멸 보유 종목 → 최소 1/3 비중 축소 승인 대기)
+  recm_perf_time(기본 16:10)                      : recm_log.csv · review/signal_log.csv 의 5·10·20거래일 수익률(ret5/10/20) 채우기
+  daily_briefing.time(기본 10:00)                 : AI 시스템 점검 브리핑 (telegram/daily_reviewer.py, 로그인 불필요)
+  watch_real_schedule.accounts                    : 타사 계좌 정기 점검 — watch real {계좌} 자동 실행
+                                                   (기본 한투 10:00·12:00·14:00 · 삼증 11:00·13:00·15:00)
+매도 진단·성과 갱신·타사 계좌 점검은 로그인 세션이 없거나 장 시간(mkhr)이 아니면 그 회차는 건너뛴다.
+"""
+
+from __future__ import annotations
+
+import threading
+from datetime import datetime
+
+from telegram.tel_send import send_message
+from utils.settings import get_auto_sell_settings, get_daily_briefing, get_recm_perf_time, get_watch_real_schedule
+
+_stop_event = threading.Event()
+_thread: threading.Thread | None = None
+_done: set[str] = set()  # "YYYY-MM-DD HH:MM kind"
+
+
+def _logged_in_host() -> str | None:
+    from utils import session
+
+    host = session.get_host_url()
+    return host if host and session.is_logged_in() else None
+
+
+def _run_sell_diagnosis(hhmm: str) -> None:
+    from telegram.commands.sell_cmd import handle_auto_sell
+    from utils.market_hours import is_market_open
+
+    if not _logged_in_host() or not is_market_open():
+        print(f"[exit_scheduler] {hhmm} 정기 매도 진단 건너뜀 (로그인·장 시간 아님)", flush=True)
+        return
+    from utils.settings import get_event_driven
+
+    cfg = get_event_driven()
+    event_check = bool(cfg.get("enabled", True) and cfg.get("exit_on_sell_news", True))
+    send_message(f"[정기 매도 진단 {hhmm}] 보유 종목 auto sell 진단을 시작합니다.")
+    reply = handle_auto_sell(None, event_check=event_check)
+    if reply and not reply.startswith("Auto Sell 진단 시작"):
+        send_message(reply)
+
+
+def _run_recm_perf() -> None:
+    from trading.recm_log import update_forward_returns
+
+    host = _logged_in_host()
+    if not host:
+        return
+    try:
+        filled, still = update_forward_returns(host)
+    except Exception as exc:
+        print(f"[exit_scheduler] recm 성과 갱신 실패: {exc}", flush=True)
+        return
+    print(f"[exit_scheduler] recm 성과 갱신 {filled}칸 (기간 미도래 {still}행)", flush=True)
+    if filled:
+        send_message(f"[recm 성과 자동 갱신] 5·10·20거래일 수익률 {filled}칸 채움 · 기간 미도래 {still}행 (recm perf 로 확인)")
+    _run_signal_perf(host)
+
+
+def _run_signal_perf(host: str) -> None:
+    """복기용 추천·판단 성과(signal_log) 수익률 채우기 — recm 성과 갱신과 같은 시각."""
+    from trading.signal_log import update_forward_returns
+
+    try:
+        filled, still = update_forward_returns(host)
+    except Exception as exc:
+        print(f"[exit_scheduler] 복기 성과 갱신 실패: {exc}", flush=True)
+        return
+    print(f"[exit_scheduler] 복기 성과 갱신 {filled}칸 (기간 미도래 {still}행)", flush=True)
+    if filled:
+        send_message(f"[복기 성과 자동 갱신] 종합 점수·대응 액션 5·10·20거래일 수익률 {filled}칸 채움 (복기 로 확인)")
+
+
+def _run_watch_real(account: str, hhmm: str) -> None:
+    """타사 계좌 정기 점검 — watch real {계좌} 와 같은 리포트(실시간 수익률·비중 + AI 계좌 종합 점검)를 텔레그램으로."""
+    from telegram.commands.watch_real_cmd import handle_watch_real
+    from utils.market_hours import is_market_open
+
+    if not _logged_in_host() or not is_market_open():
+        print(f"[exit_scheduler] {hhmm} 타사 계좌 정기 점검({account}) 건너뜀 (로그인·장 시간 아님)", flush=True)
+        return
+    print(f"[exit_scheduler] {hhmm} 타사 계좌 정기 점검: watch real {account}", flush=True)
+    reply = handle_watch_real(account)
+    if reply:
+        send_message(f"[정기 계좌 점검 {hhmm} · {account}] {reply}")
+
+
+def _run_daily_briefing() -> None:
+    """AI 시스템 점검 브리핑 — Gemini·로컬 기록만 쓰므로 로그인·장 시간과 무관하게 실행."""
+    from telegram.daily_reviewer import run_daily_briefing
+
+    try:
+        run_daily_briefing()
+    except Exception as exc:
+        print(f"[exit_scheduler] 데일리 브리핑 실패: {exc}", flush=True)
+
+
+def _loop() -> None:
+    print("정기 매도 진단·추천 성과 스케줄러 시작", flush=True)
+    while not _stop_event.is_set():
+        now = datetime.now()
+        weekday = now.weekday() < 5
+        today, hhmm = now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
+        try:
+            schedule = get_auto_sell_settings()["schedule"] if weekday else []
+            perf_time = get_recm_perf_time() if weekday else ""
+            real_schedule = get_watch_real_schedule() if weekday else {}
+            briefing = get_daily_briefing()
+        except Exception as exc:
+            print(f"[exit_scheduler] 설정 읽기 실패: {exc}", flush=True)
+            schedule, perf_time, real_schedule, briefing = [], "", {}, {}
+        jobs = [(t, "sell", _run_sell_diagnosis, (t,)) for t in schedule]
+        jobs += [
+            (t, f"real-{account}", _run_watch_real, (account, t))
+            for account, times in real_schedule.items()
+            for t in times
+        ]
+        if perf_time:
+            jobs.append((perf_time, "perf", _run_recm_perf, ()))
+        if briefing.get("enabled") and briefing.get("time") and (weekday or briefing.get("weekends", True)):
+            jobs.append((str(briefing["time"]), "briefing", _run_daily_briefing, ()))
+        for at, kind, fn, args in jobs:
+            key = f"{today} {at} {kind}"
+            if hhmm == at and key not in _done:
+                _done.add(key)
+                threading.Thread(target=fn, args=args, name=f"exit-{kind}", daemon=True).start()
+        if _stop_event.wait(timeout=max(60 - now.second, 1)):
+            break
+
+
+def start_exit_scheduler() -> None:
+    global _thread
+    if _thread is not None and _thread.is_alive():
+        return
+    _stop_event.clear()
+    _thread = threading.Thread(target=_loop, name="exit-scheduler", daemon=True)
+    _thread.start()
+
+
+def stop_exit_scheduler() -> None:
+    _stop_event.set()

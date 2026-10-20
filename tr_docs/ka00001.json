@@ -1,0 +1,33 @@
+{
+  "api_id": "ka00001",
+  "name": "계좌번호조회",
+  "method": "POST",
+  "url": "/api/dostk/acnt",
+  "content_type": "application/json;charset=UTF-8",
+  "request": {
+    "header": {
+      "api-id": { "type": "String", "required": "Y", "length": 10, "description": "ka00001" },
+      "authorization": { "type": "String", "required": "Y", "description": "Bearer {토큰}" },
+      "cont-yn": { "type": "String", "required": "N", "length": 1, "description": "연속조회여부" },
+      "next-key": { "type": "String", "required": "N", "length": 50, "description": "연속조회키" }
+    },
+    "body": {}
+  },
+  "response": {
+    "header": {
+      "api-id": { "type": "String", "description": "TR명" },
+      "cont-yn": { "type": "String", "description": "다음 데이터 존재 시 Y" },
+      "next-key": { "type": "String", "description": "다음 키값" }
+    },
+    "body": {
+      "acctNo": { "type": "String", "required": "N", "length": 20, "description": "10자리 계좌번호 (뒤 2자리는 당사 분류값)" },
+      "return_code": { "type": "Number", "description": "결과 코드" },
+      "return_msg": { "type": "String", "description": "결과 메시지" }
+    }
+  },
+  "response_example": {
+    "acctNo": "0123456789",
+    "return_code": 0,
+    "return_msg": "정상적으로 처리되었습니다"
+  }
+}

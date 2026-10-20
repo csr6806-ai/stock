@@ -1,0 +1,245 @@
+"""watch real — 타사 계좌(한투 등) 수동 보유 잔고 등록·실시간 수익률 (키움 메인 계좌와 분리, 주문 없음).
+
+  watch real                                   등록된 외부 계좌 목록
+  watch real {계좌} [noai]                     계좌 정보 — 현재가 조회 → 종목별 손익·비중 (비중 높은 순) + AI 계좌 종합 점검
+  watch real anal {계좌}                       계좌 분석 — 종목별 종합 점수 → 수익률 우선 대응 액션 → AI 매매 실행 지시 3줄
+                                               (trading/position_action.py · trading/portfolio_advisor.py)
+  두 명령 모두 임시 메시지를 먼저 보내고 계산이 끝나면 그 메시지를 결과로 수정한다
+  watch real {계좌} list                       등록 잔고 (수량·평단, 시세 조회 없음)
+  watch real {계좌} add {종목명|코드} {수량} {평단}   매수분 추가 (같은 종목은 수량 합산·평단 가중평균, 없던 계좌는 새로 생성)
+  watch real {계좌} del {종목명|코드}           종목 삭제
+  watch real {계좌} clear                      계좌 삭제
+여러 종목은 줄바꿈으로 여러 줄 보내면 줄마다 순차 실행된다.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+
+from telegram.commands.recm_cmd import start_locked
+from telegram.tel_send import edit_message, send_message, send_message_get_id
+from trading.external_account import (
+    ExternalAccountError,
+    Lot,
+    calculate_external_portfolio,
+    manager,
+    parse_lot_line,
+)
+from trading.portfolio_advisor import diagnose_account, diagnose_portfolio
+from trading.position_action import analyze_external_account
+from trading.report_format import format_external_account_report, format_external_analysis_report
+from trading.signal_log import record_external_snapshot
+from utils import session
+from utils.stock_lookup import find_code_in_index, lookup_stock_name, resolve_stk_cd_query
+
+USAGE = (
+    "타사 계좌 실시간 관리 (주문 없음 · 키움 현재가로 평가)\n"
+    "  watch real — 등록 계좌 목록\n"
+    "  watch real {계좌} [noai] — 계좌 정보: 실시간 수익률·비중 + AI 계좌 종합 점검 (예: watch real 한투 · noai 는 AI 생략)\n"
+    "  watch real anal {계좌} — 계좌 분석: 종합 점수 + 수익률 우선 대응 액션 + AI 매매 지시 (예: watch real anal 한투)\n"
+    "  watch real {계좌} list — 등록 잔고\n"
+    "  watch real {계좌} add {종목명|코드} {수량} {평단} — 매수분 추가 (예: watch real 한투 add 삼성전자 182 55722)\n"
+    "  watch real {계좌} del {종목명|코드} — 종목 삭제\n"
+    "  watch real {계좌} clear — 계좌 삭제\n"
+    "> 같은 종목을 다시 add 하면 수량 합산 · 평단 가중평균"
+)
+
+
+def _host() -> str | None:
+    host = session.get_host_url()
+    return host if host and session.get_token() else None
+
+
+def _resolve(query: str) -> tuple[str, str] | str:
+    """종목명·코드 → (코드, 종목명). 로그인 전에는 저장된 종목 목록에서 정확히 일치하는 이름만."""
+    code, err = resolve_stk_cd_query(query, host=_host())
+    if not code:
+        code = find_code_in_index(query)
+    if not code:
+        return f"[ERR] {err or f'종목을 찾을 수 없습니다: {query}'}"
+    return code, lookup_stock_name(code, host=_host()) or (query if not query.isdigit() else "")
+
+
+def handle_watch_real(rest: str) -> str:
+    """rest: 'watch real' 뒤 문자열."""
+    tokens = rest.split()
+    try:
+        if not tokens:
+            return _accounts_text()
+        if tokens[0].lower() in ("anal", "analyze") and len(tokens) == 2:
+            return _analyze(tokens[1])
+        account_query, sub = tokens[0], (tokens[1].lower() if len(tokens) > 1 else "")
+        args = tokens[2:]
+        if sub in ("", "noai") and not args:
+            return _evaluate(account_query, with_ai=sub != "noai")
+        if sub == "list":
+            return _list_text(account_query)
+        if sub == "add" and args:
+            return _add(account_query, " ".join(args))
+        if sub in ("del", "delete", "remove", "rm") and args:
+            return _remove(account_query, " ".join(args))
+        if sub == "clear" and not args:
+            return _clear(account_query)
+    except RuntimeError as exc:
+        return f"[ERR] 외부 계좌 저장소 오류: {exc}"
+    return USAGE
+
+
+def _accounts_text() -> str:
+    names = manager.account_names()
+    if not names:
+        return "등록된 타사 계좌가 없습니다.\n" + USAGE
+    lines = [f"등록된 타사 계좌 {len(names)}개"]
+    for idx, name in enumerate(names, 1):
+        info = manager.info(name)
+        broker = f" · {info['broker']}" if info.get("broker") else ""
+        updated = str(info.get("updated_at") or "")[:16].replace("T", " ")
+        lines.append(f"{idx}. {name}{broker} · {len(info.get('holdings') or [])}종목 · 수정 {updated}")
+    lines.append(f"> 계좌 정보: watch real {names[0]} · 계좌 분석: watch real anal {names[0]}")
+    return "\n".join(lines)
+
+
+def _account_or_err(query: str) -> str:
+    account = manager.find(query)
+    if account is None:
+        raise ExternalAccountError(f"등록되지 않은 계좌입니다: {query} (등록된 계좌: {', '.join(manager.account_names()) or '없음'})")
+    return account
+
+
+def _placeholder_job(account: str, placeholder: str, build: Callable[[], str], fail: str) -> Callable[[], None]:
+    """임시 메시지를 보내고(message_id 확보) build() 결과로 그 메시지를 수정하는 작업. 임시 메시지 실패 시 새 메시지로 전송."""
+
+    def _job() -> None:
+        message_id = send_message_get_id(placeholder)
+
+        def _deliver(text: str) -> None:
+            if message_id:
+                edit_message(message_id, text)
+            else:
+                send_message(text)
+
+        try:
+            _deliver(build())
+        except ExternalAccountError as exc:
+            _deliver(f"[ERR] {exc}")
+        except Exception as exc:
+            _deliver(f"[ERR] [{account}] {fail}: {exc}")
+
+    return _job
+
+
+def _evaluate(account_query: str, *, with_ai: bool = True) -> str:
+    """계좌 정보 — 실시간 시세 → 잔고·손익·비중 + AI 계좌 종합 점검. 빈 문자열을 돌려줘 수신 루프가 따로 응답하지 않게 한다."""
+    host = _host()
+    if not host:
+        return "로그인이 필요합니다. (현재가를 키움 시세로 조회합니다)"
+    try:
+        account = _account_or_err(account_query)
+    except ExternalAccountError as exc:
+        return f"[ERR] {exc}"
+    count = len(manager.holdings(account))
+
+    def _build() -> str:
+        pf = calculate_external_portfolio(account, host)
+        record_external_snapshot(pf)
+        return format_external_account_report(pf, diagnose_portfolio(pf, host=host) if with_ai else None)
+
+    work = "계좌 정보를 구성하고 AI 종합 점검을 수행 중입니다" if with_ai else "계좌 정보를 구성 중입니다"
+    job = _placeholder_job(account, f"[{account}] 실시간 시세를 반영하여 {work}… ({count}종목)", _build, "실시간 평가 실패")
+    threading.Thread(target=job, name="watch-real", daemon=True).start()
+    return ""
+
+
+def _analyze(account_query: str) -> str:
+    """계좌 분석 — 실시간 시세 → 종목별 종합 점수(recmtotal) → 수익률 우선 대응 액션 → AI 매매 실행 지시.
+    채점이 무거워(종목당 약 6초) 다른 분석과 같은 락을 쓴다."""
+    host = _host()
+    if not host:
+        return "로그인이 필요합니다. (현재가·채점에 키움 시세를 씁니다)"
+    try:
+        account = _account_or_err(account_query)
+    except ExternalAccountError as exc:
+        return f"[ERR] {exc}"
+    count = len(manager.holdings(account))
+
+    def _build() -> str:
+        pf = calculate_external_portfolio(account, host)
+        analysis = analyze_external_account(pf, host, progress=lambda msg: print(f"[watch-real-anal] {msg}", flush=True))
+        analysis.diagnosis = diagnose_account(analysis)
+        return format_external_analysis_report(analysis)
+
+    job = _placeholder_job(
+        account,
+        f"[{account}] 계좌 분석 중입니다… ({count}종목 · 약 {max(1, round(count * 6 / 60))}분)\n"
+        "> 실시간 시세 -> 종목별 종합 점수(수급·차트·환경·재료) -> 수익률 우선 대응 액션 -> AI 매매 실행 지시",
+        _build,
+        "계좌 분석 실패",
+    )
+    return start_locked("watch-real-anal", job) or ""
+
+
+def _list_text(account_query: str) -> str:
+    try:
+        account = _account_or_err(account_query)
+    except ExternalAccountError as exc:
+        return f"[ERR] {exc}"
+    rows = manager.holdings(account)
+    if not rows:
+        return f"[{account}] 등록된 보유 종목이 없습니다."
+    cost = sum(h.cost for h in rows)
+    lines = [f"[{account}] 등록 잔고 {len(rows)}종목 · 총 매입금액 {round(cost):,}원"]
+    lines += [
+        f"{idx}. {h.name or h.code} ({h.code}) - 수량 {h.qty:,} | 평단 {round(h.avg_price):,}"
+        for idx, h in enumerate(rows, 1)
+    ]
+    lines.append(f"> 실시간 수익률: watch real {account}")
+    return "\n".join(lines)
+
+
+def _add(account_query: str, text: str) -> str:
+    account = manager.find(account_query) or account_query
+    try:
+        lot = parse_lot_line(text)
+    except ValueError as exc:
+        return f"[ERR] {exc}"
+    if lot is None:
+        return USAGE
+    found = _resolve(lot.code or lot.name)
+    if isinstance(found, str):
+        return found
+    lot.code, lot.name = found
+    before = next((h for h in manager.holdings(account) if h.code == lot.code), None)
+    after = next(h for h in manager.add(account, [Lot(lot.name, lot.qty, lot.avg_price, lot.code)]) if h.code == lot.code)
+    head = f"[OK] [{account}] {after.name} ({after.code}) 매수분 추가: {lot.qty:,}주 @ {round(lot.avg_price):,}"
+    if before:
+        return (
+            f"{head}\n"
+            f" - 병합: 수량 {before.qty:,} -> {after.qty:,} | 평단 {round(before.avg_price):,} -> {round(after.avg_price):,} (가중평균)"
+        )
+    return f"{head}\n - 신규 종목 · 계좌 {len(manager.holdings(account))}종목"
+
+
+def _remove(account_query: str, query: str) -> str:
+    try:
+        account = _account_or_err(account_query)
+    except ExternalAccountError as exc:
+        return f"[ERR] {exc}"
+    rows = manager.holdings(account)
+    q = query.strip()
+    target = next((h for h in rows if q in (h.code, h.name)), None)
+    if target is None:
+        found = _resolve(q)
+        target = next((h for h in rows if not isinstance(found, str) and h.code == found[0]), None)
+    if target is None or manager.remove(account, target.code) is None:
+        return f"[ERR] [{account}] 계좌에 없는 종목입니다: {query}"
+    return f"[OK] [{account}] {target.name} ({target.code}) 삭제 · 남은 {len(rows) - 1}종목"
+
+
+def _clear(account_query: str) -> str:
+    try:
+        account = _account_or_err(account_query)
+    except ExternalAccountError as exc:
+        return f"[ERR] {exc}"
+    manager.delete_account(account)
+    return f"[OK] [{account}] 계좌와 등록 잔고를 삭제했습니다."

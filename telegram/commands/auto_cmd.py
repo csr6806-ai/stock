@@ -1,0 +1,168 @@
+"""auto 명령 — recmtotal 기준 자동 매수 + 자동 손절.
+
+  auto buy {투자금액} [조건식번호] [news]  recmtotal 총점 60점↑ 종목을 순위대로 예산 순차 매수, 접수 즉시 손절가 감시 등록
+  auto sell [종목코드|종목명] [news]       매도 관점 종합 점수 진단 → 70점 이상 종목 승인(y) 후 시장가 매도 (sell_cmd)
+  auto list                                자동 손절 감시 중인 종목
+  auto del {종목코드}                      감시 해제 (보유 주식은 그대로)
+  auto frac [reset {종목코드}]             3분할 매매 진행률 조회·초기화 (fractional_manager)
+앞의 '/' 는 있어도 없어도 된다 (/auto buy 1000000).
+news: AI 뉴스·공시 점수 합성 — buy 는 총점 ±30·치명적 악재 0점 차단, sell 은 악재 점수만큼 위험 트랙 가산.
+"""
+
+from __future__ import annotations
+
+from telegram.commands.news_flag import pop_news_flag
+from telegram.commands.panic_cmd import offer_pending
+from telegram.commands.recm_cmd import start_locked
+from telegram.tel_send import send_message
+from trading import auto_stop
+from trading.auto_buy import AutoBuyError, check_deposit, format_report, market_closed_reason, run_auto_buy
+from trading.fractional_manager import MAX_STEP, badge, manager as fractional
+from telegram.commands.sell_cmd import handle_auto_sell
+from utils import session
+from utils.condition_names import condition_label
+from utils.settings import get_auto_buy_settings
+
+MIN_BUDGET = 10_000
+
+USAGE = (
+    "사용법:\n"
+    "  auto buy {투자금액} [조건식번호] [news] — recmtotal 총점 60점 이상 종목을 점수 순위대로 3분할 매수(1회 1/3, 3/3 완료 시 차단) + 자동 손절 등록\n"
+    "    예: auto buy 1000000 · /auto buy 1,000,000 1 · auto buy 1000000 news\n"
+    "  auto sell [종목코드|종목명] [news] — 매도 종합 점수 진단, 70점 이상은 y 승인 후 시장가 매도 (생략 시 전체)\n"
+    "  news — AI 뉴스·공시 반영 (buy: 총점 ±30·치명적 악재 차단 / sell: 악재 점수만큼 위험 가산)\n"
+    "  auto list — 자동 손절 감시 종목\n"
+    "  auto del {종목코드} — 자동 손절 감시 해제\n"
+    "  auto frac — 3분할 매수·매도 진행률 (auto frac reset {종목코드} 로 초기화)"
+)
+
+
+def parse_amount(raw: str) -> int | None:
+    text = raw.replace(",", "").replace("원", "").strip()
+    return int(text) if text.isdigit() else None
+
+
+def handle_auto(command: str) -> str:
+    parts, news = pop_news_flag(command.strip().lstrip("/").split())
+    sub = parts[1].lower() if len(parts) > 1 else ""
+    if sub == "buy":
+        return _handle_buy(parts[2:], news)
+    if sub == "sell" and len(parts) <= 3:
+        return handle_auto_sell(parts[2] if len(parts) == 3 else None, news=news)
+    if sub == "list" and len(parts) == 2:
+        return _handle_list()
+    if sub in ("del", "remove") and len(parts) == 3:
+        return _handle_del(parts[2])
+    if sub == "frac" and len(parts) == 2:
+        return _handle_frac()
+    if sub == "frac" and len(parts) == 4 and parts[2].lower() == "reset":
+        return _handle_frac_reset(parts[3])
+    return USAGE
+
+
+def _handle_buy(args: list[str], news: bool = False) -> str:
+    if not 1 <= len(args) <= 2:
+        return USAGE
+    budget = parse_amount(args[0])
+    if budget is None:
+        return f"투자금액은 숫자로 입력하세요. (입력: {args[0]})\n{USAGE}"
+    if budget < MIN_BUDGET:
+        return f"투자금액은 {MIN_BUDGET:,}원 이상으로 입력하세요."
+    cfg = get_auto_buy_settings()
+    cond_seq = args[1] if len(args) == 2 else cfg["cond_seq"]
+    if not cond_seq.isdigit():
+        return f"조건식번호는 숫자로 입력하세요. (입력: {cond_seq})"
+
+    host = session.get_host_url()
+    if not host or not session.get_token():
+        return "로그인이 필요합니다."
+    closed = market_closed_reason()
+    if closed:
+        return f"Auto Buy 거부: {closed}"
+    try:
+        deposit = check_deposit(host, budget)
+    except AutoBuyError as exc:
+        return f"Auto Buy 취소: {exc}"
+    except Exception as exc:
+        return f"Auto Buy 취소: 예수금 조회 중 오류 — {exc}"
+
+    def _job() -> None:
+        try:
+            result = run_auto_buy(host, budget, cond_seq, progress=send_message, news=news)
+        except AutoBuyError as exc:
+            send_message(f"Auto Buy 취소: {exc}")
+            return
+        send_message(format_report(result))
+        offer_pending(result.panic_pending)
+
+    busy = start_locked("autobuy", _job)
+    if busy:
+        return busy
+    return (
+        f"Auto Buy 시작 — {condition_label(cond_seq)} · 예산 {budget:,}원 (D+2 추정예수금 {deposit:,}원)\n"
+        "시황 게이트(KOSPI·KOSDAQ 모두 Panic → 전면 차단 · 소속 시장 Panic 차단 · Bear 비중 50%"
+        f"{'' if cfg['panic_mode'] == 'block' else ' · Panic 시장은 패닉 추매 검토 (panic mode ' + cfg['panic_mode'] + ')'}) → "
+        f"recmtotal(수급55+차트25+섹터5+시황5+유동성5+재료5%{' + AI 뉴스' if news else ''}) 최대 {cfg['max_stocks']}종목 채점 → "
+        f"{cfg['min_score']}점 이상 1순위부터 {MAX_STEP}분할 매수 (종목별 타겟 예산의 1/{MAX_STEP}씩, "
+        f"{MAX_STEP}/{MAX_STEP} 완료 종목 차단) → 접수 즉시 손절가 자동 감시 (종목당 약 6초"
+        + (", 뉴스 분석 최대 약 2분 추가 · 치명적 악재 종목 0점 차단)" if news else ")")
+    )
+
+
+def _handle_list() -> str:
+    entries = auto_stop.list_stops()
+    if not entries:
+        return "자동 청산 감시 종목이 없습니다."
+    lines = [
+        f"* 자동 청산 감시 {len(entries)}종목 ({auto_stop.POLL_INTERVAL_SEC}초 주기 · ATR 손절 / 1·2차 익절 / 트레일링)"
+    ]
+    for e in entries:
+        state = "보유" if e.status == auto_stop.STATUS_HELD else "체결 대기"
+
+        def pct(v: int) -> str:
+            return f"{(v / e.entry_price - 1) * 100:+.1f}%" if e.entry_price else "-"
+
+        tp = f" · 익절 {e.tp1:,}({pct(e.tp1)})/{e.tp2:,}({pct(e.tp2)})" if e.tp1 else ""
+        lines.append(
+            f"- {e.stk_nm}({e.stk_cd}) {e.qty:,}주 · 평단 {e.entry_price:,} · 손절가 {e.stop_price:,}원 ({pct(e.stop_price)})"
+            f"{tp} · {e.stage_text} · {state} · {e.registered_at[5:16].replace('T', ' ')} 등록"
+            + (" (잔고 동기화)" if e.source == "sync" else "")
+        )
+    return "\n".join(lines)
+
+
+def _handle_del(code: str) -> str:
+    from utils.settings import get_exit_policy
+
+    entry = auto_stop.remove_stop(code)
+    if not entry:
+        return f"{code} 은(는) 자동 청산 감시 목록에 없습니다. (auto list 로 확인)"
+    note = (
+        "\n※ 전 보유 종목 감시(exit_policy.cover_all_holdings)가 켜져 있어 1분 안에 평단 기준으로 다시 등록됩니다. "
+        "영구 제외는 블랙리스트에 추가하세요."
+        if get_exit_policy().get("cover_all_holdings", True) else ""
+    )
+    return f"{entry.stk_nm}({entry.stk_cd}) 자동 청산 감시를 해제했습니다. 보유 주식은 그대로 유지됩니다.{note}"
+
+
+def _handle_frac() -> str:
+    states = fractional.snapshot()
+    if not states:
+        return f"{MAX_STEP}분할 매매 진행 중인 종목이 없습니다."
+    lines = [f"{MAX_STEP}분할 매매 진행 {len(states)}종목"]
+    for s in states.values():
+        sell = f" · {badge(s.sell_step, '매도')}" if s.sell_step else ""
+        lines.append(f"- {s.label} {badge(s.buy_step)}{sell} · 타겟 예산 {s.target_budget:,}원")
+        lines += [
+            f"   ⏳ {'매수' if p.side == 'buy' else '매도'} {p.qty:,}주 체결 대기 (주문번호 {p.ord_no} → {p.to_step}/{MAX_STEP})"
+            for p in s.pending
+        ]
+    lines.append("초기화: auto frac reset {종목코드} (보유 주식은 그대로)")
+    return "\n".join(lines)
+
+
+def _handle_frac_reset(code: str) -> str:
+    state = fractional.reset(code, "사용자 초기화")
+    if not state:
+        return f"{code} 은(는) 분할 매매 상태가 없습니다. (auto frac 으로 확인)"
+    return f"{state.label} 분할 매매 상태를 초기화했습니다. 다음 auto buy 는 1차 진입부터 시작합니다."

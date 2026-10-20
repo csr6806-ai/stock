@@ -1,0 +1,59 @@
+{
+    "apiId": "au10001",
+    "apiNm": "접근토큰 발급",
+    "method": "POST",
+    "domain": "https://api.kiwoom.com",
+    "mockDomain": "https://mockapi.kiwoom.com",
+    "url": "/oauth2/token",
+    "format": "JSON",
+    "contentType": "application/json;charset=UTF-8",
+    "description": "접근토큰을 발급받을 수 있습니다.",
+    "requestIo": [
+      {
+        "itemId": "grant_type",
+        "itemNm": "grant_type",
+        "type": "String",
+        "length": "",
+        "desc": "client_credentials 입력"
+      },
+      {
+        "itemId": "appkey",
+        "itemNm": "앱키",
+        "type": "String",
+        "length": "",
+        "desc": ""
+      },
+      {
+        "itemId": "secretkey",
+        "itemNm": "시크릿키",
+        "type": "String",
+        "length": "",
+        "desc": ""
+      }
+    ],
+    "responseIo": [
+      {
+        "itemId": "expires_dt",
+        "itemNm": "만료일",
+        "type": "String",
+        "length": "",
+        "desc": ""
+      },
+      {
+        "itemId": "token_type",
+        "itemNm": "토큰타입",
+        "type": "String",
+        "length": "",
+        "desc": ""
+      },
+      {
+        "itemId": "token",
+        "itemNm": "접근토큰",
+        "type": "String",
+        "length": "",
+        "desc": ""
+      }
+    ],
+    "requestExample": "{\n    \"grant_type\": \"client_credentials\",\n    \"appkey\": \"AxserEsdcredca.....\",\n    \"secretkey\": \"SEefdcwcforehDre2fdvc....\"\n}",
+    "responseExample": "{\r\n\t\"expires_dt\":\"20241107083713\",\r\n\t\"token_type\":\"bearer\",\r\n\t\"token\":\"WQJCwyqInphKnR3bSRtB9NE1lv...\"\r\n\t\"return_code\":0,\r\n\t\"return_msg\":\"정상적으로 처리되었습니다\"\r\n}"
+  }

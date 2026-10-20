@@ -1,0 +1,333 @@
+"""recmtotal — 차트·수급·섹터·시황 가중 통합 (최종 점수 상·하한 없음).
+
+종목마다
+  1) recmchart 기술적 4개 항목 → 차트 점수(상·하한 없음)
+  2) analyze 수급 9개 영역 → 수급 점수(0~100, 기본 30 + 가감)
+  3) 섹터·시황 → 각각 0~100 정규화 후 비율 합산 (절대값 가산 폐기)
+  종합 = 수급×55% + 차트×25% + 섹터×5% + 시황×5% + 유동성×5% + 재료×5%
+         (+ 뉴스·추매 extras) · 본점수 < 65 이면 섹터 가중 ½ (Threshold Guard)
+         · Panic 시장 50점 상한 · 치명적 악재 0점 차단
+순위: 종합 점수 → 수급 점수 → 차트 점수.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from api.ka10172 import fetch_condition_stocks
+from trading.ai_news_analyzer import MAX_PTS as NEWS_MAX_PTS
+from trading.ai_news_analyzer import NewsScore, analyze_news, news_brief
+from trading.event_driven_analyzer import EventCatalystScore
+from trading.kiwoom_tr_manager import FlowData, fetch_flow_data
+from trading.market_analyzer import PANIC_TOTAL_CAP, MarketStatus, get_market_status, market_panel_html
+from utils.condition_names import condition_label, condition_name
+from trading.panic_review import PanicItem, review_html
+from trading.recm_scoring import DEFAULT_STRATEGY, STRATEGIES
+from trading.report_format import format_rank_line, format_total_item_report
+from trading.sector_analyzer import FAKE_PTS, MEGA_PTS, NORMAL_PTS
+from trading.smart_score import NEUTRAL_MIN, POSITIVE_MIN, SmartScore, calculate_smart_score
+from trading.stock_recommender import StockScore, evaluate_stock
+from trading.total_score import (
+    BUY_CUTOFF,
+    CORE_GUARD,
+    TotalScoreBreakdown,
+    calculate_total_score,
+    stock_core_score,
+    weights_text,
+)
+from trading.watch_action import advise_watch_action
+from utils.tg_format import bold, esc, fold, italic
+
+DEFAULT_MAX_STOCKS = 30
+MAX_STOCKS_LIMIT = 40
+DEFAULT_TOP_N = 3
+_OTHERS_SHOWN = 7
+_PROGRESS_EVERY = 10
+
+
+@dataclass
+class TotalItem:
+    chart: StockScore
+    data: FlowData
+    sd: SmartScore
+    news: NewsScore | None = None
+
+    def score_breakdown(self, *, panic: bool | None = None) -> TotalScoreBreakdown:
+        """가중 통합 산출 (시황·섹터 0~100 정규화 + Threshold Guard)."""
+        c = self.chart
+        fit = c.sector_fit
+        extras = self.news_pts + c.scale_adjust
+        notes: list[str] = []
+        if self.news_pts:
+            notes.append(f"뉴스{self.news_pts:+d}")
+        if c.scale_adjust:
+            notes.append(f"추매{c.scale_adjust:+d}")
+        return calculate_total_score(
+            c.raw_total,
+            self.sd.total,
+            market_score=c.market_adjust,
+            sector_adj=c.sector_adjust,
+            sector_kind=fit.kind if fit else "",
+            liquidity=c.liquidity.total if c.liquidity else None,
+            event_catalyst=self.catalyst.score if self.catalyst else None,
+            extras=extras,
+            extras_note=(" · ".join(notes) if notes else ""),
+            panic=c.market_panic if panic is None else panic,
+        )
+
+    @property
+    def catalyst(self) -> EventCatalystScore | None:
+        """'재료' 카테고리 (news 옵션으로 뉴스·일정·트래픽을 분석한 경우만, 아니면 None → 중립 50)."""
+        return self.news.catalyst(self.sd.total) if self.news else None
+
+    @property
+    def stock_total(self) -> int:
+        """차트·수급 본점수(재정규화 100점). Guard 판정·표시용."""
+        return round(stock_core_score(self.chart.raw_total, self.sd.total))
+
+    @property
+    def news_pts(self) -> int:
+        return self.news.news_score if self.news else 0
+
+    @property
+    def news_blocked(self) -> bool:
+        """치명적 악재 → 차트·수급 점수와 무관하게 종합 0점 (추천·매수 제외)."""
+        return self.news is not None and self.news.is_critical_risk
+
+    @property
+    def total(self) -> int:
+        if self.news_blocked:
+            return 0
+        return self.score_breakdown().total
+
+    @property
+    def uncapped_total(self) -> int:
+        """Panic 50점 상한 적용 전 종합 점수 (패닉 추매 검토 대상 선별용)."""
+        if self.news_blocked:
+            return 0
+        return self.score_breakdown(panic=False).total
+
+    @property
+    def market_text(self) -> str:
+        c = self.chart
+        if not c.regime_market:
+            return "시황 보정 없음 (소속 시장 미확인)"
+        br = self.score_breakdown()
+        text = f"{c.regime_market} {c.regime_label} raw{c.market_adjust:+d} → {br.market_100}점×{br.w_market:.0%}"
+        if c.market_panic and self.total == PANIC_TOTAL_CAP:
+            text += f" · Panic 상한 {PANIC_TOTAL_CAP}점"
+        return text
+
+    @property
+    def sector_text(self) -> str:
+        fit = self.chart.sector_fit
+        if not fit:
+            return "섹터 보정 없음 (업종 미확인)"
+        br = self.score_breakdown()
+        guard = " · Guard½" if br.guard_applied else ""
+        return (
+            f"{fit.score_text} → {br.sector_100}점×{br.w_sector:.0%}{guard}"
+        )
+
+    @property
+    def conclusion(self) -> str:
+        if self.news_blocked:
+            return "치명적 악재 차단"
+        if self.total >= POSITIVE_MIN:
+            return "매수 긍정적"
+        if self.total >= NEUTRAL_MIN:
+            return "관망"
+        return "주의"
+
+
+@dataclass
+class TotalResult:
+    cond_seq: str
+    cond_name: str
+    found: int
+    strategy: str
+    regimes: dict[str, MarketStatus]
+    ranked: list[TotalItem] = field(default_factory=list)
+    skipped: list[StockScore] = field(default_factory=list)  # 차트 단계 제외·실패
+    failed: list[str] = field(default_factory=list)  # 수급 데이터 조회 실패
+    over: int = 0
+    news: bool = False
+    run_at: datetime = field(default_factory=datetime.now)
+
+    @property
+    def news_blocked(self) -> list[TotalItem]:
+        return [i for i in self.ranked if i.news_blocked]
+
+
+def run_total(
+    host: str,
+    cond_seq: str,
+    *,
+    max_stocks: int = DEFAULT_MAX_STOCKS,
+    strategy: str = DEFAULT_STRATEGY,
+    progress: Callable[[str], None] | None = None,
+    news: bool = False,
+    log_source: str | None = "recmtotal",
+) -> TotalResult:
+    """log_source: 복기용 성과 기록(signal_log) 출처 — None 이면 기록하지 않음."""
+    from trading.portfolio_manager import try_portfolio
+
+    regimes = get_market_status(host)
+    try_portfolio(host, refresh=True)  # 보유·추매 판정용 잔고를 채점 전에 갱신 (watch recm 과 동일)
+    stocks = fetch_condition_stocks(cond_seq)
+    result = TotalResult(cond_seq, condition_name(cond_seq), len(stocks), strategy, regimes, news=news)
+    result.over = max(0, len(stocks) - max_stocks)
+    targets = stocks[:max_stocks]
+    items: list[TotalItem] = []
+    for idx, (code, name) in enumerate(targets, 1):
+        chart = evaluate_stock(
+            host, code, name, strategy=strategy, regimes=regimes, chart_only=True, with_liquidity=True
+        )
+        if not chart.scored:
+            result.skipped.append(chart)
+        else:
+            data = fetch_flow_data(host, code, chart.name)
+            if data.has_any:
+                items.append(TotalItem(chart, data, calculate_smart_score(data)))
+            else:
+                result.failed.append(data.label)
+        if progress and idx % _PROGRESS_EVERY == 0 and idx < len(targets):
+            progress(f"[recmtotal] {idx}/{len(targets)} 종목 분석 완료")
+    if news and items:
+        if progress:
+            progress(f"[recmtotal] AI 뉴스·공시 분석 중 ({len(items)}종목, 최대 약 2분)")
+        scores = analyze_news([(i.chart.code, i.chart.name) for i in items])
+        for i in items:
+            i.news = scores.get(i.chart.code)
+    result.ranked = sorted(items, key=lambda i: (i.total, i.sd.total, i.chart.raw_total), reverse=True)
+    if log_source:
+        from trading.signal_log import record_total_items
+
+        record_total_items(log_source, result.ranked)
+    return result
+
+
+def panic_items(items: list[TotalItem], regimes: dict[str, MarketStatus]) -> list[PanicItem]:
+    """패닉 추매 판정이 붙은 종목 → PanicItem (점수 = Panic 상한 전 종합 점수)."""
+    return [
+        PanicItem(i.chart.code, i.chart.name, regimes[i.chart.market], i.chart.panic_buy, i.uncapped_total)
+        for i in items
+        if i.chart.panic_buy is not None and i.chart.market in regimes
+    ]
+
+
+def total_formula(item: TotalItem) -> str:
+    """총점 산출 한 줄 (가중 통합 + Guard)."""
+    return item.score_breakdown().formula
+
+
+def rank_summary(item: TotalItem) -> str:
+    """순위 목록용 괄호 안 요약 (가중치 높은 순): '수급55 · 차트60 · 환경·재료63 · …'."""
+    chart = item.chart
+    br = item.score_breakdown()
+    action = advise_watch_action(item.total, news_blocked=item.news_blocked)
+    parts = [
+        f"수급{br.supply_100}",
+        f"차트{br.chart_100}",
+        f"환경·재료{br.aux_100}",
+        f"본점{br.core_100:.0f}",
+        action.short,
+    ]
+    if br.guard_applied:
+        parts.append("Guard")
+    scale = chart.scale_in
+    if scale and scale.held:
+        parts.append(scale.label)
+        from trading.portfolio_manager import bp_text
+
+        parts.append(f"실보유 {scale.qty:,}주 ({bp_text(scale.return_bp)})")
+    if item.news:
+        parts.append(news_brief(item.news))
+    return " · ".join(parts)
+
+
+def _item_block(
+    rank: int,
+    item: TotalItem,
+    *,
+    currency: str = "KRW",
+    signals: str = "",
+    buy_tag: str = "",
+    show_holding: bool = False,
+) -> str:
+    """종목 1건 — 4단 전문 리포트 (이모지·중복 산출식·미보유 실잔고 문구 제거)."""
+    return format_total_item_report(
+        rank,
+        item,
+        currency=currency,
+        signals=signals,
+        buy_tag=buy_tag,
+        show_holding=show_holding,
+    )
+
+
+def total_blocks(result: TotalResult, top_n: int = DEFAULT_TOP_N) -> list[str]:
+    """텔레그램 HTML 블록 — 종목별 4단 전문 리포트."""
+    from utils.settings import get_auto_buy_settings
+
+    min_score = get_auto_buy_settings()["min_score"]
+    cond = condition_label(result.cond_seq, result.cond_name)
+    head = [
+        market_panel_html(result.regimes),
+        "",
+        bold(f"종합 추천 (recmtotal) — {weights_text()}" + (" + AI 뉴스" if result.news else "")),
+        italic(f"{result.run_at:%m/%d %H:%M} · {cond} · {STRATEGIES.get(result.strategy, result.strategy)} 전략"),
+    ]
+    if not result.found:
+        return ["\n".join(head + ["조건검색 결과 종목이 없습니다."])]
+    head.append(
+        esc(
+            f"조건검색 {result.found}종목 → 채점 {len(result.ranked)}"
+            + (f" · 제외/실패 {len(result.skipped) + len(result.failed)}" if result.skipped or result.failed else "")
+            + (f" · 초과 제외 {result.over}" if result.over else "")
+        )
+    )
+    head.append(
+        italic(
+            f"종합 = {weights_text(spaced=True)}"
+            f" (시황·섹터 0~100 정규화 · 본점<{CORE_GUARD} 섹터½ Guard"
+            f" · Mega{MEGA_PTS:+d}/Normal{NORMAL_PTS:+d}/Fake{FAKE_PTS:+d}"
+            f" · Panic {PANIC_TOTAL_CAP} · 매수컷 {BUY_CUTOFF}"
+            + (f" · AI±{NEWS_MAX_PTS}" if result.news else "")
+            + ")"
+        )
+    )
+    head.append(
+        italic(f"총점 {min_score}점 이상 → auto buy 후보 · 실보유 종목만 추매 판정 표시")
+    )
+    if not result.ranked:
+        return ["\n".join(head + ["채점 가능한 종목이 없습니다."])]
+
+    above = sum(1 for i in result.ranked if i.total >= min_score)
+    head.append(esc(f"총점 {min_score}점↑ {above}종목 / 채점 {len(result.ranked)}종목"))
+
+    blocks = ["\n".join(head)]
+    for rank, item in enumerate(result.ranked[:top_n], 1):
+        buy_tag = f"auto buy 후보 (총점 {min_score}↑)" if item.total >= min_score else ""
+        blocks.append(
+            _item_block(rank, item, show_holding=True, buy_tag=buy_tag)
+        )
+    panic = panic_items(result.ranked[:top_n], result.regimes)
+    if panic:
+        blocks.append(review_html(panic, title="상위 종목"))
+    others = result.ranked[top_n : top_n + _OTHERS_SHOWN]
+    tail: list[str] = []
+    if others:
+        tail.append(bold("그 외 순위"))
+        for rank, item in enumerate(others, top_n + 1):
+            tail.append(format_rank_line(rank, item, buy=item.total >= min_score))
+    excluded = [f"{s.name}({s.code}): {s.excluded or s.error}" for s in result.skipped]
+    excluded += [f"{label}: 수급 데이터 조회 실패" for label in result.failed]
+    if excluded:
+        tail.append(bold(f"제외/실패 {len(excluded)}종목"))
+        tail.append(fold(excluded[:15] + ([f"외 {len(excluded) - 15}종목"] if len(excluded) > 15 else [])))
+    tail.append(italic("상세: analyze {종목} · 매수: auto buy {금액} [news] · 매수 판단은 직접 확인 후 진행"))
+    blocks.append("\n".join(tail))
+    return blocks

@@ -1,0 +1,84 @@
+import threading
+from datetime import datetime
+
+from telegram.tel_send import send_message
+from utils.reservations import list_reservations, remove_reservation
+
+stop_event = threading.Event()
+_executed_today: dict[int, str] = {}
+_scheduler_thread: threading.Thread | None = None
+
+
+def _execute_reservation(reservation: dict) -> None:
+    from telegram.commands.dispatch import dispatch_command
+
+    reservation_id = reservation["id"]
+    time_str = reservation["time"]
+    command = reservation["command"]
+
+    notice = f"[예약 실행 #{reservation_id} {time_str}] {command}"
+    print(notice)
+    send_message(notice)
+
+    result = dispatch_command(command)
+    if result:
+        send_message(result)
+        print(f"예약 #{reservation_id} 결과: {result}")
+
+
+def _is_weekday(now: datetime) -> bool:
+    return now.weekday() < 5
+
+
+def run_reservation_scheduler() -> None:
+    print("예약 명령 스케줄러 시작")
+    while not stop_event.is_set():
+        now = datetime.now()
+        today = now.strftime("%Y-%m-%d")
+        current_time = now.strftime("%H:%M")
+        is_weekday = _is_weekday(now)
+        to_remove: list[int] = []
+
+        for reservation in list_reservations():
+            reservation_id = reservation["id"]
+            is_once = reservation.get("once", False)
+
+            if not is_once and not is_weekday:
+                continue
+            if reservation["time"] != current_time:
+                continue
+            if _executed_today.get(reservation_id) == today:
+                continue
+
+            _executed_today[reservation_id] = today
+            _execute_reservation(reservation)
+
+            if is_once:
+                to_remove.append(reservation_id)
+
+        for reservation_id in to_remove:
+            remove_reservation(reservation_id)
+
+        if not is_weekday:
+            _executed_today.clear()
+
+        seconds_to_next_minute = 60 - now.second
+        if stop_event.wait(timeout=max(seconds_to_next_minute, 1)):
+            break
+
+
+def start_scheduler() -> None:
+    global _scheduler_thread
+    if _scheduler_thread is not None and _scheduler_thread.is_alive():
+        return
+
+    stop_event.clear()
+    _scheduler_thread = threading.Thread(
+        target=run_reservation_scheduler,
+        daemon=True,
+    )
+    _scheduler_thread.start()
+
+
+def stop_scheduler() -> None:
+    stop_event.set()

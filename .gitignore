@@ -1,0 +1,68 @@
+# =============================================================================
+# ai-stock .gitignore — 보안 최우선 (API 키·토큰·계좌·잔고·체결 로그는 절대 올리지 않음)
+# 새 민감 파일이 생기면 여기에 먼저 추가한 뒤 커밋한다. 커밋 전 utils/git_sync.py 가 한 번 더 검사한다.
+# =============================================================================
+
+# --- 인증 정보 · 시크릿 ------------------------------------------------------
+config/config.py
+appkey.txt
+app_secret.txt
+*secret*
+*token*.txt
+*.key
+*.pem
+*.p12
+*.pfx
+.env
+*.env
+.env.*
+
+# --- 런타임 설정·계좌·보유 데이터 (config/data 는 기본값·참조 데이터만 추적) ----
+config/data/*
+!config/data/settings-default.json
+!config/data/sector_map.json
+!config/data/event_calendar.json
+config/data/settings.json
+config/data/external_*.json
+config/data/samsung/
+config/data/hantu/
+
+# --- 개인 계좌·잔고 스크립트 · 토큰 테스트 스크립트 ----------------------------
+init_samsung_portfolio.py
+init_hantu_portfolio.py
+get_chat_id.py
+send-test.py
+chat-test.py
+
+# --- 엑셀 · CSV (잔고 BALANCE_*.xlsx · 체결 로그 등) --------------------------
+*.xlsx
+*.xls
+*.csv
+
+# --- 로그 · 백업 ---------------------------------------------------------------
+logs/
+*.log
+*.bak
+*.tmp
+
+# --- 파이썬 · 도구 임시 파일 ---------------------------------------------------
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# --- 안드로이드 빌드 산출물 ----------------------------------------------------
+android/**/build/
+android/.gradle/
+android/local.properties

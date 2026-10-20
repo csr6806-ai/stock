@@ -1,0 +1,720 @@
+"""auto buy — recmtotal 총점 순위대로 예산을 순차 배정(Cascading)해 매수 + 자동 손절 연동.
+
+  0) 시황 게이트(최우선): KOSPI·KOSDAQ 모두 Panic 이면 조건검색 분석 없이 일반 매수 전면 차단
+     종목 소속 시장이 Panic → 그 종목 일반 매수 차단 · Bear → 그 종목 배정 금액 = 잔액 × 50%
+     패닉 추매 검토(auto_buy.panic_mode, trading/panic_review.py): block 이 아니면
+       양 시장 Panic → 보유 종목만 패닉 추매 판정 / 한 시장 Panic → 그 시장 종목은 Panic 상한(50점) 전 총점으로
+       min_score 를 보고 차단 대신 패닉 추매 판정 노출. review 는 주문 없음, approve 는 [ADD] 종목만 y 승인 후 주문
+     섹터 게이트: Fake Rise → 배정 × 50% · Mega Theme → 배정 × 120% (시황 축소와 곱)
+  1) run_total(조건식) 로 수급55%+차트25%+섹터5%+시황5%+유동성5%+재료5% 가중 통합 점수 → 총점 ≥ min_score 만 후보
+     news 옵션: AI 뉴스·공시 점수(±30) 가감, 치명적 악재 종목은 0점으로 차단 (리포트에 차단 사유 표시)
+  2) 순위: 총점 → 수급 점수 → 20일 평균 거래대금 (모두 내림차순)
+  3) 매수 불가 종목 제외: 분할 매수 3/3 완료·분할 주문 체결 대기·블랙리스트·매도 쿨다운·체결 대기 중·손절가 없음
+     보유 종목은 추매 판정(recm_scoring.evaluate_additional_buy) 통과 시에만 추매 — 물타기 차단·비중 한도는 제외
+  4) D+2 추정예수금 ≥ 예산 확인 후 1순위부터 순서대로
+       현재가 조회 → 현재가 ≤ 손절가면 건너뜀
+       3분할 매수(fractional_manager): buy_step 0 이면 타겟 예산 = min(잔액 × 시황·섹터 비율, Max Weight 여력) 저장,
+       이번 집행액 = 타겟 예산의 1/3 (buy_step 1·2 는 저장된 타겟 예산의 다음 1/3)
+       배정액 = min(집행액, 잔액 × 시황·섹터 비율, ⌊전체 자산 × 20%⌋ − 현재 매입금액)  (portfolio_manager Max Weight)
+       — 쓰지 않은 잔액은 다음 순위 종목에 넘어간다 · buy_step 은 체결 확인 후에만 오른다
+       수량 = 배정액 // 주문가 → 1주 이상이면 진입 필터(entry_guard: 시간·시황·유동성·거래량·체결강도·호가·VWAP·
+       RSI·MACD·추격·계획 손익비·업종 분산·재진입) 통과 시 매수 주문, 접수되면 잔액 -= 수량 × 주문가
+       1주도 못 사거나 필터에 막히면 건너뛰고 다음 순위 확인 (주문 간 0.3초)
+     잔액으로 살 수 있는 후보가 없거나 보유 종목 상한(신규 종목만)에 닿으면 종료
+  5) 접수 즉시 auto_stop 청산 큐 등록 (exit_policy: ATR 손절 3~6%·하한선 −7%·1/2차 익절·트레일링)
+       신규: max(recmchart 매매 계획 손절가, 정책 손절가) · 2차 익절 = 추천 목표가
+       추매: 예상 새 평단 = (기존 수량×평단 + 추매 수량×주문가) // 합계 수량,
+             손절가 = max(지지선 손절가, 새 평단 × 93%, 정책 손절가) 로 교체 (보유 전체 수량 감시)
+
+주문가 = 현재가 +limit_ticks 틱 지정가 (0 이면 시장가, 차감 기준은 현재가).
+지정가를 쓰는 이유: 시장가 매수는 상한가 기준으로 주문가능금액을 잡아 예산만큼의 예수금으로는 거부될 수
+있고, 체결가가 잔액을 넘을 수 있다. 현재가 +2틱 지정가는 즉시 체결되면서 잔액을 넘지 않는다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from api.ka10001 import fn_ka10001
+from api.kt00001 import fetch_d2_deposit
+from trading.safety_guard import guarded_buy
+from trading import auto_stop
+from trading.market_analyzer import BUY_BEAR_RATIO, MarketStatus, get_market_status, market_panel_lines
+from trading.ai_news_analyzer import NewsScore, news_line
+from trading.fractional_manager import MAX_STEP, badge, manager as fractional, tranche_amount
+from trading.panic_review import PanicItem, PanicPending, orders_from, review_holdings, review_lines
+from trading.portfolio_manager import MAX_WEIGHT_PCT, Portfolio, get_portfolio
+from trading.entry_guard import SOURCE_AUTO, GuardResult, check_entry, record_entry
+from trading.recm_scoring import DEFAULT_STRATEGY, PanicBuy, ScaleIn
+from trading.recm_total import TotalItem, run_total
+from trading.sector_analyzer import SectorFit
+from trading.signal_log import record_buy_decisions
+from trading.trade_journal import score_columns
+from utils.condition_names import condition_label
+from utils.krx_tick import align_krx_price, price_plus_ticks
+from utils.market_hours import is_market_open
+from utils.sell_cooldown import buy_block_reason
+from utils.settings import get_auto_buy_settings, get_market_hours, get_max_holdings
+from utils.stock_blacklist import trade_block_reason
+
+ORDER_INTERVAL_SEC = 0.3  # 키움 주문 TR 초당 5회 제한
+SCALE_STOP_PCT = 7  # 추매 후 손절가 하한: 새 평단 대비 최대 -7%
+STRATEGY_TAG = "auto_buy"
+REPORT_MAX_RANKS = 15
+
+class AutoBuyError(Exception):
+    """실행을 취소해야 하는 사유 (사용자 안내 문구)."""
+
+
+@dataclass
+class BuyCandidate:
+    rank: int
+    code: str
+    name: str
+    score: int
+    sd_score: int
+    avg_value: float  # 20일 평균 거래대금(백만원)
+    stop: int
+    market: MarketStatus | None = None
+    sector: SectorFit | None = None
+    scale_in: ScaleIn | None = None
+    news: NewsScore | None = None
+    step: int = 0  # 체결 확인된 분할 매수 회차 (fractional buy_step)
+    target_budget: int = 0  # 분할 매수 총 타겟 예산
+    maxed: bool = False  # 분할 매수 MAX_STEP 완료로 차단
+    price: int = 0
+    order_price: int = 0  # 0 = 시장가
+    qty: int = 0
+    ord_no: str = ""
+    error: str = ""  # 주문 거부·오류
+    skip: str = ""  # 주문하지 않은 사유
+    note: str = ""  # 시황 비중 축소 안내
+    capped: bool = False  # Max Weight 한도로 배정액을 줄임
+    weight_locked: bool = False  # Max Weight 여력이 1주 가격 미만이라 스킵
+    held_qty: int = 0  # 추매 전 보유 수량
+    held_avg: int = 0  # 추매 전 평단
+    new_avg: int = 0  # 추매 후 예상 평단
+    new_stop: int = 0  # 추매 후 재설정 손절가
+    panic: PanicBuy | None = None  # 소속 시장 Panic 일 때 패닉 추매 판정
+    uncapped: int = 0  # Panic 50점 상한 적용 전 총점
+    plan: dict = field(default_factory=dict)  # 추천 매매 계획 (entry·stop·target)
+    target: int = 0  # 추천 목표가 → 2차 익절가
+    atr_pct: float = 0.0
+    strategy: str = DEFAULT_STRATEGY
+    guard: GuardResult | None = None  # 진입 필터 결과
+    tp1: int = 0  # 등록된 1·2차 익절가
+    tp2: int = 0
+    chart_score: int = 0  # 차트 raw_total (시황 보정 전)
+    stock_total: int = 0  # 차트·수급 본점수(재정규화, Guard용)
+    market_adjust: int = 0
+    scores: dict = field(default_factory=dict)  # 주문 근거 기록용 종합 점수 구성 (trade_journal.score_columns)
+
+    @property
+    def ordered(self) -> bool:
+        return bool(self.ord_no) and not self.error
+
+    @property
+    def adding(self) -> bool:
+        return self.scale_in is not None and self.scale_in.held
+
+    @property
+    def next_step(self) -> int:
+        return min(self.step + 1, MAX_STEP)
+
+    @property
+    def label(self) -> str:
+        if self.maxed:
+            return "매수 차단"
+        n = self.next_step
+        if n == 1:
+            return "1차 분할 추매 진입" if self.adding else "1차 매수 진입"
+        return f"{n}차 {'최종' if n >= MAX_STEP else '추가'} 매수"
+
+    @property
+    def market_pct(self) -> int:
+        return int(round(BUY_BEAR_RATIO * 100)) if self.market is not None and self.market.state == "Bear" else 100
+
+    @property
+    def sector_pct(self) -> int:
+        return int(round(self.sector.budget_ratio * 100)) if self.sector else 100
+
+    @property
+    def budget_pct(self) -> int:
+        """잔액 중 이 종목에 쓸 비율(%) = 시황(Bear 50%) × 섹터(Fake 50% / Mega 120%), 정수 내림."""
+        return self.market_pct * self.sector_pct // 100
+
+    def cut_note(self) -> str:
+        """비중 축소·확대 안내 (변동 없으면 빈 문자열)."""
+        reasons = []
+        if self.market_pct < 100:
+            reasons.append(f"시황 악화({self.market.kr_name} {self.market.state}) {self.market_pct}%")
+        if self.sector_pct < 100:
+            reasons.append(f"섹터 Fake({self.sector.sector.name} 엇박자) {self.sector_pct}%")
+        elif self.sector_pct > 100:
+            reasons.append(f"섹터 Mega({self.sector.sector.name} 주도테마) {self.sector_pct}%")
+        if not reasons:
+            return ""
+        if len(reasons) == 1 and self.market_pct < 100 and self.sector_pct == 100:
+            return (
+                f"시황 악화({self.market.state_name} {self.market.state})로 인해 {self.name}의 매수 비중을 "
+                f"{100 - self.budget_pct}% 축소 집행합니다."
+            )
+        if self.budget_pct > 100:
+            return f"{' × '.join(reasons)} → {self.name}의 할당 예산을 {self.budget_pct}%로 확대합니다."
+        return f"{' × '.join(reasons)} → {self.name}의 할당 예산 중 {self.budget_pct}%만 부분 매수합니다."
+
+    @property
+    def unit(self) -> int:
+        """잔액 차감 기준 1주 가격."""
+        return self.order_price or self.price
+
+    @property
+    def amount(self) -> int:
+        return self.qty * self.unit
+
+
+@dataclass
+class AutoBuyResult:
+    budget: int
+    cond_seq: str
+    min_score: int
+    deposit: int = 0
+    screened: int = 0
+    top_scores: list[tuple[str, int]] = field(default_factory=list)
+    ranked: list[BuyCandidate] = field(default_factory=list)
+    markets: dict[str, MarketStatus] = field(default_factory=dict)
+    blocked_all: str = ""  # 시황 게이트로 분석 전 전면 차단한 사유
+    news: bool = False
+    news_blocked: list[str] = field(default_factory=list)  # 치명적 악재로 0점 차단된 종목 (사유 포함)
+    portfolio: Portfolio | None = None
+    panic_mode: str = "block"
+    panic_items: list[PanicItem] = field(default_factory=list)
+    panic_pending: PanicPending | None = None  # approve 모드 승인 대기 주문 (텔레그램이 큐 등록)
+    run_at: datetime = field(default_factory=datetime.now)
+
+    @property
+    def spent(self) -> int:
+        return sum(c.amount for c in self.ranked if c.ordered)
+
+
+def market_closed_reason() -> str | None:
+    if datetime.now().weekday() >= 5:
+        return "주말에는 auto buy 를 실행하지 않습니다."
+    if not is_market_open():
+        start, end = get_market_hours()
+        return f"장 운영 시간(mkhr {start}~{end})이 아니라 매수를 거부합니다."
+    return None
+
+
+def check_deposit(host: str, budget: int) -> int:
+    """D+2 추정예수금이 예산 이상이면 그 금액, 부족하면 AutoBuyError."""
+    deposit = fetch_d2_deposit(host)
+    if deposit < budget:
+        raise AutoBuyError(
+            f"예수금 부족 — D+2 추정예수금 {deposit:,}원 < 투자금액 {budget:,}원. 실행을 취소합니다."
+        )
+    return deposit
+
+
+def _quote(host: str, code: str) -> tuple[int, int]:
+    """(현재가, 상한가). 실패 시 (0, 0)."""
+    info = fn_ka10001(host, code)
+    if info.get("return_code") not in (0, "0", None):
+        return 0, 0
+
+    def to_int(raw) -> int:
+        text = str(raw or "").replace(",", "").strip().lstrip("+-")
+        return int(float(text)) if text else 0
+
+    return to_int(info.get("cur_prc")), to_int(info.get("upl_pric"))
+
+
+def _avg_value20(item: TotalItem) -> float:
+    """20일 평균 거래대금(백만원, 장중 잠정치 제외)."""
+    values = [d.value for d in item.data.investor if not d.provisional][:20]
+    return sum(values) / len(values) if values else 0.0
+
+
+def rank_candidates(items: list[TotalItem], markets: dict[str, MarketStatus] | None = None) -> list[BuyCandidate]:
+    """총점 → 수급 점수 → 20일 평균 거래대금 내림차순으로 1순위부터 번호를 매긴다."""
+    cands = [
+        BuyCandidate(
+            0, i.chart.code, i.chart.name, i.total, i.sd.total, _avg_value20(i), int(i.chart.plan.get("stop") or 0),
+            (markets or {}).get(i.chart.market), i.chart.sector_fit, i.chart.scale_in, i.news,
+            panic=i.chart.panic_buy, uncapped=i.uncapped_total,
+            plan=dict(i.chart.plan), target=int(i.chart.plan.get("target") or 0),
+            atr_pct=float(i.chart.metrics.get("atr_pct") or 0.0),
+            chart_score=i.chart.raw_total, stock_total=i.stock_total, market_adjust=i.chart.market_adjust,
+            scores=score_columns(i.score_breakdown()),
+        )
+        for i in items
+    ]
+    cands.sort(key=lambda c: (c.score, c.sd_score, c.avg_value), reverse=True)
+    for rank, c in enumerate(cands, 1):
+        c.rank = rank
+    return cands
+
+
+def _panic_skip(kr_name: str, review: bool) -> str:
+    if review:
+        return f"시황 악화({kr_name} Panic) → 일반 매수 중단 · 패닉 추매 검토로 대체"
+    return f"시황 악화({kr_name} Panic)로 매수 차단"
+
+
+def passes_min_score(item: TotalItem, min_score: int, panic_mode: str) -> bool:
+    """총점 ≥ min_score. Panic 시장 종목은 (block 모드가 아니면) Panic 50점 상한 전 총점으로 본다."""
+    if item.total >= min_score:
+        return True
+    return panic_mode != "block" and item.chart.market_panic and item.uncapped_total >= min_score
+
+
+def review_panic_holdings(host: str, result: AutoBuyResult, progress: Callable[[str], None] | None = None) -> None:
+    """양 시장 Panic: 조건검색 분석 없이 보유 종목 패닉 추매만 판정 (잔고는 portfolio_manager 캐시 경유)."""
+    try:
+        portfolio = get_portfolio(host)
+    except Exception as exc:
+        print(f"[auto buy] 패닉 추매 검토용 잔고 조회 실패: {exc}", flush=True)
+        return
+    result.portfolio = portfolio
+    result.panic_items = review_holdings(host, portfolio, result.markets, progress)
+
+
+def collect_panic(result: AutoBuyResult) -> None:
+    """Panic 시장 후보의 패닉 추매 판정을 모은다 (판정이 없으면 판정 불가 → 금지)."""
+    for c in result.ranked:
+        m = c.market
+        if m is None or not m.panic:
+            continue
+        buy = c.panic or PanicBuy("panic_block", "패닉 추매 판정 없음 → 판정 불가")
+        result.panic_items.append(PanicItem(c.code, c.name, m, buy, c.uncapped or c.score))
+
+
+def prepare_panic_pending(result: AutoBuyResult, limit_ticks: int, source: str) -> None:
+    """approve 모드만 승인 대기 주문을 만든다 (review·block 은 어떤 경우에도 None)."""
+    if result.panic_mode != "approve" or not is_market_open():
+        return
+    orders = orders_from(result.panic_items)
+    remaining = result.budget - result.spent
+    if orders and remaining > 0:
+        result.panic_pending = PanicPending(orders, remaining, limit_ticks, source)
+
+
+def apply_filters(cands: list[BuyCandidate], portfolio: Portfolio) -> None:
+    """현재가 조회 없이 판단 가능한 매수 불가 사유를 skip 에 기록. 보유 종목은 추매 판정을 통과해야 한다."""
+    pending = auto_stop.registered_codes() - set(portfolio.positions)
+    states = fractional.snapshot()
+    review_panic = get_auto_buy_settings()["panic_mode"] != "block"
+    for c in cands:
+        m = c.market
+        held = portfolio.position(c.code) is not None
+        scale = c.scale_in
+        st = states.get(c.code)
+        if st:
+            c.step, c.target_budget, c.maxed = st.buy_step, st.target_budget, st.buy_maxed
+        c.skip = (
+            (f"분할 매수 한도 초과({MAX_STEP}/{MAX_STEP} 완료)" if c.maxed else "")
+            or ("분할 주문 체결 대기 중 (체결 확인 후 다음 회차 진행)" if st and st.pending else "")
+            or (_panic_skip(m.kr_name, review_panic) if m is not None and m.panic else "")
+            or trade_block_reason(c.code)
+            or buy_block_reason(c.code)
+            or ("이미 매수 주문 접수됨 (체결 대기 중)" if c.code in pending else "")
+            or ("보유 종목이나 추매 판정 불가 (잔고 조회 실패)" if held and (scale is None or not scale.held) else "")
+            or (scale.reason if held and scale is not None and not scale.can_buy else "")
+            or ("손절가 산출 불가 (매매 계획 없음)" if c.stop <= 0 else "")
+        )
+        if held and not c.skip:
+            pos = portfolio.position(c.code)
+            c.held_qty, c.held_avg = pos.qty, pos.avg_price
+
+
+def scale_in_stop(c: BuyCandidate) -> tuple[int, int]:
+    """추매 후 (예상 평단, 손절가). 손절가 = max(지지선 손절가, 새 평단 × (1 − 7%)), 현재가 이상이면 지지선 손절가."""
+    total_qty = c.held_qty + c.qty
+    new_avg = (c.held_qty * c.held_avg + c.qty * c.unit) // total_qty
+    floor_stop = align_krx_price(new_avg * (100 - SCALE_STOP_PCT) // 100)
+    stop = max(c.stop, floor_stop)
+    return new_avg, stop if stop < c.price else c.stop
+
+
+def _send_buy(host: str, c: BuyCandidate, strategy: str = STRATEGY_TAG) -> None:
+    from trading.trade_log import register_order
+    from utils.trade_strategy import strategy_scope
+
+    try:
+        with strategy_scope(strategy):
+            result = guarded_buy(host, c.code, c.qty, c.order_price or None, source=strategy, name=c.name)
+    except Exception as exc:
+        c.error = f"주문 오류: {exc}"
+        return
+    if result.get("return_code") not in (0, "0", None):
+        c.error = f"주문 실패: {result.get('return_msg', '알 수 없는 오류')}"
+        return
+    c.ord_no = str(result.get("ord_no") or "-")
+    kind = f"추매 (기존 {c.held_qty:,}주)" if c.adding else ("분할 추가 진입" if c.step else "신규 진입")
+    register_order(
+        c.code, "buy", strategy=strategy, qty=c.qty, stk_nm=c.name,
+        reason=f"종합 {c.score}점 · {kind} · 손절 {c.stop:,}원 ({_score_formula(c)})",
+        scores=c.scores,
+    )
+    record_entry(c.code)
+    fractional.register_buy(
+        c.code, c.name, c.ord_no, c.qty, to_step=c.next_step, target_budget=c.target_budget, held_before=c.held_qty
+    )
+    exit_kw = {"plan_target": c.target, "atr_pct": c.atr_pct or None, "source": strategy}
+    if not c.adding:
+        entry = auto_stop.register_stop(c.code, c.name, c.qty, c.stop, c.unit, c.ord_no, **exit_kw)
+        c.stop, c.tp1, c.tp2 = entry.stop_price, entry.tp1, entry.tp2
+        return
+    c.new_avg, c.new_stop = scale_in_stop(c)
+    watched = c.code in auto_stop.registered_codes()
+    stop_qty = c.qty if watched else c.held_qty + c.qty  # 감시 중이면 기존 수량에 합산, 아니면 보유 전체를 새로 감시
+    entry = auto_stop.register_stop(c.code, c.name, stop_qty, c.new_stop, c.new_avg, c.ord_no, **exit_kw)
+    c.new_stop, c.tp1, c.tp2 = entry.stop_price, entry.tp1, entry.tp2
+
+
+async def cascade_orders(
+    host: str,
+    cands: list[BuyCandidate],
+    budget: int,
+    limit_ticks: int,
+    portfolio: Portfolio,
+    strategy: str = STRATEGY_TAG,
+) -> None:
+    """순위대로 분할 회차 집행액만큼 매수, 접수되면 잔액 차감 후 다음 순위로.
+    종목 배정액 = min(타겟 예산의 1/MAX_STEP, 잔액 × 시황·섹터 비율, Max Weight 까지 남은 금액)
+    — 1주도 못 사면 다음 순위로 넘긴다."""
+    from trading.portfolio_risk import risk_manager
+
+    rem = budget
+    max_hold = get_max_holdings()
+    free = None
+    if max_hold > 0:
+        free = max(0, max_hold - len(set(portfolio.positions) | auto_stop.registered_codes()))
+    risk = risk_manager()
+    markets = get_market_status(host)
+    placed: list[tuple[str, int]] = []  # 이번 실행에서 접수했지만 잔고에 아직 없는 주문 (섹터·주식 비중 누적용)
+    sent = 0
+    for c in cands:
+        if c.skip:
+            continue
+        if not c.adding and free is not None and sum(x.ordered and not x.adding for x in cands) >= free:
+            c.skip = f"보유 종목 상한({max_hold}종) 도달"
+            continue
+        price, upper = await asyncio.to_thread(_quote, host, c.code)
+        if price <= 0:
+            c.skip = "현재가 조회 실패"
+            continue
+        c.price = price
+        if price <= c.stop:
+            c.skip = f"현재가 {price:,}원 ≤ 손절가 {c.stop:,}원"
+            continue
+        c.order_price = min(price_plus_ticks(price, limit_ticks), upper or 10**12) if limit_ticks > 0 else 0
+        share = rem * c.budget_pct // 100
+        room = portfolio.room(c.code)
+        if c.step == 0 or c.target_budget <= 0:
+            c.target_budget = min(share, room)
+        tranche = tranche_amount(c.target_budget, c.step)
+        alloc = min(tranche, share, room)
+        c.capped = room < min(tranche, share)
+        decision = risk.evaluate_buy(portfolio, c.code, alloc, markets=markets, pending=placed, name=c.name)
+        if decision.rejected:
+            c.skip = decision.message
+            continue
+        risk_note = decision.message if decision.allowed < alloc else ""
+        alloc = decision.allowed
+        c.qty = alloc // c.unit
+        if c.qty < 1:
+            c.qty = 0
+            if room < c.unit:
+                c.weight_locked = True
+                c.skip = f"이미 계좌 최대 한도 {MAX_WEIGHT_PCT}% 도달로 인한 비중 초과 방지 (여력 {room:,}원)"
+            elif risk_note:
+                c.skip = f"{risk_note} → 축소 배정 {alloc:,}원 < 1주 {c.unit:,}원"
+            else:
+                c.skip = (
+                    f"잔액 부족: 1주 {c.unit:,}원 > 배정 {alloc:,}원 "
+                    f"({c.next_step}차 = 타겟 예산 {c.target_budget:,}원의 1/{MAX_STEP})"
+                )
+            continue
+        c.guard = await asyncio.to_thread(
+            check_entry, host, c.code, price, c.qty,
+            source=SOURCE_AUTO, name=c.name, strategy=c.strategy, plan=c.plan or None, upper=upper, portfolio=portfolio,
+        )
+        if c.guard.verdict == "block":
+            c.skip = f"진입 필터 차단 — {c.guard.brief}"
+            c.qty = 0
+            continue
+        if share < rem:
+            c.note = c.cut_note()
+        if risk_note:
+            c.note = f"{c.note} · {risk_note}" if c.note else risk_note
+        if sent:
+            await asyncio.sleep(ORDER_INTERVAL_SEC)
+        await asyncio.to_thread(_send_buy, host, c, strategy)
+        sent += 1
+        if c.ordered:
+            rem -= c.amount
+            placed.append((c.code, c.amount))
+
+
+def run_auto_buy(
+    host: str, budget: int, cond_seq: str, progress: Callable[[str], None] | None = None, *, news: bool = False
+) -> AutoBuyResult:
+    cfg = get_auto_buy_settings()
+    result = AutoBuyResult(budget, cond_seq, cfg["min_score"], news=news, panic_mode=cfg["panic_mode"])
+
+    result.markets = get_market_status(host)
+    if result.markets and all(m.panic for m in result.markets.values()):
+        names = "·".join(m.name for m in result.markets.values())
+        if result.panic_mode == "block":
+            result.blocked_all = f"시황 악화({names} 모두 Panic)로 매수를 전면 차단했습니다. 조건검색 분석도 생략합니다."
+            return result
+        result.blocked_all = (
+            f"시황 악화({names} 모두 Panic)로 일반 매수를 전면 차단했습니다. "
+            "조건검색 분석은 생략하고 보유 종목 패닉 추매만 검토합니다."
+        )
+        review_panic_holdings(host, result, progress)
+        prepare_panic_pending(result, cfg["limit_ticks"], "auto buy · 보유 종목")
+        return result
+
+    try:
+        portfolio = get_portfolio(host, refresh=True)
+    except Exception as exc:
+        raise AutoBuyError(f"잔고 조회 실패로 종목 비중을 확인할 수 없어 실행을 취소합니다: {exc}") from exc
+    result.portfolio = portfolio
+    fractional.reconcile(set(portfolio.positions))
+    total = run_total(host, cond_seq, max_stocks=cfg["max_stocks"], progress=progress, news=news, log_source=None)
+    _buy_from_total(host, budget, cfg, result, total.ranked, total.news_blocked, portfolio, STRATEGY_TAG)
+    record_buy_decisions("auto_buy", total.ranked, result.ranked, cfg["min_score"])
+    return result
+
+
+def _buy_from_total(
+    host: str, budget: int, cfg: dict, result: AutoBuyResult, items: list[TotalItem], news_blocked: list[TotalItem],
+    portfolio: Portfolio, strategy: str,
+) -> None:
+    """채점 결과 → 기준 이상 순위 → 필터 → 예수금 확인 → 순차 배정 주문 (auto buy · watch buy 공용)."""
+    label = "auto buy" if strategy == STRATEGY_TAG else "watch buy"
+    result.news_blocked = [f"{i.chart.name}({i.chart.code}): {i.news.critical_reason}" for i in news_blocked]
+    result.screened = len(items)
+    result.top_scores = [(i.chart.name, i.total) for i in items[:3]]
+    passed = [i for i in items if passes_min_score(i, result.min_score, result.panic_mode)]
+    if not passed:
+        return
+    result.ranked = rank_candidates(passed, result.markets)
+    apply_filters(result.ranked, portfolio)
+    if result.panic_mode != "block":
+        collect_panic(result)
+    if all(c.skip for c in result.ranked):
+        prepare_panic_pending(result, cfg["limit_ticks"], label)
+        return
+    closed = market_closed_reason()
+    if closed:
+        raise AutoBuyError(f"분석 중 장이 마감됐습니다. {closed}")
+    result.deposit = check_deposit(host, budget)
+    asyncio.run(cascade_orders(host, result.ranked, budget, cfg["limit_ticks"], portfolio, strategy))
+    prepare_panic_pending(result, cfg["limit_ticks"], label)
+
+
+def _rank_tag(c: BuyCandidate) -> str:
+    if c.error:
+        return "[ERR]"
+    if not c.ordered:
+        return "[SKIP]"
+    return f"[{c.rank}]"
+
+
+def _score_formula(c: BuyCandidate) -> str:
+    parts = [f"본점{c.stock_total or c.score}", f"수급{c.sd_score}", f"차트{c.chart_score}"]
+    if c.market_adjust:
+        parts.append(f"시황raw{c.market_adjust:+d}")
+    if c.sector and c.sector.adjust:
+        parts.append(f"섹터raw{c.sector.adjust:+d}")
+    if c.news:
+        parts.append(f"뉴스{c.news.news_score:+d}")
+    if c.scale_in and c.scale_in.adjust:
+        parts.append(f"추매{c.scale_in.adjust:+d}")
+    return " · ".join(parts) + f" -> 총점 {c.score}"
+
+
+def _holding_lines(c: BuyCandidate) -> list[str]:
+    scale = c.scale_in
+    if scale is None or not scale.held:
+        return []
+    pts = f"{scale.adjust:+d}" if scale.adjust else "보정 없음"
+    lines = [f" - 추매 판정: {pts} — {scale.label}", f" - 실잔고: {scale.holding_text}"]
+    if scale.reason:
+        lines.append(f" - {scale.reason}")
+    return lines
+
+
+def _rank_lines(c: BuyCandidate) -> list[str]:
+    from trading.report_format import SEP
+
+    sd_bit = f" · 수급 {c.sd_score}" if c.sd_score else ""
+    chart_bit = f" · 차트 {c.chart_score}" if c.chart_score else ""
+    head = f"{_rank_tag(c)} {c.name} ({c.code}) — 총점 {c.score}점{sd_bit}{chart_bit} / {c.label}"
+    if c.ordered:
+        kind = "지정가" if c.order_price else "시장가"
+        cap = f" (최대 비중 {MAX_WEIGHT_PCT}% 한도)" if c.capped else ""
+        n = c.next_step
+        why = f"추매 승인 · 기존 {c.held_qty:,}주" if c.adding else ("분할 추가 진입" if c.step else "신규")
+        lines = [
+            SEP,
+            head,
+            f"* 상태: {badge(n).replace('완료', '주문')} ({why}) — 체결 확인 후 {n}/{MAX_STEP}",
+            f"* 집행: {c.amount:,}원 (타겟 {c.target_budget:,}원의 {n}차 1/{MAX_STEP}){cap}",
+            f"* 주문: {c.qty:,}주 x {c.unit:,}원 ({kind} · #{c.ord_no})",
+        ]
+        base = c.new_avg if c.adding else c.unit
+        if c.tp1 and base:
+            lines.append(
+                f"* 익절: 1차 {c.tp1:,}원 ({(c.tp1 / base - 1) * 100:+.1f}%)"
+                f" / 2차 {c.tp2:,}원 ({(c.tp2 / base - 1) * 100:+.1f}%)"
+            )
+        if c.adding:
+            lines.append(
+                f"* 평단 조정: {c.new_avg:,}원 <- {c.held_avg:,}원 · 손절 {c.new_stop:,}원 "
+                f"({(c.new_stop - c.new_avg) * 100 / c.new_avg:+.1f}%)"
+            )
+        else:
+            lines.append(f"* 손절가: {c.stop:,}원 ({(c.stop / c.unit - 1) * 100:+.1f}%)")
+        lines += _holding_lines(c)
+        lines.append(f"* 점수: {_score_formula(c)}")
+        if c.guard is not None and c.guard.lines(only_issues=True):
+            lines.append(
+                f"* 진입 필터: 통과 · 확인 불가 "
+                f"{' / '.join(x.label for x in c.guard.checks if x.ok is None)}"
+            )
+        if c.sector:
+            lines.append(f"* 섹터: {c.sector.line}")
+        if c.news:
+            lines.append(f"* 뉴스: {news_line(c.news)}")
+        if c.note:
+            lines.append(f"* 비고: {c.note}")
+        return lines
+    if c.maxed:
+        return [
+            SEP,
+            head,
+            f"* 상태: {badge(MAX_STEP)} (MAX 비중 도달)",
+            f"* 사유: {MAX_STEP}차 분할 매수 완료 — 추가 매수 차단",
+            *_holding_lines(c),
+            f"* 점수: {_score_formula(c)}",
+        ]
+    progress = [f"* 상태: {badge(c.step)} · 타겟 예산 {c.target_budget:,}원"] if c.step else []
+    if c.error:
+        return [
+            SEP,
+            head,
+            *progress,
+            *_holding_lines(c),
+            f"* 점수: {_score_formula(c)}",
+            f"* 오류: {c.error}",
+        ]
+    if c.weight_locked and c.adding:
+        head = head.replace(c.label, "추매 차단 (비중 한도)")
+    return [
+        SEP,
+        head,
+        *progress,
+        *_holding_lines(c),
+        f"* 점수: {_score_formula(c)}",
+        f"* 미주문: {c.skip or '미주문'}",
+    ]
+
+
+def panic_report_lines(result: AutoBuyResult, title: str) -> list[str]:
+    from trading.report_format import SEP
+
+    panic_markets = [m for m in result.markets.values() if m.panic]
+    if result.panic_mode == "block" or not panic_markets:
+        return []
+    lines = ["", SEP, f"[패닉 추매 검토 — {title}]", SEP]
+    lines += review_lines(result.panic_items, result.panic_mode, panic_markets, title=title)
+    if result.panic_mode == "approve" and result.panic_items and result.panic_pending is None:
+        if any(i.buy.can_buy for i in result.panic_items):
+            lines.append("* 승인 대기 없음 (장 시간 외이거나 남은 예산 없음)")
+    return lines
+
+
+def format_report(result: AutoBuyResult) -> str:
+    from trading.report_format import SEP, section_title
+    from trading.total_score import weights_text
+    from utils.account import get_trading_mode_label
+
+    ordered = [c for c in result.ranked if c.ordered]
+    failed = [c for c in result.ranked if c.error]
+    if ordered:
+        title = f"자동 매수 실행 완료 (Auto Buy {MAX_STEP}분할)"
+    elif failed:
+        title = "자동 매수 주문 실패 (Auto Buy)"
+    else:
+        title = "자동 매수 없음 (Auto Buy)"
+    spent = result.spent
+    lines = [
+        *market_panel_lines(result.markets, "buy"),
+        "",
+        *section_title(1, title),
+        f"* 계좌: {get_trading_mode_label()} · {condition_label(result.cond_seq)} · {result.run_at:%m/%d %H:%M}",
+        f"* 설정 예산: {result.budget:,}원",
+        f"* 최종 집행: {spent:,}원 (잔액: {result.budget - spent:,}원)",
+    ]
+    if result.portfolio is not None:
+        p = result.portfolio
+        lines.append(
+            f"* 비중 한도: 자산 {p.total_assets:,}원 x {MAX_WEIGHT_PCT}% = 종목당 최대 {p.weight_cap:,}원"
+        )
+    if result.blocked_all:
+        lines.append(f"> 전면 차단: {result.blocked_all}")
+        return "\n".join(lines + panic_report_lines(result, "보유 종목"))
+    target = f"* 매수 대상: {len(result.ranked)}종목 ({result.min_score}점↑) · 주문 접수 {len(ordered)}"
+    if failed:
+        target += f" / 실패 {len(failed)}"
+    lines.append(target)
+    lines.append(
+        f"* 평가 비중: {weights_text()}"
+        + (" + AI 뉴스" if result.news else "")
+    )
+    lines.append(
+        f"* 분할 매수: 타겟 예산의 1/{MAX_STEP}씩 · 체결 확인 후 단계 진행 · "
+        f"{MAX_STEP}/{MAX_STEP} 완료 종목 차단"
+    )
+    if result.news_blocked:
+        lines.append(f"* 악재 제외 {len(result.news_blocked)}종목: {' / '.join(result.news_blocked)}")
+    if not result.ranked:
+        top = ", ".join(f"{n} {s}점" for n, s in result.top_scores) or "채점 종목 없음"
+        lines.append(f"> {result.min_score}점 이상 없음 (채점 {result.screened}종목, 상위: {top})")
+        return "\n".join(lines + panic_report_lines(result, "추천 종목"))
+
+    lines += ["", SEP, "[주문·후보 상세]", SEP]
+    for c in result.ranked[:REPORT_MAX_RANKS]:
+        lines += _rank_lines(c)
+    if len(result.ranked) > REPORT_MAX_RANKS:
+        lines.append(f"> 외 {len(result.ranked) - REPORT_MAX_RANKS}종목 생략")
+    lines += panic_report_lines(result, "추천 종목")
+
+    if any("장종료" in c.error or "장마감" in c.error for c in failed):
+        start, end = get_market_hours()
+        lines += [
+            "",
+            SEP,
+            "[시스템 안내]",
+            SEP,
+            f"* 거래소 장 종료로 주문 거부. mkhr({start}~{end}) 통과여도 "
+            "모의투자는 정규장(09:00~15:30)만 접수됩니다.",
+        ]
+    if ordered:
+        lines += [
+            "",
+            SEP,
+            "[시스템 판정]",
+            SEP,
+            "* 순위: 총점 -> 수급 -> 20일 평균 거래대금",
+            f"* 자동 청산: {auto_stop.POLL_INTERVAL_SEC}초 주기 · 하한선(-7%) 즉시 · "
+            "손절 60초 확인 · 1/2차 익절 후 트레일링",
+        ]
+    return "\n".join(lines)

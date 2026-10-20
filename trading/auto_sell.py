@@ -1,0 +1,541 @@
+"""auto sell — 듀얼 트랙(익절·위험) 매도 진단 → 사용자 승인(y) → 시장가 매도.
+
+  1단계 run_diagnosis : KOSPI·KOSDAQ 시황(market_analyzer)을 먼저 한 번 조회하고,
+                        보유 종목(또는 지정 종목)마다 잔고 행을 시세(ka10001)와 대조(불일치 시 건너뜀)한 뒤
+                        익절·위험 트랙 점수 산출 (소속 시장 Bear·Panic 이면 위험 가산, 종목 사이 0.3초).
+                        news 옵션이면 진단 전에 보유 종목 AI 뉴스·공시를 한 번에 분석해 악재 점수를 위험 트랙에 가산.
+                        점수별 누적 매도 목표: 70점↑·절대 손절 3/3(전량) · 60~69점(또는 섹터 동반 하락 상한) 2/3 · 50~59점 1/3
+                        손실 구간(수익률 −3%↓ + 위험 50점↑)은 2/3, 시간 손절(5영업일↑·+1% 미만·MA20 아래)은 비중 축소
+                        정기 진단: telegram/exit_scheduler.py 가 auto_sell.schedule(09:15·10:30·13:30·14:50)에 자동 실행
+                        3분할 매도(fractional_manager): 1차 매도 직전 보유 수량(기준)의 목표 비율까지 중 아직 안 판 만큼만 매도
+                        (이미 목표만큼 팔았으면 추가 매도 없음 · 3/3 은 잔량 전부) · 분할 매도 체결 대기 종목은 제외
+                        매도 대상이 있고 장 시간이면 pending_sell_orders 에 저장
+                        (confirm_timeout_sec, 기본 5분 안에 승인 없으면 자동 취소)
+  2단계 execute_pending : 대기 큐를 한 번만 꺼내 장 시간·보유 수량 재확인 → 시장가 매도(주문 간 0.3초).
+                        주문 전 자동 손절 감시 큐에서 빼 이중 매도를 막고 실패 시 되돌린다.
+                        주문 후 ka10076 체결 내역으로 체결가·수량 확인.
+                        접수 주문은 fractional_manager 에 체결 대기로 등록 → 체결 확인 후 sell_step 반영,
+                        전량(3/3) 체결이면 분할 상태 초기화.
+대기 큐는 메모리에만 두므로 만료·취소·프로그램 재시작 시 사라진다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from api.ka10076 import fn_ka10076
+from api.kt10001 import fn_kt10001
+from trading import auto_stop
+from trading.ai_news_analyzer import NewsScore, analyze_news
+from trading.auto_buy import market_closed_reason
+from trading.expert_review import SIDE_SELL as REVIEW_SELL
+from trading.expert_review import ReviewItem, ReviewResult, review_orders
+from trading.fractional_manager import MAX_STEP, SIDE_SELL, SellPlan, manager as fractional, sell_plan
+from trading.market_analyzer import MarketStatus, get_market_status, stock_market
+from trading.portfolio_manager import get_portfolio, try_portfolio
+from trading.portfolio_risk import RebalancePlan, risk_manager
+from trading.recm_sell_scoring import WATCH, SellOpportunity, apply_event_exit, evaluate_sell_opportunity
+from utils.holding_integrity import verify_holding
+from utils.settings import get_auto_sell_settings
+from utils.stock_blacklist import trade_block_reason
+
+ANALYZE_INTERVAL_SEC = 0.3  # 키움 조회 TR 초당 5회 제한
+ORDER_INTERVAL_SEC = 0.3
+FILL_CHECK_SEC = 2.0
+FILL_CHECK_TRIES = 3
+STRATEGY_TAG = "auto_sell"
+
+
+class AutoSellError(Exception):
+    """실행을 취소해야 하는 사유 (사용자 안내 문구)."""
+
+
+@dataclass
+class Holding:
+    code: str
+    name: str
+    qty: int
+    price: int
+    avg_price: int
+
+    @property
+    def label(self) -> str:
+        return f"{self.name}({self.code})" if self.name else self.code
+
+
+@dataclass
+class PendingSell:
+    code: str
+    name: str
+    qty: int
+    avg_price: int
+    price: int
+    score: int
+    sell_type: str
+    thirds: int = 3  # 점수 판정 매도 회차 수 (3 = 전량)
+    held_qty: int = 0
+    step_from: int = 0  # 체결 확인된 분할 매도 단계
+    step_to: int = MAX_STEP  # 이번 주문 체결 시 단계
+    base_qty: int = 0  # 분할 매도 기준 수량
+    kind: str = ""  # "rebalance" = 시황 연동 현금 비중 리밸런싱 (분할 단계와 무관한 금액 기준 매도)
+
+    @property
+    def label(self) -> str:
+        return f"{self.name}({self.code})"
+
+    @property
+    def full(self) -> bool:
+        return self.step_to >= MAX_STEP or self.qty >= self.held_qty
+
+    @property
+    def mode(self) -> str:
+        if self.kind == KIND_REBALANCE:
+            return "리밸런싱 전량" if self.qty >= self.held_qty else "리밸런싱 일부"
+        if self.full:
+            return f"전량({MAX_STEP}/{MAX_STEP})" if not self.step_from else f"잔량 전부(누적 {self.step_from}/{MAX_STEP}→{MAX_STEP}/{MAX_STEP})"
+        if self.step_from:
+            return f"{self.step_to}차(누적 {self.step_from}/{MAX_STEP}→{self.step_to}/{MAX_STEP})"
+        return f"1차(누적 {self.step_to}/{MAX_STEP})"
+
+    @property
+    def icon(self) -> str:
+        if self.kind == KIND_REBALANCE:
+            return "[REBAL]"
+        return SELL_ICONS[3 if self.full else min(self.thirds, 2)]
+
+
+SELL_ICONS = {3: "[FULL]", 2: "[2/3]", 1: "[1/3]"}
+KIND_REBALANCE = "rebalance"
+
+
+def plan_for(h: Holding, opp: SellOpportunity) -> SellPlan:
+    """점수 판정 누적 목표(sell_thirds/MAX_STEP)까지 저장된 분할 매도 진행률을 뺀 이번 매도 계획."""
+    return sell_plan(h.qty, fractional.get(h.code), opp.sell_thirds)
+
+
+@dataclass
+class DiagnosisResult:
+    items: list[tuple[Holding, SellOpportunity]] = field(default_factory=list)
+    pending: list[PendingSell] = field(default_factory=list)
+    blocked: dict[str, str] = field(default_factory=dict)  # 매도 대상이지만 매매 차단된 종목
+    satisfied: set[str] = field(default_factory=set)  # 누적 목표 비중까지 이미 매도된 종목 (추가 매도 없음)
+    closed: str | None = None
+    markets: dict[str, MarketStatus] = field(default_factory=dict)
+    timeout_sec: int = 300
+    news: bool = False
+    event_check: bool = False  # 재료 소멸(Sell on News) 점검 포함 여부
+    review: ReviewResult | None = None  # 승인 대기 주문의 AI 전문가 그룹 검토
+    rebalance: RebalancePlan | None = None  # 시황 연동 주식 비중 초과 시 리밸런싱 계획
+    run_at: datetime = field(default_factory=datetime.now)
+
+
+@dataclass
+class SellExecution:
+    order: PendingSell
+    qty: int = 0
+    held_qty: int = 0
+    ord_no: str = ""
+    error: str = ""
+    stop_registered: bool = False
+    stop_kept_qty: int = 0  # 일부 매도 후 손절 감시를 이어가는 잔여 수량
+
+    @property
+    def remaining(self) -> int:
+        return max(self.held_qty - self.qty, 0)
+    fill_qty: int = 0
+    fill_amount: int = 0
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.ord_no) and not self.error
+
+    @property
+    def fill_price(self) -> float:
+        return self.fill_amount / self.fill_qty if self.fill_qty else 0.0
+
+
+# ---------------------------------------------------------------------------
+# pending_sell_orders (승인 대기 큐)
+# ---------------------------------------------------------------------------
+
+_pending_lock = threading.Lock()
+_pending: list[PendingSell] = []
+_pending_expires = 0.0
+_pending_token = 0
+_pending_timer: threading.Timer | None = None
+_last_expired_at = 0.0
+
+
+def _cancel_timer() -> None:
+    global _pending_timer
+    if _pending_timer is not None:
+        _pending_timer.cancel()
+        _pending_timer = None
+
+
+def set_pending(
+    orders: list[PendingSell], timeout_sec: int, on_expire: Callable[[list[PendingSell]], None] | None = None
+) -> None:
+    """대기 큐 교체. timeout_sec 안에 take_pending 되지 않으면 비우고 on_expire 호출."""
+    global _pending, _pending_expires, _pending_token, _pending_timer
+    with _pending_lock:
+        _cancel_timer()
+        _pending = list(orders)
+        _pending_expires = time.time() + timeout_sec
+        _pending_token += 1
+        timer = threading.Timer(timeout_sec, _expire, args=(_pending_token, on_expire))
+        timer.daemon = True
+        _pending_timer = timer
+        timer.start()
+
+
+def _expire(token: int, on_expire: Callable[[list[PendingSell]], None] | None) -> None:
+    global _pending, _last_expired_at
+    with _pending_lock:
+        if token != _pending_token or not _pending:
+            return
+        orders, _pending = _pending, []
+        _last_expired_at = time.time()
+    if on_expire:
+        on_expire(orders)
+
+
+def has_pending() -> bool:
+    with _pending_lock:
+        return bool(_pending) and time.time() < _pending_expires
+
+
+def recently_expired(within_sec: float = 600) -> bool:
+    with _pending_lock:
+        return not _pending and _last_expired_at > 0 and time.time() - _last_expired_at < within_sec
+
+
+def take_pending() -> list[PendingSell] | None:
+    """승인 시 한 번만 꺼낸다. 비었거나 만료됐으면 None."""
+    global _pending
+    with _pending_lock:
+        if not _pending or time.time() >= _pending_expires:
+            return None
+        orders, _pending = _pending, []
+        _cancel_timer()
+        return orders
+
+
+def clear_pending() -> list[PendingSell]:
+    global _pending
+    with _pending_lock:
+        orders, _pending = _pending, []
+        _cancel_timer()
+        return orders
+
+
+# ---------------------------------------------------------------------------
+# 1단계: 진단
+# ---------------------------------------------------------------------------
+
+
+def _abs_int(raw) -> int:
+    text = str(raw or "").replace(",", "").strip().lstrip("+-")
+    try:
+        return int(float(text)) if text else 0
+    except ValueError:
+        return 0
+
+
+def fetch_holdings(host: str) -> list[Holding]:
+    """최신 잔고 (portfolio_manager 캐시도 함께 갱신 — 진단 중 비중 계산은 같은 스냅샷을 쓴다)."""
+    try:
+        portfolio = get_portfolio(host, refresh=True)
+    except Exception as exc:
+        raise AutoSellError(f"보유 종목 조회 실패: {exc}") from exc
+    return [Holding(p.code, p.name, p.qty, p.price, p.avg_price) for p in portfolio.positions.values()]
+
+
+def _verified_opportunity(
+    host: str, h: Holding, markets: dict[str, MarketStatus], news: NewsScore | None = None
+) -> SellOpportunity:
+    """잔고 행을 시세와 대조한 뒤 평가. 불일치면 평가 없이 Data Integrity Error 로 진단 보류."""
+    mismatch = verify_holding(host, h.code, h.name, h.price)
+    if mismatch:
+        print(f"[auto_sell] Data Integrity Error {h.label}: {mismatch}", flush=True)
+        return SellOpportunity(h.code, h.name, h.price, h.avg_price, error=mismatch, data_error=True)
+    market = markets.get(stock_market(host, h.code))
+    portfolio = try_portfolio(host)
+    weight = portfolio.weight_bp(h.code) if portfolio else None
+    return evaluate_sell_opportunity(
+        host, h.code, name=h.name, avg_price=h.avg_price, price=h.price, market=market, weight_bp=weight, news=news
+    )
+
+
+async def _diagnose(
+    host: str,
+    holdings: list[Holding],
+    progress: Callable[[str], None] | None,
+    markets: dict[str, MarketStatus] | None = None,
+    news: dict[str, NewsScore] | None = None,
+) -> list[tuple[Holding, SellOpportunity]]:
+    out = []
+    for idx, h in enumerate(holdings):
+        if idx:
+            await asyncio.sleep(ANALYZE_INTERVAL_SEC)
+        opp = await asyncio.to_thread(_verified_opportunity, host, h, markets or {}, (news or {}).get(h.code))
+        out.append((h, opp))
+        if progress and idx + 1 < len(holdings) and (idx + 1) % 5 == 0:
+            progress(f"[auto sell] {idx + 1}/{len(holdings)} 종목 진단 완료")
+    return out
+
+
+def run_diagnosis(
+    host: str,
+    code: str | None = None,
+    progress: Callable[[str], None] | None = None,
+    on_expire: Callable[[list[PendingSell]], None] | None = None,
+    *,
+    news: bool = False,
+    codes: set[str] | None = None,
+    event_check: bool = False,
+) -> DiagnosisResult:
+    """codes: 진단 대상을 이 종목 집합 중 보유 종목으로 한정 (watch sell — 관심종목).
+    event_check: 보유 종목 재료 일정을 점검해 재료 소멸이면 최소 1/3 비중 축소 (news 옵션이면 항상 포함).
+    news=False 면 AI 분석 결과는 재료 소멸 판정에만 쓰고 악재 점수를 위험 트랙에 더하지 않는다."""
+    event_check = event_check or news
+    result = DiagnosisResult(
+        timeout_sec=get_auto_sell_settings()["confirm_timeout_sec"], news=news, event_check=event_check
+    )
+    holdings = fetch_holdings(host)
+    fractional.reconcile({h.code for h in holdings})
+    if code:
+        holdings = [h for h in holdings if h.code == code]
+        if not holdings:
+            raise AutoSellError(f"보유하지 않은 종목입니다: {code}")
+    if codes is not None:
+        holdings = [h for h in holdings if h.code in codes]
+        if not holdings:
+            raise AutoSellError("보유 중인 관심종목이 없습니다. (watch list 로 관심종목 확인)")
+    if not holdings:
+        raise AutoSellError("보유 중인 종목이 없습니다.")
+
+    clear_pending()
+    result.markets = get_market_status(host)
+    news_scores: dict[str, NewsScore] = {}
+    if event_check:
+        if progress:
+            what = "AI 뉴스·공시·재료 일정" if news else "재료 일정(Sell on News)"
+            progress(f"[auto sell] {what} 분석 중 ({len(holdings)}종목, 최대 약 2분)")
+        news_scores = analyze_news([(h.code, h.name) for h in holdings])
+    result.items = asyncio.run(_diagnose(host, holdings, progress, result.markets, news_scores if news else None))
+    if event_check:
+        for h, opp in result.items:
+            apply_event_exit(opp, news_scores.get(h.code))
+    for h, opp in result.items:
+        if opp.verdict not in ("매도 강력 권장", "비중 축소"):
+            continue
+        state = fractional.get(h.code)
+        blocked = trade_block_reason(h.code) or (
+            "분할 매도 주문 체결 대기 중 (auto frac 으로 확인)" if state and state.has_pending(SIDE_SELL) else ""
+        )
+        if blocked:
+            result.blocked[h.code] = blocked
+            continue
+        thirds = opp.sell_thirds
+        plan = sell_plan(h.qty, state, thirds)
+        if plan.satisfied:
+            result.satisfied.add(h.code)
+            continue
+        reduce_tag = "재료 소멸 비중 축소" if opp.event_exit and opp.top_score < WATCH else "비중 축소"
+        result.pending.append(PendingSell(
+            h.code, opp.name, plan.qty, h.avg_price, opp.price, opp.top_score,
+            opp.sell_type if thirds >= 3 else f"{reduce_tag} {plan.step_to}/{MAX_STEP}", thirds, h.qty,
+            plan.step_from, plan.step_to, plan.base_qty,
+        ))
+    if code is None and codes is None:  # 계좌 전체 진단일 때만 현금 비중 리밸런싱
+        _add_rebalance(host, result, holdings)
+    from trading.signal_log import record_sell_decisions
+
+    record_sell_decisions("watch_sell" if codes is not None else "auto_sell", result)
+    result.closed = market_closed_reason()
+    if result.pending and not result.closed:
+        if progress:
+            progress(f"[auto sell] AI 전문가 그룹 검토 중 ({len(result.pending)}건)")
+        result.review = review_orders(_review_items(result), context=_market_context(result.markets))
+        set_pending(result.pending, result.timeout_sec, on_expire)  # 검토가 끝난 뒤 승인 시간을 잰다
+    return result
+
+
+def _add_rebalance(host: str, result: DiagnosisResult, holdings: list[Holding]) -> None:
+    """시황 연동 최대 주식 비중을 넘으면 수익률 하위 종목부터 순차 매도를 승인 목록 뒤에 추가.
+    이미 점수 판정으로 매도 대기 중인 종목·금액은 초과액에서 빼고, 그 종목은 건너뛴다."""
+    try:
+        portfolio = get_portfolio(host)
+    except Exception as exc:
+        print(f"[auto_sell] 리밸런싱 계획 생략 (잔고 조회 실패): {exc}", flush=True)
+        return
+    selling = {p.code: p.qty * p.price for p in result.pending}
+    plan = risk_manager().plan_rebalance(portfolio, result.markets, already_selling=selling)
+    result.rebalance = plan
+    held = {h.code: h for h in holdings}
+    for s in plan.sells:
+        h = held.get(s.code)
+        if h is None or s.code in result.blocked or trade_block_reason(s.code):
+            continue
+        state = fractional.get(s.code)
+        if state and state.has_pending(SIDE_SELL):
+            continue
+        step = state.sell_step if state else 0
+        result.pending.append(PendingSell(
+            s.code, s.name, s.qty, h.avg_price, s.price, 0, s.reason, 1, h.qty,
+            step, MAX_STEP if s.qty >= h.qty else step, (state.sell_base_qty if state else 0) or h.qty,
+            kind=KIND_REBALANCE,
+        ))
+
+
+def _market_context(markets: dict[str, MarketStatus]) -> str:
+    return " · ".join(f"{m.kr_name} {m.state}({m.score:+d}, 당일 {m.change_pct:+.2f}%)" for m in markets.values())
+
+
+def _review_items(result: DiagnosisResult) -> list[ReviewItem]:
+    """승인 대기 매도 주문 → 전문가 그룹 검토 입력 (진단 점수·신호 근거)."""
+    opps = {h.code: (h, opp) for h, opp in result.items}
+    items = []
+    for p in result.pending:
+        if p.code not in opps:
+            continue
+        h, opp = opps[p.code]
+        ret = f"{opp.return_pct:+.1f}%" if opp.return_pct is not None else "평단 없음"
+        evidence = []
+        if p.kind == KIND_REBALANCE and result.rebalance is not None:
+            evidence.append(f"시황 연동 현금 비중 리밸런싱: {result.rebalance.headline} — 수익률 하위 종목부터 순차 매도")
+        evidence += [
+            f"판정 {opp.verdict} · 위험 트랙 {opp.risk_score}점 / 익절 트랙 {opp.profit_score}점 (매도 기준 70점)",
+            f"수익률 {ret} · 현재가 {opp.price:,}원 · 평단 {h.avg_price:,}원 · 보유 {h.qty:,}주",
+        ]
+        signals = sorted((s for s in opp.signals if s.shown), key=lambda s: -s.points)
+        evidence += [f"[{s.tag}] {s.text}" + (f" (+{s.points})" if s.points else "") for s in signals[:6]]
+        if opp.sector_line:
+            evidence.append(f"섹터: {opp.sector_line}")
+        if opp.supply_line:
+            evidence.append(f"수급 추이: {opp.supply_line}")
+        if opp.event_exit:
+            evidence.append(f"재료 소멸: {opp.event_exit}")
+        items.append(ReviewItem(p.code, p.label, REVIEW_SELL, f"{p.mode} {p.qty:,}주 시장가 매도 — {p.sell_type}", evidence))
+    return items
+
+
+def pending_snapshot() -> list[PendingSell]:
+    """승인 대기 목록 사본 (번호 선택 검증용). 비었거나 만료됐으면 빈 목록."""
+    with _pending_lock:
+        if not _pending or time.time() >= _pending_expires:
+            return []
+        return list(_pending)
+
+
+# ---------------------------------------------------------------------------
+# 2단계: 승인 후 매도
+# ---------------------------------------------------------------------------
+
+
+def _send_sell(host: str, ex: SellExecution) -> None:
+    from trading.safety_guard import record_trade_result
+    from trading.trade_log import register_order
+    from utils.sell_cooldown import record_loss_sell, record_sell
+    from utils.trade_strategy import strategy_scope
+
+    code = ex.order.code
+    entry = auto_stop.remove_stop(code)
+    ex.stop_registered = entry is not None
+    try:
+        with strategy_scope(STRATEGY_TAG):
+            result = fn_kt10001(host, code, ex.qty)
+        if result.get("return_code") not in (0, "0", None):
+            ex.error = f"매도 실패: {result.get('return_msg', '알 수 없는 오류')}"
+        else:
+            ex.ord_no = str(result.get("ord_no") or "-")
+    except Exception as exc:
+        ex.error = f"매도 주문 오류: {exc}"
+    if ex.error:
+        if entry:
+            auto_stop.restore_stop(entry)
+        return
+    if entry and ex.remaining:
+        entry.qty = min(entry.qty, ex.remaining)
+        auto_stop.restore_stop(entry)
+        ex.stop_kept_qty = entry.qty
+    o = ex.order
+    register_order(
+        code, "sell", strategy=STRATEGY_TAG, qty=ex.qty, stk_nm=o.name,
+        reason=f"매도 진단 {o.sell_type} · 위험 {o.score}점 · 승인 후 시장가",
+    )
+    fractional.register_sell(
+        code, o.name, ex.ord_no, ex.qty,
+        to_step=MAX_STEP if not ex.remaining else o.step_to,
+        held_before=ex.held_qty, base_qty=o.base_qty, full=not ex.remaining,
+    )
+    record_sell(code)
+    if o.avg_price and o.price < o.avg_price:
+        record_loss_sell(code)
+    if o.avg_price:
+        record_trade_result(code, loss=o.price < o.avg_price)
+
+
+async def _send_all(
+    host: str, execs: list[SellExecution], on_fail: Callable[[SellExecution], None] | None
+) -> None:
+    sent = 0
+    for ex in execs:
+        if ex.error:
+            continue
+        if sent:
+            await asyncio.sleep(ORDER_INTERVAL_SEC)
+        await asyncio.to_thread(_send_sell, host, ex)
+        sent += 1
+        if ex.error and on_fail:
+            on_fail(ex)
+
+
+def _update_fills(host: str, execs: list[SellExecution]) -> None:
+    for ex in execs:
+        if not ex.ok or ex.fill_qty >= ex.qty:
+            continue
+        try:
+            rows = fn_ka10076(host, stk_cd=ex.order.code, sell_tp="1").get("cntr") or []
+        except Exception as exc:
+            print(f"[auto_sell] {ex.order.code} 체결 조회 실패: {exc}", flush=True)
+            continue
+        target = ex.ord_no.lstrip("0")
+        mine = [r for r in rows if str(r.get("ord_no", "")).lstrip("0") == target]
+        ex.fill_qty = sum(_abs_int(r.get("cntr_qty")) for r in mine)
+        ex.fill_amount = sum(_abs_int(r.get("cntr_qty")) * _abs_int(r.get("cntr_pric")) for r in mine)
+
+
+def execute_pending(
+    host: str, orders: list[PendingSell], on_fail: Callable[[SellExecution], None] | None = None
+) -> list[SellExecution]:
+    """take_pending 으로 꺼낸 주문 실행. 장 시간 외면 AutoSellError (주문 없음)."""
+    closed = market_closed_reason()
+    if closed:
+        raise AutoSellError(f"{closed} 대기 매도를 취소했습니다.")
+    held = {h.code: h for h in fetch_holdings(host)}
+    execs = []
+    for o in orders:
+        ex = SellExecution(o)
+        h = held.get(o.code)
+        if h is None:
+            ex.error = "보유 내역 없음 (이미 매도됐거나 체결 전) — 주문 안 함"
+            if on_fail:
+                on_fail(ex)
+        else:
+            ex.held_qty = h.qty
+            ex.qty = min(o.qty, h.qty)
+        execs.append(ex)
+    asyncio.run(_send_all(host, execs, on_fail))
+    for _ in range(FILL_CHECK_TRIES):
+        if not any(ex.ok and ex.fill_qty < ex.qty for ex in execs):
+            break
+        time.sleep(FILL_CHECK_SEC)
+        _update_fills(host, execs)
+    return execs

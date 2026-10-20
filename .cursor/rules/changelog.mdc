@@ -1,0 +1,21 @@
+---
+description: 코드 수정 후 변경 이력(logs/changes) 기록
+alwaysApply: true
+---
+
+# 변경 이력 기록
+
+이 프로젝트는 git 대신 `utils/changelog.py` 로 수정 이력을 관리합니다. 사용자는 텔레그램 `변경이력` 으로 요약·상세·diff 를 확인합니다.
+
+## 규칙
+
+- 코드·설정·문서 파일을 수정한 작업이 끝나면(테스트 통과 후, 답변 전) **반드시 한 번** 프로젝트 루트에서 기록합니다.
+
+```powershell
+$env:PYTHONIOENCODING="utf-8"; C:/Python313/python.exe -m utils.changelog add --title "한 줄 제목" --summary "무엇을 왜 바꿨는지 1~2문장" --detail "세부 변경 1" --detail "세부 변경 2"
+```
+
+- `--title`: 사용자 관점 한 줄 (예: "매수 기준 점수 70 → 60"). `--detail`: 바뀐 동작·기준값·파일 단위 요점 2~6개.
+- 이 명령이 그 사이 바뀐 파일과 +/- 줄 수·diff 를 함께 저장하므로 파일 목록을 따로 적을 필요는 없습니다.
+- 코드 변경 없이 설명·조회만 한 대화는 기록하지 않습니다.
+- `config/config.py`(시크릿)는 추적 대상이 아니며, 시크릿 값을 title·summary·detail 에 쓰지 않습니다.

@@ -1,0 +1,95 @@
+"""변경이력 — 프로그램 수정 이력 요약·상세 조회 (utils/changelog.py, logs/changes/).
+
+  변경이력 [개수]      최근 이력 요약 (기본 15건, 최신 순)
+  변경이력 {번호}      이력 상세 — 요약 · 상세 항목 · 변경 파일별 +/- 줄 수
+  변경이력 diff {번호} 그 변경의 코드 diff 파일(.patch) 전송
+  변경이력 scan        지금 소스 변경 감지 → 설명 없는 '자동 감지' 이력으로 기록
+앞에 '/' 와 영문 changelog 도 된다.
+"""
+
+from __future__ import annotations
+
+import threading
+
+from telegram.tel_send import send_document, send_message
+from utils import changelog
+
+DEFAULT_COUNT = 15
+MAX_COUNT = 50
+USAGE = (
+    "변경이력 — 프로그램 수정 이력\n"
+    "  변경이력 [개수] — 최근 이력 요약 (기본 15건)\n"
+    "  변경이력 {번호} — 상세 (요약·상세 항목·변경 파일)\n"
+    "  변경이력 diff {번호} — 코드 diff 파일 전송\n"
+    "  변경이력 scan — 지금 소스 변경 감지·기록"
+)
+
+
+def handle_changelog(command: str) -> str:
+    parts = command.strip().lstrip("/").split()[1:]
+    if not parts:
+        return _list_text(DEFAULT_COUNT)
+    head = parts[0].lower()
+    if head == "scan" and len(parts) == 1:
+        threading.Thread(target=_scan_job, name="changelog-scan", daemon=True).start()
+        return "[변경이력] 소스 변경을 감지하는 중…"
+    if head == "diff" and len(parts) == 2 and parts[1].lstrip("#").isdigit():
+        return _send_diff(int(parts[1].lstrip("#")))
+    if len(parts) == 1 and parts[0].lstrip("#").isdigit():
+        value = int(parts[0].lstrip("#"))
+        entry = changelog.get_entry(value)
+        if entry is not None:
+            return "\n".join(changelog.detail_lines(entry))
+        return _list_text(min(value, MAX_COUNT)) if value <= MAX_COUNT else f"#{value} 이력이 없습니다."
+    return USAGE
+
+
+def _list_text(count: int) -> str:
+    entries = changelog.load_entries()
+    if not entries:
+        return "기록된 변경 이력이 없습니다. (변경이력 scan 으로 기준 스냅샷 생성)"
+    recent = list(reversed(entries[-count:]))
+    lines = [f"[변경 이력] 최근 {len(recent)}건 / 전체 {len(entries)}건 (최신 순)"]
+    lines += [changelog.summary_line(e) for e in recent]
+    lines.append("> 상세: 변경이력 {번호} · 코드 diff: 변경이력 diff {번호}")
+    return "\n".join(lines)
+
+
+def _send_diff(entry_id: int) -> str:
+    entry = changelog.get_entry(entry_id)
+    if entry is None:
+        return f"#{entry_id} 이력이 없습니다."
+    path = changelog.patch_path(entry)
+    if path is None:
+        return f"#{entry_id} 은(는) 코드 diff 가 없는 이력입니다 ({changelog.KIND_LABELS.get(entry.kind, entry.kind)})."
+    try:
+        send_document(path, caption=f"변경 이력 #{entry.id} {entry.title}"[:200])
+    except Exception as exc:
+        return f"diff 파일 전송 실패: {exc}"
+    return f"#{entry.id} diff 파일을 보냈습니다. (파일 {len(entry.files)}개 · +{entry.added}/-{entry.removed}줄)"
+
+
+def _scan_job() -> None:
+    try:
+        entry = changelog.record(title="수동 감지 (변경이력 scan)")
+    except Exception as exc:
+        send_message(f"[변경이력] 감지 실패: {exc}")
+        return
+    send_message(changelog.summary_line(entry) if entry else "[변경이력] 마지막 기록 이후 소스 변경이 없습니다.")
+
+
+def record_on_startup() -> None:
+    """프로그램 시작 시 마지막 기록 이후 바뀐 소스를 '자동 감지' 이력으로 남긴다 (백그라운드)."""
+
+    def _job() -> None:
+        try:
+            entry = changelog.record(title="자동 감지 (프로그램 시작 시)")
+        except Exception as exc:
+            print(f"[changelog] 시작 시 변경 감지 실패: {exc}", flush=True)
+            return
+        if entry is not None:
+            print(f"[changelog] {changelog.summary_line(entry)}", flush=True)
+            if entry.kind == changelog.KIND_AUTO:
+                send_message(f"[변경이력] 지난 실행 이후 소스 변경 감지\n{changelog.summary_line(entry)}\n> 상세: 변경이력 {entry.id}")
+
+    threading.Thread(target=_job, name="changelog-startup", daemon=True).start()

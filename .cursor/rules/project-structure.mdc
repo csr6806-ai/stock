@@ -1,0 +1,41 @@
+---
+description: 키움 REST API 자동매매 프로젝트의 디렉토리 구조와 코드 배치 규칙
+alwaysApply: true
+---
+
+# 프로젝트 구조
+
+키움증권 REST API 자동매매 + 텔레그램 봇 프로젝트입니다. 새 코드는 역할에 맞는 디렉토리에 배치하세요.
+
+## 디렉토리 역할
+
+| 디렉토리 | 역할 |
+|---------|------|
+| `(최상위)` | `main.py` 등 프로그램 시작점·전체 생명주기 |
+| `api/` | 키움 REST API 호출 모듈 (TR별 분리) |
+| `realtime/` | 웹소켓 실시간 데이터 수신·처리 |
+| `telegram/` | 텔레그램 메시지 수신·전송·명령 처리 |
+| `telegram/commands/` | 사용자 명령어별 처리 모듈 |
+| `trading/` | 국내 매매 전략·주문 실행 로직 |
+| `overseas/` | 미국(해외) 주식 전용 — 관심종목·시세·스크리닝 (국내 trading/watch 와 분리) |
+| `utils/` | 프로젝트 공통 유틸리티 |
+| `config/` | 설정·인증 정보 |
+| `config/data/` | 실행 중 생성·변경되는 JSON 설정 |
+| `tr_docs/` | 키움 REST API TR 명세 파일 |
+
+## 코드 배치 원칙
+
+- **API 호출**: `api/`에 TR 단위 모듈로 추가. `example/`은 참고용 예제만 유지.
+- **실시간 데이터**: `realtime/`에만 웹소켓 로직 배치.
+- **텔레그램 전송**: `telegram/tel_send.py` 재사용. 새 명령어는 `telegram/commands/`에 추가.
+- **매매 로직**: `trading/`에 전략별 모듈로 분리. API 호출은 `api/` 모듈을 import.
+- **미국/해외**: `overseas/` 에만 배치. 국내 `ka*`·코스피 시황·`watch` 명령을 재사용하지 않음. TR은 `api/usa*`·`api/ust*`. 텔레그램 명령은 `us …`.
+- **공통 함수**: 여러 디렉토리에서 쓰이면 `utils/`로 추출.
+- **설정값**: 정적 설정·인증 정보는 `config/config.py`. 런타임 변경값은 `config/data/settings.json` (기본값: `settings-default.json`).
+- **TR 명세**: API 구현 전 `tr_docs/`에서 해당 TR 문서 확인.
+
+## 금지 사항
+
+- 키움 API 호출 코드를 `main.py`나 `telegram/`에 직접 작성하지 않음.
+- 매매 전략을 `api/`나 `telegram/`에 섞지 않음.
+- `config/config.py`의 시크릿을 다른 파일에 하드코딩하지 않음.

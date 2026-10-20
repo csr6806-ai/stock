@@ -1,0 +1,68 @@
+{
+  "036460": [
+    {
+      "event_type": "GOVERNANCE",
+      "title": "한국가스공사 국정감사",
+      "date": "2026-10-19",
+      "status": "RELEASED",
+      "source": "ai",
+      "seen": "2026-10-20",
+      "date_text": "19일",
+      "anticipated": false
+    },
+    {
+      "event_type": "INDUSTRY",
+      "title": "에너지 공기업 국정감사",
+      "date": "2026-10-19",
+      "status": "TODAY",
+      "source": "ai",
+      "seen": "2026-10-19",
+      "date_text": "19일",
+      "anticipated": false
+    }
+  ],
+  "018260": [
+    {
+      "event_type": "OTHER",
+      "title": "스마트 에너지 플러스 콘퍼런스",
+      "date": "2026-10-28",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-10-20",
+      "date_text": "28~30일",
+      "anticipated": false
+    },
+    {
+      "event_type": "CAPEX",
+      "title": "구미 AI 데이터센터 착공",
+      "date": "2026-11-01",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-10-20",
+      "date_text": "다음 달",
+      "anticipated": false
+    },
+    {
+      "event_type": "INDUSTRY",
+      "title": "공공 클라우드 전환 로드맵 발표",
+      "date": "2026-12-01",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-10-20",
+      "date_text": "12월",
+      "anticipated": false
+    }
+  ],
+  "323410": [
+    {
+      "event_type": "OTHER",
+      "title": "MMA 2026 티켓 예매 시작",
+      "date": "2026-10-19",
+      "status": "RELEASED",
+      "source": "ai",
+      "seen": "2026-10-20",
+      "date_text": "19일",
+      "anticipated": false
+    }
+  ]
+}

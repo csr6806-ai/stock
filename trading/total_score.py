@@ -1,0 +1,289 @@
+"""종합 점수 가중 통합 — 절대값 가산(+시황·+섹터) 폐기, 100점 기준 비율 합산 (최종 점수 상·하한 없음).
+
+문제(스케일 불일치):
+  예전: (차트×0.3 + 수급×0.7) + 시황(±30) + 섹터(+15/−10)
+  → 본점수가 약한 종목이 섹터 +10만으로 매수 컷을 넘김.
+
+해결(Weighted Integration) — 각 항목 0~100, 가중치 높은 순:
+  최종 = 수급×55% + 차트×25% + [섹터×5% + 시황×5% + 유동성×5% + 재료·일정×5%]
+  [ ] 4개 = '환경·재료 종합'(합 20%) — 리포트는 한 점수로 묶어 보여 주고 상세는 펼치기.
+  시황 Market Score(-30~+30) · 섹터 score_adj/kind → 0~100 로 정규화 후 비율만 곱함.
+  유동성 = 거래대금·체결 품질 (trading/liquidity_score.py)
+  재료·일정 = D-Day 기대감·재료 소멸·뉴스 트래픽 폭증 (event_driven_analyzer.calculate_event_score)
+  산출하지 못한 항목(유동성·재료 미분석)은 중립 50점 — 가중치 합 1.0 유지.
+  가중치는 trading/weight_config.WeightConfigManager 가 settings.json(total_score.weights)에서 읽어 검증하고,
+  텔레그램 setweight 로 재시작 없이 바꾼다 — calculate_total_score 는 호출마다 최신 값을 가져온다.
+
+Threshold Guard (본점수 < 65):
+  차트·수급만으로 만든 core 가 65 미만이면 섹터 가중치를 절반(5%→2.5%)으로 Cap 하고,
+  남은 비중은 차트·수급 비율로 재배분. 테마 과적합으로 매수 컷(BUY_CUTOFF)을 뚫지 못하게 방어.
+
+비중 밖 보정 (가중합 뒤에 더함 — 최종 점수 상·하한 없음 · Panic 상한만):
+  extras : AI 뉴스(−30~+30, 재료 소멸이면 호재분 0) + 추매 판정
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+from trading.market_analyzer import PANIC_TOTAL_CAP, SCORE_LIMIT
+from trading.weight_config import AUX_KEYS, DEFAULT_WEIGHTS, WEIGHT_LABELS, WEIGHT_TOL, current_weights
+from trading.weight_config import WeightValidationError, validate_weights  # noqa: F401 — 기존 import 경로 유지
+
+# 가중치는 import 시점에 고정하지 않는다 — 계산할 때마다 WeightConfigManager 에서 최신 값을 읽는다 (Hot-Reload).
+assert math.isclose(sum(DEFAULT_WEIGHTS.values()), 1.0, abs_tol=WEIGHT_TOL)
+_LIVE_ALIASES = {
+    "W_SUPPLY": "supply",
+    "W_CHART": "chart",
+    "W_SECTOR": "sector",
+    "W_MARKET": "market",
+    "W_LIQUIDITY": "liquidity",
+    "W_EVENT": "event",
+    "SD_WEIGHT": "supply",
+    "CHART_WEIGHT": "chart",
+}
+
+
+def __getattr__(name: str):
+    """하위 호환: total_score.W_SUPPLY 등 속성 접근은 항상 현재 가중치 (from-import 는 그 순간 값이라 쓰지 말 것)."""
+    if name in _LIVE_ALIASES:
+        return current_weights()[_LIVE_ALIASES[name]]
+    if name == "WEIGHTS":
+        return current_weights()
+    raise AttributeError(f"module 'trading.total_score' has no attribute {name!r}")
+
+
+CORE_GUARD = 65  # 본점수 미만이면 섹터 가중 절반
+BUY_CUTOFF = 60  # 매수 컷오프 (문서·가드 설명용 · 실제 기준은 settings auto_buy/watchlist min_score)
+SECTOR_GUARD_FACTOR = 0.5
+NEUTRAL_100 = 50  # 산출하지 못한 항목(유동성·재료 미분석 등)의 중립 점수
+
+# 시황·섹터 → 0~100 정규화
+_MARKET_SPAN = float(SCORE_LIMIT)  # 30
+_SECTOR_POS_SPAN = 15.0  # Mega +15
+_SECTOR_NEG_SPAN = 10.0  # Fake −10
+
+# kind 고정 맵 (adj 없을 때 직관적 표기)
+_SECTOR_KIND_100: dict[str, int] = {
+    "mega": 95,
+    "normal": 75,
+    "fake": 15,
+}
+
+
+def _fmt_pct(w: float) -> str:
+    pct = w * 100
+    return f"{pct:.0f}%" if abs(pct - round(pct)) < 0.05 else f"{pct:.1f}%"
+
+
+def weights_text(sep: str = "+", *, spaced: bool = False) -> str:
+    """'수급55%+차트25%+섹터5%+시황5%+유동성5%+재료5%' (현재 가중치, 높은 순 · 같으면 정의 순)."""
+    w = current_weights()
+    order = sorted(w, key=lambda k: -w[k])
+    gap = " " if spaced else ""
+    return f"{gap}{sep}{gap}".join(f"{WEIGHT_LABELS[k]}{gap}{_fmt_pct(w[k])}" for k in order)
+
+
+def aux_weights_text() -> str:
+    """'섹터·시황·유동성·재료 20%'."""
+    w = current_weights()
+    return f"{'·'.join(WEIGHT_LABELS[k] for k in AUX_KEYS)} {_fmt_pct(sum(w[k] for k in AUX_KEYS))}"
+
+
+@dataclass
+class TotalScoreBreakdown:
+    chart_100: int
+    supply_100: int
+    sector_100: int
+    market_100: int
+    core_100: float
+    w_chart: float
+    w_supply: float
+    w_sector: float
+    w_market: float
+    guard_applied: bool
+    weighted: float
+    extras: int = 0
+    extras_note: str = ""
+    panic: bool = False
+    total: int = 0
+    reasons: list[str] = field(default_factory=list)
+    liquidity_100: int = NEUTRAL_100
+    w_liquidity: float = 0.0
+    event_100: int = NEUTRAL_100
+    w_event: float = 0.0
+    base_weights: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_WEIGHTS))  # 이 계산에 쓴 설정 가중치 (Guard 전)
+
+    # -- 환경·재료 종합 (섹터·시황·유동성·재료) -------------------------------
+
+    @property
+    def aux_parts(self) -> list[tuple[str, int, float]]:
+        """[(라벨, 0~100 점수, 적용 가중치)] — Guard 로 섹터 가중치가 줄었으면 줄어든 값."""
+        return [
+            ("섹터", self.sector_100, self.w_sector),
+            ("시황", self.market_100, self.w_market),
+            ("유동성", self.liquidity_100, self.w_liquidity),
+            ("재료", self.event_100, self.w_event),
+        ]
+
+    @property
+    def aux_weight(self) -> float:
+        return sum(w for _, _, w in self.aux_parts)
+
+    @property
+    def aux_points(self) -> float:
+        """총점에 기여한 점수 (4개 항목 점수×가중치 합)."""
+        return sum(v * w for _, v, w in self.aux_parts)
+
+    @property
+    def aux_100(self) -> int:
+        """4개 항목을 적용 가중치로 평균한 0~100 묶음 점수."""
+        return round(self.aux_points / self.aux_weight) if self.aux_weight else NEUTRAL_100
+
+    @property
+    def formula(self) -> str:
+        """텔레그램용 한 줄 (가중치 높은 순): '수급55×55% + 차트60×25% + 환경63×20% = … → 68'."""
+        parts = [
+            f"수급{self.supply_100}×{self.w_supply:.0%}",
+            f"차트{self.chart_100}×{self.w_chart:.0%}",
+            f"환경·재료{self.aux_100}×{self.aux_weight:.1%}",
+        ]
+        body = " + ".join(parts) + f" = {self.weighted:.1f}"
+        if self.guard_applied:
+            body += f" · Guard(본점{self.core_100:.0f}<{CORE_GUARD}→섹터½)"
+        if self.extras:
+            body += f" {self.extras_note or f'extras{self.extras:+d}'}"
+        body += f" → 종합 {self.total}"
+        if self.panic and self.total == PANIC_TOTAL_CAP:
+            body += f" (Panic상한 {PANIC_TOTAL_CAP})"
+        return body
+
+    @property
+    def weight_line(self) -> str:
+        return (
+            f"가중 수급{self.w_supply:.0%}/차트{self.w_chart:.0%}/섹터{self.w_sector:.1%}/"
+            f"시황{self.w_market:.0%}/유동성{self.w_liquidity:.0%}/재료{self.w_event:.0%}"
+        )
+
+
+def market_to_100(market_score: int | float) -> int:
+    """Market Score(-30~+30) → 0~100. 중립(0) = 50."""
+    return int(max(0, min(100, round(50.0 + float(market_score) / _MARKET_SPAN * 50.0))))
+
+
+def sector_to_100(score_adj: int | float = 0, kind: str = "") -> int:
+    """섹터 보정(adj/kind) → 0~100. 중립 = 50 · Mega≈95 · Fake≈15."""
+    key = (kind or "").strip().lower()
+    if key == "leader":
+        # Leader 0~+5 → 50~75
+        return int(max(0, min(100, round(50.0 + float(score_adj) * 5.0))))
+    if key in _SECTOR_KIND_100:
+        return _SECTOR_KIND_100[key]
+    adj = float(score_adj)
+    if adj >= 0:
+        return int(max(0, min(100, round(50.0 + adj / _SECTOR_POS_SPAN * 50.0))))
+    return int(max(0, min(100, round(50.0 + adj / _SECTOR_NEG_SPAN * 50.0))))
+
+
+def stock_core_score(
+    chart_100: int | float, supply_100: int | float, weights: dict[str, float] | None = None
+) -> float:
+    """차트·수급만 재정규화한 본점수. Guard 판정용. 두 가중치가 모두 0 이면 단순 평균."""
+    w = weights or current_weights()
+    denom = w["chart"] + w["supply"]
+    if denom <= 0:
+        return (float(chart_100) + float(supply_100)) / 2
+    return float(chart_100) * (w["chart"] / denom) + float(supply_100) * (w["supply"] / denom)
+
+
+def _to_100(value: int | float | None) -> int:
+    """0~100 척도로 정의된 보조 항목(섹터·시황·유동성·재료) 환산값 — 범위 밖은 자른다."""
+    return NEUTRAL_100 if value is None else int(max(0, min(100, round(float(value)))))
+
+
+def _score(value: int | float) -> int:
+    """차트·수급 점수 — 상·하한 없이 그대로 (100 초과·0 미만이면 가중합에도 그만큼 반영)."""
+    return int(round(float(value)))
+
+
+def calculate_total_score(
+    chart: int | float,
+    supply: int | float,
+    *,
+    market_score: int | float = 0,
+    sector_adj: int | float = 0,
+    sector_kind: str = "",
+    sector_100: int | float | None = None,
+    market_100: int | float | None = None,
+    liquidity: int | float | None = None,
+    event_catalyst: int | float | None = None,
+    extras: int = 0,
+    extras_note: str = "",
+    panic: bool = False,
+) -> TotalScoreBreakdown:
+    """100점 기준 가중 통합 + Threshold Guard (최종 점수 상·하한 없음).
+
+    방어 동작:
+      1) 시황·섹터는 절대점이 아니라 0~100 환산 후 비율만 반영 → 테마가 본점 60을 70으로 들어올리지 못함.
+      2) core(차트·수급) < 65 이면 섹터 가중 절반, 잔여 비중은 차트·수급에 재배분.
+      3) extras(뉴스·추매)는 가감만 (상·하한 없음) · Panic 이면 PANIC_TOTAL_CAP 상한.
+      차트·수급 점수도 자르지 않고 그대로 가중합 (100 초과·0 미만 가능). 섹터·시황·유동성·재료는 0~100 환산.
+      4) liquidity·event_catalyst 가 None(미산출)이면 중립 50점 — 가중치 합 1.0 유지.
+    가중치는 호출할 때마다 WeightConfigManager 에서 읽는다 (setweight 변경이 재시작 없이 다음 계산부터 반영).
+    """
+    base = current_weights()
+    assert math.isclose(sum(base.values()), 1.0, abs_tol=WEIGHT_TOL), base
+    c100, s100 = _score(chart), _score(supply)
+    sec100 = _to_100(sector_100) if sector_100 is not None else sector_to_100(sector_adj, sector_kind)
+    mkt100 = _to_100(market_100) if market_100 is not None else market_to_100(market_score)
+    liq100, evt100 = _to_100(liquidity), _to_100(event_catalyst)
+
+    core = stock_core_score(c100, s100, base)
+    wc, ws, wsec, wm, wl, we = (base[k] for k in ("chart", "supply", "sector", "market", "liquidity", "event"))
+    denom = base["chart"] + base["supply"]
+    guard = core < CORE_GUARD and wsec > 0 and denom > 0
+    reasons: list[str] = []
+
+    if guard:
+        # 섹터 과적합 Cap: 가중치 절반 → 약한 본점수가 테마만으로 BUY_CUTOFF 돌파 방지
+        freed = wsec * (1.0 - SECTOR_GUARD_FACTOR)
+        wsec *= SECTOR_GUARD_FACTOR
+        wc += freed * (base["chart"] / denom)
+        ws += freed * (base["supply"] / denom)
+        reasons.append(f"Threshold Guard: 본점 {core:.0f}<{CORE_GUARD} → 섹터 가중 ×{SECTOR_GUARD_FACTOR:g}")
+
+    weighted = c100 * wc + s100 * ws + sec100 * wsec + mkt100 * wm + liq100 * wl + evt100 * we
+    raw = weighted + extras
+    capped = round(raw)  # 상·하한 없음
+    total = min(capped, PANIC_TOTAL_CAP) if panic else capped
+    if panic and capped > PANIC_TOTAL_CAP:
+        reasons.append(f"Panic 상한 {PANIC_TOTAL_CAP}점")
+
+    note = extras_note
+    if extras and not note:
+        note = f"{extras:+d}"
+
+    return TotalScoreBreakdown(
+        chart_100=c100,
+        supply_100=s100,
+        sector_100=sec100,
+        market_100=mkt100,
+        core_100=core,
+        w_chart=wc,
+        w_supply=ws,
+        w_sector=wsec,
+        w_market=wm,
+        guard_applied=guard,
+        weighted=weighted,
+        extras=extras,
+        extras_note=note,
+        panic=panic,
+        total=total,
+        reasons=reasons,
+        liquidity_100=liq100,
+        w_liquidity=wl,
+        event_100=evt100,
+        w_event=we,
+        base_weights=base,
+    )

@@ -1,0 +1,20 @@
+---
+description: config 디렉토리 설정 파일 작성 규칙
+globs: config/**
+alwaysApply: false
+---
+
+# Config 규칙
+
+## config/config.py
+
+- API URL, 앱 키, 텔레그램 토큰 등 **정적 설정·인증 정보** 저장.
+- 모의투자: `paper_*`, 실제투자: `real_*` 접두사 유지.
+- 다른 모듈은 이 파일에서 import해 사용.
+
+## config/data/
+
+- 프로그램 실행 중 생성·변경되는 설정은 JSON으로 저장.
+- `settings.json`: 현재 실행 설정.
+- `settings-default.json`: 초기값·복원용 기본값.
+- 단순 설정은 JSON에, 민감 정보는 `config.py`에만 둠.

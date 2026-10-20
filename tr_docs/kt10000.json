@@ -1,0 +1,158 @@
+{
+  "API_ID": "kt10000",
+  "API_Name": "주식 매수주문",
+  "Basic_Info": {
+    "Method": "POST",
+    "Operating_Domain": "https://api.kiwoom.com",
+    "Mock_Domain": "https://mockapi.kiwoom.com",
+    "URL": "/api/dostk/ordr",
+    "Format": "JSON",
+    "Content_Type": "application/json;charset=UTF-8"
+  },
+  "Request": {
+    "Header": [
+      {
+        "Element": "authorization",
+        "Name": "접근토큰",
+        "Type": "String",
+        "Required": "Y",
+        "Length": "1000",
+        "Description": "토큰 지정 시 토큰타입(\"Bearer\")을 붙여서 호출 (예: Bearer Egicyx...)"
+      },
+      {
+        "Element": "cont-yn",
+        "Name": "연속조회여부",
+        "Type": "String",
+        "Required": "N",
+        "Length": "1",
+        "Description": "연속 조회가 필요할 경우 응답 Header의 cont-yn 값 세팅"
+      },
+      {
+        "Element": "next-key",
+        "Name": "연속조회키",
+        "Type": "String",
+        "Required": "N",
+        "Length": "50",
+        "Description": "연속 조회가 필요할 경우 응답 Header의 next-key 값 세팅"
+      },
+      {
+        "Element": "api-id",
+        "Name": "TR명",
+        "Type": "String",
+        "Required": "Y",
+        "Length": "10",
+        "Description": "8자리 TR코드 (ex: kt10000)"
+      }
+    ],
+    "Body": [
+      {
+        "Element": "dmst_stex_tp",
+        "Name": "국내거래소구분",
+        "Type": "String",
+        "Required": "Y",
+        "Length": "3",
+        "Description": "KRX, NXT, SOR 중 택 1"
+      },
+      {
+        "Element": "stk_cd",
+        "Name": "종목코드",
+        "Type": "String",
+        "Required": "Y",
+        "Length": "12",
+        "Description": "매수할 주식의 종목코드"
+      },
+      {
+        "Element": "ord_qty",
+        "Name": "주문수량",
+        "Type": "String",
+        "Required": "Y",
+        "Length": "12",
+        "Description": "단위: 1주"
+      },
+      {
+        "Element": "ord_uv",
+        "Name": "주문단가",
+        "Type": "String",
+        "Required": "N",
+        "Length": "12",
+        "Description": "단위: 원"
+      },
+      {
+        "Element": "trde_tp",
+        "Name": "매매구분",
+        "Type": "String",
+        "Required": "Y",
+        "Length": "2",
+        "Description": "주문 종류를 결정하는 매매구분 옵션 코드"
+      },
+      {
+        "Element": "cond_uv",
+        "Name": "조건단가",
+        "Type": "String",
+        "Required": "N",
+        "Length": "12",
+        "Description": "단위: 원"
+      }
+    ]
+  },
+  "Response": {
+    "Header": [
+      {
+        "Element": "cont-yn",
+        "Name": "연속조회여부",
+        "Type": "String",
+        "Required": "N",
+        "Length": "1",
+        "Description": "다음 데이터가 있을 시 Y값 전달"
+      },
+      {
+        "Element": "next-key",
+        "Name": "연속조회키",
+        "Type": "String",
+        "Required": "N",
+        "Length": "50",
+        "Description": "다음 데이터가 있을 시 다음 키값 전달"
+      },
+      {
+        "Element": "api-id",
+        "Name": "TR명",
+        "Type": "String",
+        "Required": "Y",
+        "Length": "10",
+        "Description": "8자리 TR코드"
+      }
+    ],
+    "Body": [
+      {
+        "Element": "ord_no",
+        "Name": "주문번호",
+        "Type": "String",
+        "Required": "N",
+        "Length": "7",
+        "Description": "7자리 주문번호 반환"
+      }
+    ]
+  },
+  "Examples": {
+    "Request": {
+      "Header": {
+        "authorization": "Bearer WQJCwyqInphKnR3bSRtB9NE1lv...",
+        "api-id": "kt10000"
+      },
+      "Body": {
+        "dmst_stex_tp": "KRX",
+        "stk_cd": "005930",
+        "ord_qty": "10",
+        "ord_uv": "70000",
+        "trde_tp": "0",
+        "cond_uv": "0"
+      }
+    },
+    "Response": {
+      "ord_no": "0000123",
+      "return_code": 0,
+      "return_msg": "정상적으로 처리되었습니다"
+    }
+  },
+  "Notes": "모의투자 도메인에서는 국내거래소구분(dmst_stex_tp) 옵션을 KRX만 지원합니다."
+}

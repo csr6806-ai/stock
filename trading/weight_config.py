@@ -1,0 +1,189 @@
+"""종합 점수 가중치 동적 관리 (Hot-Reload) — 재시작 없이 텔레그램 setweight 명령으로 변경.
+
+  저장 위치: config/data/settings.json 의 total_score.weights (없으면 settings-default.json → 코드 기본값)
+  메모리 캐시 + 파일 수정 시각(mtime) 감시(최대 1초 간격) → 텔레그램 변경·파일 직접 수정·설정 초기화 모두
+  다음 점수 계산부터 반영. total_score.calculate_total_score 가 호출될 때마다 get() 으로 최신 값을 읽는다.
+  변경은 검증(6개 키 · 각 0~100% · 합계 100%)을 통과할 때만 메모리와 파일에 함께 반영 (실패하면 둘 다 그대로).
+  파일 쓰기는 임시 파일 → replace 로 원자적 처리.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import threading
+import time
+from pathlib import Path
+
+_DATA_DIR = Path(__file__).resolve().parent.parent / "config" / "data"
+SETTINGS_FILE = _DATA_DIR / "settings.json"
+DEFAULT_FILE = _DATA_DIR / "settings-default.json"
+
+DEFAULT_WEIGHTS: dict[str, float] = {
+    "supply": 0.55,
+    "chart": 0.25,
+    "sector": 0.05,
+    "market": 0.05,
+    "liquidity": 0.05,
+    "event": 0.05,
+}
+WEIGHT_LABELS: dict[str, str] = {
+    "supply": "수급",
+    "chart": "차트",
+    "sector": "섹터",
+    "market": "시황",
+    "liquidity": "유동성",
+    "event": "재료",
+}
+AUX_KEYS = ("sector", "market", "liquidity", "event")  # 환경·재료 종합으로 묶는 항목
+WEIGHT_TOL = 1e-9
+_RECHECK_SEC = 1.0
+
+
+class WeightValidationError(ValueError):
+    """가중치 검증 실패 — 메시지는 사용자에게 그대로 보여 줄 수 있는 문장."""
+
+
+def _pct(value: float) -> str:
+    pct = value * 100
+    return f"{pct:.0f}%" if abs(pct - round(pct)) < 1e-6 else f"{pct:.2f}%"
+
+
+def validate_weights(weights: dict) -> dict[str, float]:
+    """키가 DEFAULT_WEIGHTS 와 정확히 같고 각 0~1, 합계 1.0 이면 float dict, 아니면 WeightValidationError."""
+    keys = set(weights)
+    expected = set(DEFAULT_WEIGHTS)
+    if keys != expected:
+        missing = [WEIGHT_LABELS.get(k, k) for k in DEFAULT_WEIGHTS if k not in keys]
+        extra = sorted(keys - expected)
+        raise WeightValidationError(f"가중치 항목 불일치 (누락 {missing}, 알 수 없음 {extra})")
+    out: dict[str, float] = {}
+    for key in DEFAULT_WEIGHTS:
+        try:
+            value = float(weights[key])
+        except (TypeError, ValueError) as exc:
+            raise WeightValidationError(f"{WEIGHT_LABELS[key]} 가중치가 숫자가 아닙니다: {weights[key]!r}") from exc
+        if math.isnan(value) or not 0.0 <= value <= 1.0:
+            raise WeightValidationError(f"{WEIGHT_LABELS[key]} 가중치 {_pct(value)} 는 0~100% 범위를 벗어납니다")
+        out[key] = value
+    total = sum(out.values())
+    if not math.isclose(total, 1.0, abs_tol=WEIGHT_TOL):
+        raise WeightValidationError(f"가중치 총합이 100%가 아닙니다 (현재 합계: {_pct(total)})")
+    return out
+
+
+validate_weights(DEFAULT_WEIGHTS)
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _weights_in(data: dict) -> dict | None:
+    block = data.get("total_score")
+    weights = block.get("weights") if isinstance(block, dict) else None
+    return dict(weights) if isinstance(weights, dict) else None
+
+
+class WeightConfigManager:
+    """가중치 싱글톤. WeightConfigManager() 는 언제나 같은 인스턴스를 돌려준다.
+    테스트는 isolated(경로) 로 싱글톤과 분리된 인스턴스를 만든다."""
+
+    _instance: WeightConfigManager | None = None
+    _instance_lock = threading.Lock()
+
+    def __new__(cls) -> WeightConfigManager:
+        with cls._instance_lock:
+            if cls._instance is None:
+                inst = super().__new__(cls)
+                inst._setup(SETTINGS_FILE, DEFAULT_FILE)
+                cls._instance = inst
+            return cls._instance
+
+    @classmethod
+    def isolated(cls, settings_file: Path, default_file: Path | None = None) -> WeightConfigManager:
+        inst = super().__new__(cls)
+        inst._setup(Path(settings_file), Path(default_file) if default_file else Path(settings_file).with_name("_none.json"))
+        return inst
+
+    def _setup(self, settings_file: Path, default_file: Path) -> None:
+        self.settings_file = settings_file
+        self.default_file = default_file
+        self._lock = threading.RLock()
+        self._weights: dict[str, float] | None = None
+        self._mtime: float | None = None
+        self._checked = 0.0
+        self.source = ""  # 현재 값의 출처 (settings.json / 기본값 / 기본값(설정 오류))
+
+    # -- 읽기 -------------------------------------------------------------
+
+    def _file_mtime(self) -> float | None:
+        try:
+            return self.settings_file.stat().st_mtime
+        except OSError:
+            return None
+
+    def _load_locked(self) -> None:
+        self._mtime = self._file_mtime()
+        raw = _weights_in(_read_json(self.settings_file))
+        source = self.settings_file.name
+        if raw is None:
+            raw, source = _weights_in(_read_json(self.default_file)), "기본값"
+        try:
+            self._weights = validate_weights(raw) if raw else dict(DEFAULT_WEIGHTS)
+            self.source = source if raw else "기본값"
+        except WeightValidationError as exc:
+            print(f"[weight_config] {source} 가중치 오류 → 코드 기본값 사용: {exc}", flush=True)
+            self._weights, self.source = dict(DEFAULT_WEIGHTS), "기본값(설정 오류)"
+
+    def get(self) -> dict[str, float]:
+        """최신 가중치 사본 (합 1.0). 파일이 바뀌었으면 다시 읽는다 (확인은 최대 1초에 한 번)."""
+        with self._lock:
+            now = time.monotonic()
+            if self._weights is None or (now - self._checked >= _RECHECK_SEC and self._file_mtime() != self._mtime):
+                self._load_locked()
+            self._checked = now
+            return dict(self._weights)
+
+    # -- 변경 -------------------------------------------------------------
+
+    def update(self, changes: dict[str, float]) -> tuple[dict[str, float], dict[str, float]]:
+        """일부 또는 전체 변경 (비율 0~1). 빠진 항목은 현재 값 유지 → 합계 1.0 검증 → 메모리·파일 동시 반영.
+        (이전, 이후) 반환. 검증 실패 시 WeightValidationError (아무것도 바꾸지 않음)."""
+        unknown = sorted(set(changes) - set(DEFAULT_WEIGHTS))
+        if unknown:
+            raise WeightValidationError(f"알 수 없는 가중치 항목: {', '.join(unknown)}")
+        with self._lock:
+            before = self.get()
+            after = validate_weights({**before, **changes})
+            self._save_locked(after)
+            self._weights, self.source = after, self.settings_file.name
+            self._mtime, self._checked = self._file_mtime(), time.monotonic()
+        print(f"[weight_config] 가중치 변경 {before} → {after}", flush=True)
+        return before, after
+
+    def reset(self) -> tuple[dict[str, float], dict[str, float]]:
+        return self.update(dict(DEFAULT_WEIGHTS))
+
+    def _save_locked(self, weights: dict[str, float]) -> None:
+        data = _read_json(self.settings_file)
+        if not data and not self.settings_file.exists():
+            data = _read_json(self.default_file)  # settings.json 이 없으면 기본 설정 전체를 복사해 만든다
+        block = data.get("total_score") if isinstance(data.get("total_score"), dict) else {}
+        data["total_score"] = {**block, "weights": {k: round(weights[k], 6) for k in DEFAULT_WEIGHTS}}
+        self.settings_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.settings_file.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.replace(self.settings_file)
+
+
+def weight_manager() -> WeightConfigManager:
+    return WeightConfigManager()
+
+
+def current_weights() -> dict[str, float]:
+    return WeightConfigManager().get()

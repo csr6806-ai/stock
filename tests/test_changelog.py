@@ -1,0 +1,102 @@
+"""프로그램 변경 이력 (utils/changelog.py · 변경이력 명령).  python -m unittest tests.test_changelog"""
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from utils import changelog as cl
+
+
+class _Project(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "proj"
+        self.base = Path(self._tmp.name) / "changes"
+        (self.root / "trading").mkdir(parents=True)
+        (self.root / "config" / "data").mkdir(parents=True)
+        (self.root / "trading" / "a.py").write_text("A = 1\nB = 2\n", encoding="utf-8")
+        (self.root / "main.py").write_text("print('hi')\n", encoding="utf-8")
+        (self.root / "config" / "config.py").write_text("API_KEY = 'secret'\n", encoding="utf-8")
+        (self.root / "config" / "data" / "settings.json").write_text("{}", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def record(self, *args, **kw):
+        return cl.record(*args, root=self.root, base=self.base, **kw)
+
+
+class RecordTest(_Project):
+    def test_tracked_excludes_secrets_and_runtime_data(self) -> None:
+        self.assertEqual(cl.tracked_files(self.root), ["main.py", "trading/a.py"])
+
+    def test_baseline_then_changes(self) -> None:
+        base = self.record()
+        self.assertEqual((base.kind, base.title), (cl.KIND_BASELINE, "기준 스냅샷 (추적 파일 2개)"))
+        self.assertIsNone(self.record())  # 변경 없으면 auto 는 기록 안 함
+
+        (self.root / "trading" / "a.py").write_text("A = 1\nB = 3\nC = 4\n", encoding="utf-8")
+        (self.root / "trading" / "new.py").write_text("X = 1\n", encoding="utf-8")
+        (self.root / "main.py").unlink()
+        entry = self.record("점수 수정", "B 값 변경", ["B 2 → 3", "C 추가"], cl.KIND_MANUAL)
+        files = {f.path: (f.status, f.added, f.removed) for f in entry.files}
+        self.assertEqual(files, {
+            "trading/a.py": ("modified", 2, 1),
+            "trading/new.py": ("added", 1, 0),
+            "main.py": ("deleted", 0, 1),
+        })
+        patch = cl.patch_path(entry, self.base).read_text(encoding="utf-8")
+        self.assertIn("-B = 2\n+B = 3\n+C = 4\n", patch)
+        self.assertIsNone(self.record())  # 스냅샷이 갱신돼 다음엔 변경 없음
+
+    def test_manual_without_changes_still_recorded(self) -> None:
+        self.record()
+        entry = self.record("설정 안내 문구만 정리", kind=cl.KIND_MANUAL)
+        self.assertEqual((entry.kind, entry.files, entry.patch), (cl.KIND_MANUAL, [], ""))
+
+    def test_history_and_display(self) -> None:
+        cl.add_history([{"at": "2026-10-14T10:00:00", "title": "영웅문 관심그룹 조회", "summary": "watch groups",
+                         "details": ["ka01300", "ka01301"]}], base=self.base)
+        self.record()
+        (self.root / "trading" / "a.py").write_text("A = 9\nB = 2\n", encoding="utf-8")
+        self.record("A 변경", kind=cl.KIND_MANUAL)
+        entries = cl.load_entries(self.base)
+        self.assertEqual([e.kind for e in entries], [cl.KIND_HISTORY, cl.KIND_BASELINE, cl.KIND_MANUAL])
+        self.assertEqual(cl.summary_line(entries[0]), "#1 10/14 10:00 [과거 작업] 영웅문 관심그룹 조회")
+        self.assertTrue(cl.summary_line(entries[2]).endswith("[수정] A 변경 · 파일 1개 (+1/-1)"))
+        detail = "\n".join(cl.detail_lines(entries[2]))
+        self.assertIn(" - [수정] trading/a.py (+1/-1)", detail)
+        self.assertIn("> 코드 diff: 변경이력 diff 3", detail)
+
+
+class CommandTest(_Project):
+    def test_list_detail_diff(self) -> None:
+        from telegram.commands import changelog_cmd
+
+        with mock.patch.object(cl, "BASE_DIR", self.base), mock.patch.object(cl, "ROOT", self.root):
+            self.record()
+            (self.root / "trading" / "a.py").write_text("A = 5\n", encoding="utf-8")
+            self.record("A 수정", kind=cl.KIND_MANUAL)
+            listing = changelog_cmd.handle_changelog("변경이력")
+            self.assertIn("[변경 이력] 최근 2건 / 전체 2건", listing)
+            self.assertLess(listing.index("#2"), listing.index("#1"))  # 최신 순
+            self.assertIn("[변경 이력 #2] A 수정", changelog_cmd.handle_changelog("/changelog 2"))
+            with mock.patch.object(changelog_cmd, "send_document") as send:
+                reply = changelog_cmd.handle_changelog("변경이력 diff 2")
+            self.assertTrue(send.called)
+            self.assertIn("#2 diff 파일을 보냈습니다", reply)
+            self.assertIn("코드 diff 가 없는", changelog_cmd.handle_changelog("변경이력 diff 1"))
+            self.assertEqual(changelog_cmd.handle_changelog("변경이력 abc"), changelog_cmd.USAGE)
+
+    def test_dispatch_routes(self) -> None:
+        from telegram.commands.dispatch import dispatch_command
+
+        with mock.patch("telegram.commands.changelog_cmd.handle_changelog", return_value="ok") as handler:
+            self.assertEqual(dispatch_command("변경이력 3"), "ok")
+            self.assertEqual(dispatch_command("changelog"), "ok")
+        self.assertEqual(handler.call_count, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
