@@ -29,6 +29,7 @@ from pathlib import Path
 
 from telegram.tel_send import send_message
 from trading import exit_policy
+from utils.formatters import abs_int
 from utils.stock_blacklist import normalize_stk_cd
 
 POLL_INTERVAL_SEC = 3
@@ -214,14 +215,6 @@ def _notify(text: str) -> None:
         print(f"[auto_stop] 텔레그램 전송 실패: {exc}", flush=True)
 
 
-def _abs_int(raw) -> int:
-    text = str(raw or "").replace(",", "").strip().lstrip("+-")
-    try:
-        return int(float(text)) if text else 0
-    except ValueError:
-        return 0
-
-
 @dataclass
 class Held:
     qty: int
@@ -243,9 +236,9 @@ def _fetch_holdings(host: str) -> dict[str, Held]:
         code = normalize_stk_cd(str(row.get("stk_cd", "")))
         if code:
             out[code] = Held(
-                _abs_int(row.get("rmnd_qty")),
-                _abs_int(row.get("cur_prc")),
-                _abs_int(row.get("avg_prc") or row.get("buy_uv")),
+                abs_int(row.get("rmnd_qty")),
+                abs_int(row.get("cur_prc")),
+                abs_int(row.get("avg_prc") or row.get("buy_uv")),
                 str(row.get("stk_nm") or "").strip(),
             )
     return out

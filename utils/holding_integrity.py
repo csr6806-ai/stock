@@ -10,20 +10,13 @@ from __future__ import annotations
 import re
 
 from api.ka10001 import fn_ka10001
+from utils.formatters import abs_int
 
 PRICE_TOLERANCE_PCT = 10.0
 
 
 def _norm_name(name: str) -> str:
     return re.sub(r"\s+", "", str(name or ""))
-
-
-def _abs_int(raw) -> int:
-    text = str(raw or "").replace(",", "").strip().lstrip("+-")
-    try:
-        return int(float(text)) if text else 0
-    except ValueError:
-        return 0
 
 
 def verify_holding(host: str, code: str, name: str, price: int) -> str | None:
@@ -39,9 +32,9 @@ def verify_holding(host: str, code: str, name: str, price: int) -> str | None:
     if name and market_name and _norm_name(name) != _norm_name(market_name):
         return f"잔고 종목명('{name}')과 시세 종목명('{market_name}') 불일치"
 
-    reference, ref_label = _abs_int(info.get("cur_prc")), "실제 시장가"
+    reference, ref_label = abs_int(info.get("cur_prc")), "실제 시장가"
     if reference <= 0:
-        reference, ref_label = _abs_int(info.get("base_pric")), "전일 종가"
+        reference, ref_label = abs_int(info.get("base_pric")), "전일 종가"
     if reference <= 0:
         return "시세 현재가·전일 종가가 없어 검증 불가"
     if price <= 0:

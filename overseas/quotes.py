@@ -10,14 +10,7 @@ import pandas as pd
 from api.usa06012 import fn_usa06012
 from api.usa20100 import fn_usa20100
 from overseas.watchlist import STEX_ORDER, UsItem
-
-
-def _num(raw) -> float:
-    text = str(raw or "").replace(",", "").strip().lstrip("+-")
-    try:
-        return float(text) if text else 0.0
-    except ValueError:
-        return 0.0
+from utils.formatters import to_float
 
 
 @dataclass
@@ -51,12 +44,12 @@ def fetch_quote(host: str, stex_tp: str, code: str) -> UsQuote:
         out.error = str(body.get("return_msg") or "조회 실패")
         return out
     out.name = (body.get("stk_nm") or body.get("stk_enm") or code).strip()
-    out.price = _num(body.get("cur_prc"))
-    out.change_pct = _num(body.get("flu_rt")) if body.get("flu_rt") not in (None, "") else None
-    out.open = _num(body.get("open_pric") or body.get("pre_open_pric"))
-    out.high = _num(body.get("high_pric") or body.get("pre_high_pric"))
-    out.low = _num(body.get("low_pric") or body.get("pre_low_pric"))
-    out.volume = _num(body.get("acc_trde_qty"))
+    out.price = to_float(body.get("cur_prc"), absolute=True)
+    out.change_pct = to_float(body.get("flu_rt"), None)
+    out.open = to_float(body.get("open_pric") or body.get("pre_open_pric"), absolute=True)
+    out.high = to_float(body.get("high_pric") or body.get("pre_high_pric"), absolute=True)
+    out.low = to_float(body.get("low_pric") or body.get("pre_low_pric"), absolute=True)
+    out.volume = to_float(body.get("acc_trde_qty"), absolute=True)
     out.sector = str(body.get("sm_inds_cd") or body.get("lg_inds_cd") or "")
     if out.price <= 0:
         out.error = "현재가 없음"
@@ -93,12 +86,12 @@ def load_daily_frame(host: str, stex_tp: str, code: str, *, days: int = 400) -> 
         rows.append(
             {
                 "date": dt,
-                "open": _num(r.get("open_pric")),
-                "high": _num(r.get("high_pric")),
-                "low": _num(r.get("low_pric")),
-                "close": _num(r.get("cur_prc")),
-                "volume": _num(r.get("acc_trde_qty")),
-                "trade_value": _num(r.get("acc_trde_prica")),
+                "open": to_float(r.get("open_pric"), absolute=True),
+                "high": to_float(r.get("high_pric"), absolute=True),
+                "low": to_float(r.get("low_pric"), absolute=True),
+                "close": to_float(r.get("cur_prc"), absolute=True),
+                "volume": to_float(r.get("acc_trde_qty"), absolute=True),
+                "trade_value": to_float(r.get("acc_trde_prica"), absolute=True),
             }
         )
     if not rows:

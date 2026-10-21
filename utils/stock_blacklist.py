@@ -5,17 +5,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from utils.formatters import normalize_stk_cd  # noqa: F401 — utils.stock_blacklist 경로로 import 하는 모듈 유지
+
 _DATA_DIR = Path(__file__).resolve().parent.parent / "config" / "data"
 _BLACKLIST_FILE = _DATA_DIR / "stock_blacklist.json"
-
-
-def normalize_stk_cd(raw: str) -> str:
-    value = str(raw).strip()
-    if len(value) >= 7 and value[0].isalpha():
-        return value[1:7]
-    if value.isdigit():
-        return value.zfill(6)
-    return value[-6:] if len(value) > 6 else value
 
 
 def _load() -> dict:

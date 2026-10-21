@@ -19,20 +19,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from utils.formatters import abs_int
 from utils.stock_blacklist import normalize_stk_cd
 
 MAX_WEIGHT_PCT = 20  # 종목당 최대 비중 (%)
 HEAVY_WEIGHT_PCT = 10  # auto sell 위험 가중 시작 비중 (%)
 REFRESH_MIN = 10
 _BP = 10_000  # 100% = 10,000bp
-
-
-def _abs_int(raw) -> int:
-    text = str(raw or "").replace(",", "").strip().lstrip("+-")
-    try:
-        return int(float(text)) if text else 0
-    except ValueError:
-        return 0
 
 
 def _signed_float(raw) -> float | None:
@@ -181,22 +174,22 @@ def _fetch(host: str) -> Portfolio:
     positions: dict[str, Position] = {}
     for row in holdings_rows(body):
         code = normalize_stk_cd(str(row.get("stk_cd", "")))
-        qty = _abs_int(row.get("rmnd_qty"))
+        qty = abs_int(row.get("rmnd_qty"))
         if not code or qty <= 0:
             continue
-        avg = _abs_int(row.get("avg_prc"))
-        price = _abs_int(row.get("cur_prc"))
+        avg = abs_int(row.get("avg_prc"))
+        price = abs_int(row.get("cur_prc"))
         positions[code] = Position(
             code,
             str(row.get("stk_nm") or "").strip(),
             qty,
             avg,
             price,
-            _abs_int(row.get("pur_amt")) or avg * qty,
-            _abs_int(row.get("evlt_amt")) or price * qty,
+            abs_int(row.get("pur_amt")) or avg * qty,
+            abs_int(row.get("evlt_amt")) or price * qty,
         )
-    deposit = _abs_int(body.get("d2_entra")) or _abs_int(body.get("entr"))
-    total_purchase = _abs_int(body.get("tot_pur_amt")) or sum(p.purchase for p in positions.values())
+    deposit = abs_int(body.get("d2_entra")) or abs_int(body.get("entr"))
+    total_purchase = abs_int(body.get("tot_pur_amt")) or sum(p.purchase for p in positions.values())
     return Portfolio(
         deposit,
         total_purchase,

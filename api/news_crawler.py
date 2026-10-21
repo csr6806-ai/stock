@@ -21,6 +21,8 @@ from datetime import datetime, timedelta
 
 import httpx
 
+from utils.formatters import to_float
+
 NEWS_URL = "https://m.stock.naver.com/api/news/stock/{code}"
 DISCLOSURE_URL = "https://m.stock.naver.com/api/stock/{code}/disclosure"
 INTEGRATION_URL = "https://m.stock.naver.com/api/stock/{code}/integration"
@@ -112,13 +114,6 @@ async def _get_json(client: httpx.AsyncClient, url: str, page_size: int = MAX_IT
     return response.json()
 
 
-def _num(text: object) -> float | None:
-    try:
-        return float(str(text).replace(",", ""))
-    except ValueError:
-        return None
-
-
 async def _fetch_news(client: httpx.AsyncClient, code: str, since: datetime) -> list[NewsItem]:
     """같은 사건을 묶은 기사 묶음(cluster) 목록 → 펼쳐서 제목 중복 제거."""
     data = await _get_json(client, NEWS_URL.format(code=code))
@@ -176,9 +171,9 @@ async def _fetch_profile(client: httpx.AsyncClient, code: str, since: datetime) 
             if isinstance(row, dict) and str(row.get("wdt", "")) >= since_day:
                 profile.researches.append(f"{_clean(row.get('bnm'))}: {_clean(row.get('tit'))}")
     if isinstance(prices, list) and prices:
-        closes = [_num(row.get("closePrice")) for row in prices if isinstance(row, dict)]
+        closes = [to_float(row.get("closePrice"), None) for row in prices if isinstance(row, dict)]
         profile.price = _clean(prices[0].get("closePrice")) if isinstance(prices[0], dict) else ""
-        profile.day_pct = _num(prices[0].get("fluctuationsRatio")) if isinstance(prices[0], dict) else None
+        profile.day_pct = to_float(prices[0].get("fluctuationsRatio"), None) if isinstance(prices[0], dict) else None
         if len(closes) > PRICE_DAYS and closes[0] and closes[PRICE_DAYS]:
             profile.period_pct = (closes[0] / closes[PRICE_DAYS] - 1) * 100
     if not profile.facts and not profile.price:

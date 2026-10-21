@@ -21,6 +21,7 @@ from pathlib import Path
 import pandas as pd
 
 from trading.external_account import Lot
+from utils.formatters import to_float
 
 _REQUIRED = ("종목명", "잔고", "매수금액")
 
@@ -54,15 +55,6 @@ class SamsungSheet:
     def cost_matches(self) -> bool | None:
         """종목별 매수금액 합계 = 상단 총매수금액 (1원 오차 허용). 상단 값이 없으면 None."""
         return None if self.total_cost is None else abs(self.rows_cost - self.total_cost) <= 1
-
-
-def _num(value) -> float | None:
-    if value is None or (isinstance(value, float) and math.isnan(value)):
-        return None
-    try:
-        return float(str(value).replace(",", "").strip())
-    except ValueError:
-        return None
 
 
 def _text(value) -> str:
@@ -100,16 +92,15 @@ def parse_samsung_balance(path: Path | str) -> SamsungSheet:
     sheet = SamsungSheet(
         path,
         account=_text(_below(raw, "계좌번호", header_idx)),
-        total_cost=_num(_below(raw, "총매수금액", header_idx)),
-        total_value=_num(_below(raw, "총평가금액", header_idx)),
+        total_cost=to_float(_below(raw, "총매수금액", header_idx), None),
+        total_value=to_float(_below(raw, "총평가금액", header_idx), None),
     )
     get = lambda r, key: raw.iat[r, col[key]] if key in col else None  # noqa: E731
     for r in range(header_idx + 1, len(raw)):
         name = _text(get(r, "종목명"))
-        qty, cost = _num(get(r, "잔고")), _num(get(r, "매수금액"))
+        qty, cost = to_float(get(r, "잔고"), None), to_float(get(r, "매수금액"), None)
         if not name or not qty or qty <= 0 or not cost or cost <= 0:
             continue
-        sheet.rows.append(
-            SamsungRow(name, int(qty), cost, _num(get(r, "매수평균")), _num(get(r, "현재가")), _num(get(r, "평가금액")))
-        )
+        avg, price, value = (to_float(get(r, k), None) for k in ("매수평균", "현재가", "평가금액"))
+        sheet.rows.append(SamsungRow(name, int(qty), cost, avg, price, value))
     return sheet

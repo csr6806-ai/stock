@@ -7,17 +7,11 @@ import re
 from api.ka10075 import fn_ka10075
 from api.kt10000 import fn_kt10000_cancel_order
 from utils import session
+from utils.formatters import normalize_stk_cd
 
 
 def _return_ok(code) -> bool:
     return code in (0, "0", None)
-
-
-def _normalize_stk_cd(raw: str) -> str:
-    value = str(raw).strip()
-    if len(value) >= 7 and value[0].isalpha():
-        return value[1:7]
-    return value[-6:] if len(value) > 6 else value
 
 
 def _resolve_orig_ord_no(item: dict) -> str:
@@ -77,7 +71,7 @@ def handle_ccl_pend(stk_query: str | None = None) -> str:
         if not isinstance(item, dict):
             continue
         orig = _resolve_orig_ord_no(item)
-        stk_cd = _normalize_stk_cd(str(item.get("stk_cd") or ""))
+        stk_cd = normalize_stk_cd(str(item.get("stk_cd") or ""))
         if not orig or not stk_cd:
             continue
         if filter_cd and stk_cd != filter_cd:
@@ -103,7 +97,7 @@ def handle_ccl_pend(stk_query: str | None = None) -> str:
 
     for item in targets:
         orig = _resolve_orig_ord_no(item)
-        stk_cd = _normalize_stk_cd(str(item.get("stk_cd") or ""))
+        stk_cd = normalize_stk_cd(str(item.get("stk_cd") or ""))
         stk_nm = (item.get("stk_nm") or stk_cd).strip()
         dmst = _stex_to_dmst(str(item.get("stex_tp") or "1"))
         io_tp = (item.get("io_tp_nm") or "").strip()

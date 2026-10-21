@@ -14,6 +14,7 @@ from api.ka10075 import fn_ka10075
 from api.kt00001 import fn_kt00001
 from api.kt00004 import fn_kt00004
 from utils import session
+from utils.formatters import to_float
 from utils.kt00004_fields import (
     holding_pl_amt,
     holding_pl_rt,
@@ -190,17 +191,10 @@ def _profit_lines(result: dict, realized: RealizedPnl | None) -> list[str]:
     return lines
 
 
-def _num(raw) -> float:
-    try:
-        return abs(float(str(raw or "0").replace(",", "").strip() or 0))
-    except ValueError:
-        return 0.0
-
-
 def _holding_value(item: dict) -> float:
     """보유 종목 평가금액 — evlt_amt, 없으면 현재가 × 보유수량 (비중 계산용)."""
-    value = _num(pick_field(item, "evlt_amt"))
-    return value or _num(item.get("cur_prc")) * _num(item.get("rmnd_qty"))
+    value = to_float(pick_field(item, "evlt_amt"), absolute=True)
+    return value or to_float(item.get("cur_prc"), absolute=True) * to_float(item.get("rmnd_qty"), absolute=True)
 
 
 def build_report_message(

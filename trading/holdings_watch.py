@@ -9,6 +9,7 @@ from utils.account import get_api_account_number
 from telegram.tel_send import send_message
 from telegram.commands.report import fetch_account_report_text
 from trading.trade_log import HoldingFill, finalize_day_and_report, record_fill_from_holdings
+from utils.formatters import normalize_stk_cd, parse_qty
 from utils.kt00004_fields import holdings_rows
 from utils.market_hours import is_market_open
 
@@ -20,22 +21,6 @@ _thread: threading.Thread | None = None
 _prev: dict[str, tuple[int, str]] | None = None
 _was_market_open = False
 _session_fingerprint: str | None = None
-
-
-def _normalize_stk_cd(raw: str) -> str:
-    value = str(raw).strip()
-    if len(value) >= 7 and value[0].isalpha():
-        return value[1:7]
-    if value.isdigit():
-        return value.zfill(6)
-    return value[-6:] if len(value) > 6 else value
-
-
-def _parse_qty(raw) -> int:
-    try:
-        return int(str(raw).replace(",", "").strip())
-    except ValueError:
-        return 0
 
 
 def _current_session_fingerprint() -> str | None:
@@ -86,10 +71,10 @@ def _fetch_snapshot() -> dict[str, tuple[int, str]] | None:
 
     snapshot: dict[str, tuple[int, str]] = {}
     for item in holdings_rows(result):
-        stk_cd = _normalize_stk_cd(str(item.get("stk_cd", "")))
+        stk_cd = normalize_stk_cd(str(item.get("stk_cd", "")))
         if not stk_cd:
             continue
-        qty = _parse_qty(item.get("rmnd_qty", "0"))
+        qty = parse_qty(item.get("rmnd_qty", "0"))
         if qty <= 0:
             continue
         stk_nm = (item.get("stk_nm") or stk_cd).strip()

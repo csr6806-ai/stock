@@ -45,6 +45,7 @@ import pandas as pd
 
 from api.ka10051 import fn_ka10051
 from api.ka20006 import INDS_KOSDAQ, INDS_KOSPI, fetch_index_daily
+from utils.formatters import to_float
 from utils.indicators import rsi
 from utils.stock_lookup import lookup_stock_meta
 from utils.tg_format import esc, fold
@@ -240,14 +241,6 @@ class MarketStatus:
 # ---------------------------------------------------------------------------
 
 
-def _num(raw) -> float:
-    text = str(raw or "0").replace(",", "").strip().replace("--", "-").replace("+", "")
-    try:
-        return float(text)
-    except ValueError:
-        return 0.0
-
-
 def weighted_net_supply(foreign: int | float, institution: int | float) -> float:
     """외인×1.2 + 기관×1.0 (억원)."""
     return float(foreign) * FOREIGN_FLOW_WEIGHT + float(institution) * INST_FLOW_WEIGHT
@@ -328,10 +321,10 @@ def index_frame(host: str, inds_cd: str, min_rows: int = _FETCH_ROWS) -> pd.Data
         [
             {
                 "date": str(r.get("dt", "")),
-                "close": abs(_num(r.get("cur_prc"))) / 100,
-                "high": abs(_num(r.get("high_pric"))) / 100,
-                "low": abs(_num(r.get("low_pric"))) / 100,
-                "value": abs(_num(r.get("trde_prica"))),
+                "close": abs(to_float(r.get("cur_prc"))) / 100,
+                "high": abs(to_float(r.get("high_pric"))) / 100,
+                "low": abs(to_float(r.get("low_pric"))) / 100,
+                "value": abs(to_float(r.get("trde_prica"))),
             }
             for r in rows
             if r.get("dt")
@@ -372,7 +365,7 @@ def _market_flow(host: str, mrkt_tp: str, inds_cd: str, base_dt: str = "") -> tu
     row = next((r for r in body.get("inds_netprps") or [] if str(r.get("inds_cd", "")).split("_")[0] == inds_cd), None)
     if row is None:
         raise RuntimeError(f"업종 {inds_cd} 종합 행 없음")
-    return int(_num(row.get("frgnr_netprps"))), int(_num(row.get("orgn_netprps")))
+    return int(to_float(row.get("frgnr_netprps"))), int(to_float(row.get("orgn_netprps")))
 
 
 _past_flows: dict[tuple[str, str], tuple[int, int]] = {}

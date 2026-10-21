@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from utils.account import get_api_account_number
 from realtime.dostk_ws_engine import get_engine
 from telegram.tel_send import send_message
+from utils.formatters import normalize_stk_cd
 from utils.market_hours import is_market_open
 from utils.settings import format_rate, get_market_hours, get_trailing_stop
 
@@ -42,15 +43,6 @@ _sold: set[str] = set()
 _codes_cache: list[str] = []
 _last_holdings_reload: float = 0.0
 _HOLDINGS_RELOAD_SEC = 60.0
-
-
-def _normalize_stk_cd(raw: str) -> str:
-    value = str(raw).strip()
-    if len(value) >= 7 and value[0].isalpha():
-        return value[1:7]
-    if value.isdigit():
-        return value.zfill(6)
-    return value[-6:] if len(value) > 6 else value
 
 
 def _parse_int(raw) -> int | None:
@@ -99,7 +91,7 @@ def _reload_holdings() -> None:
 
     managed = registered_codes()
     for item in result.get("acnt_evlt_dtl", []) or []:
-        stk_cd = _normalize_stk_cd(str(item.get("stk_cd", "")))
+        stk_cd = normalize_stk_cd(str(item.get("stk_cd", "")))
         if not stk_cd or stk_cd in _sold or is_blacklisted(stk_cd) or stk_cd in managed:
             continue
         qty = _parse_int(item.get("rmnd_qty", "0"))

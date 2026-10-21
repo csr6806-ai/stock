@@ -1,37 +1,27 @@
-import json
 from pathlib import Path
+
+from utils.file_io import load_json, save_json
 
 SETTINGS_DIR = Path(__file__).resolve().parent.parent / "config" / "data"
 DEFAULT_FILE = SETTINGS_DIR / "settings-default.json"
 SETTINGS_FILE = SETTINGS_DIR / "settings.json"
 
 
-def _load_json(path: Path) -> dict:
-    with path.open(encoding="utf-8") as f:
-        return json.load(f)
-
-
-def _save_json(path: Path, data: dict) -> None:
-    SETTINGS_DIR.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-
-
 def load_settings() -> dict:
+    """settings.json (없으면 기본값으로 생성). 읽기 실패·빈 파일이면 기본값."""
     if not SETTINGS_FILE.exists():
-        defaults = _load_json(DEFAULT_FILE)
-        _save_json(SETTINGS_FILE, defaults)
-        return defaults.copy()
-    return _load_json(SETTINGS_FILE)
+        defaults = load_json(DEFAULT_FILE)
+        save_json(SETTINGS_FILE, defaults)
+        return defaults
+    return load_json(SETTINGS_FILE) or load_json(DEFAULT_FILE)
 
 
 def save_settings(settings: dict) -> None:
-    _save_json(SETTINGS_FILE, settings)
+    save_json(SETTINGS_FILE, settings)
 
 
 def get_default_market_hours() -> tuple[str, str]:
-    hours = _load_json(DEFAULT_FILE)["market_hours"]
+    hours = load_json(DEFAULT_FILE)["market_hours"]
     return hours["start"], hours["end"]
 
 
@@ -66,13 +56,13 @@ def _parse_percent(value_raw: str) -> float | None:
 
 def get_take_profit_rate() -> float:
     settings = load_settings()
-    defaults = _load_json(DEFAULT_FILE)
+    defaults = load_json(DEFAULT_FILE)
     return float(settings.get("take_profit_rate", defaults["take_profit_rate"]))
 
 
 def get_stop_loss_rate() -> float:
     settings = load_settings()
-    defaults = _load_json(DEFAULT_FILE)
+    defaults = load_json(DEFAULT_FILE)
     return float(settings.get("stop_loss_rate", defaults["stop_loss_rate"]))
 
 
@@ -103,7 +93,7 @@ def set_stop_loss_rate(value_raw: str) -> float | None:
 def get_jggs_stex_tp() -> str:
     """조건검색 CNSRREQ 거래소 구분 (K: KRX, A: 통합). 영웅문4 기본은 통합(A)인 경우가 많음."""
     settings = load_settings()
-    defaults = _load_json(DEFAULT_FILE)
+    defaults = load_json(DEFAULT_FILE)
     tp = str(settings.get("jggs_stex_tp", defaults.get("jggs_stex_tp", "A"))).upper()
     return tp if tp in ("K", "A") else "A"
 
@@ -111,7 +101,7 @@ def get_jggs_stex_tp() -> str:
 def get_trailing_stop() -> tuple[float, float]:
     """(고점대비 하락률 %, 최소 발동 수익률 %)."""
     settings = load_settings()
-    defaults = _load_json(DEFAULT_FILE).get("trailing_stop", {})
+    defaults = load_json(DEFAULT_FILE).get("trailing_stop", {})
     block = settings.get("trailing_stop", {})
     drawdown = float(block.get("drawdown_pct", defaults.get("drawdown_pct", 3.5)))
     min_profit = float(block.get("min_profit_pct", defaults.get("min_profit_pct", 5.0)))
@@ -138,7 +128,7 @@ def set_trailing_stop(drawdown_raw: str, min_profit_raw: str) -> tuple[float, fl
 def get_buy_time_settings() -> tuple[int, str]:
     """(대기 초, 모드 off|cancel|market). timeout 0 또는 off 이면 비활성."""
     settings = load_settings()
-    defaults = _load_json(DEFAULT_FILE).get("buy_time", {})
+    defaults = load_json(DEFAULT_FILE).get("buy_time", {})
     block = settings.get("buy_time", {})
     sec = int(block.get("timeout_sec", defaults.get("timeout_sec", 0)))
     mode = str(block.get("mode", defaults.get("mode", "off"))).lower()
@@ -165,7 +155,7 @@ def set_buy_time_cancel(seconds_raw: str) -> tuple[int, str] | None:
 
 def get_sell_cooldown_hours() -> float:
     settings = load_settings()
-    defaults = _load_json(DEFAULT_FILE)
+    defaults = load_json(DEFAULT_FILE)
     return float(
         settings.get(
             "sell_cooldown_hours",
@@ -176,7 +166,7 @@ def get_sell_cooldown_hours() -> float:
 
 def get_max_holdings() -> int:
     settings = load_settings()
-    defaults = _load_json(DEFAULT_FILE)
+    defaults = load_json(DEFAULT_FILE)
     return int(settings.get("max_holdings", defaults.get("max_holdings", 0)))
 
 
@@ -225,7 +215,7 @@ def set_buy_time_market(seconds_raw: str) -> tuple[int, str] | None:
 def get_nextday_pick() -> dict:
     """매수 후보 배치 설정 {enabled, time(내일의 매수 후보, 기본 21:00), cond_seq, top_n,
     morning_enabled, morning_time(오전 매수 후보 · 장중 실시간 선정, 기본 09:30)}."""
-    defaults = _load_json(DEFAULT_FILE).get("nextday_pick", {})
+    defaults = load_json(DEFAULT_FILE).get("nextday_pick", {})
     current = load_settings().get("nextday_pick", {})
     merged = {**defaults, **current}
     return {
@@ -240,7 +230,7 @@ def get_nextday_pick() -> dict:
 
 def get_auto_buy_settings() -> dict:
     """auto buy 설정 {cond_seq, min_score(recmtotal 총점 하한), max_stocks, limit_ticks(현재가 +N틱 지정가)}."""
-    defaults = _load_json(DEFAULT_FILE).get("auto_buy", {})
+    defaults = load_json(DEFAULT_FILE).get("auto_buy", {})
     merged = {**defaults, **load_settings().get("auto_buy", {})}
     return {
         "cond_seq": str(merged.get("cond_seq", "1")),
@@ -259,7 +249,7 @@ def get_panic_mode() -> str:
     Panic 시장 매수 정책: block(기존처럼 매수 차단, 검토 없음) / review(기본, 패닉 추매 판정만 노출·주문 없음)
     / approve(✅ 추매 승인 종목만 텔레그램 y 승인 후 주문). 알 수 없는 값이면 review.
     """
-    defaults = _load_json(DEFAULT_FILE).get("auto_buy", {})
+    defaults = load_json(DEFAULT_FILE).get("auto_buy", {})
     mode = str({**defaults, **load_settings().get("auto_buy", {})}.get("panic_mode", "review")).strip().lower()
     return mode if mode in PANIC_MODES else "review"
 
@@ -276,7 +266,7 @@ def set_panic_mode(mode_raw: str) -> str | None:
 
 def get_watch_settings() -> dict:
     """관심종목 설정 {min_score(watch buy 총점 하한), top_n(watch recm·analyze 상세 표시 종목 수)}."""
-    defaults = _load_json(DEFAULT_FILE).get("watchlist", {})
+    defaults = load_json(DEFAULT_FILE).get("watchlist", {})
     merged = {**defaults, **load_settings().get("watchlist", {})}
     return {
         "min_score": int(merged.get("min_score", 60)),
@@ -286,7 +276,7 @@ def get_watch_settings() -> dict:
 
 def get_us_watch_settings() -> dict:
     """미국 관심종목 설정 {min_score(us watch recm 총점 하한), top_n(상세 표시 종목 수)}."""
-    defaults = _load_json(DEFAULT_FILE).get("us_watchlist", {})
+    defaults = load_json(DEFAULT_FILE).get("us_watchlist", {})
     merged = {**defaults, **load_settings().get("us_watchlist", {})}
     return {
         "min_score": int(merged.get("min_score", 60)),
@@ -297,7 +287,7 @@ def get_us_watch_settings() -> dict:
 def get_auto_sell_settings() -> dict:
     """auto sell 설정 {confirm_timeout_sec(매도 승인 대기 시간, 지나면 자동 취소), schedule(정기 진단 HH:MM 목록),
     loss_zone_pct(손실 구간 2/3 매도 기준 수익률), time_stop_days·time_stop_max_return_pct(시간 손절)}."""
-    defaults = _load_json(DEFAULT_FILE).get("auto_sell", {})
+    defaults = load_json(DEFAULT_FILE).get("auto_sell", {})
     merged = {**defaults, **load_settings().get("auto_sell", {})}
     schedule = merged.get("schedule", [])
     return {
@@ -310,7 +300,7 @@ def get_auto_sell_settings() -> dict:
 
 
 def _merged_block(key: str) -> dict:
-    defaults = _load_json(DEFAULT_FILE).get(key, {})
+    defaults = load_json(DEFAULT_FILE).get(key, {})
     current = load_settings().get(key, {})
     return {**defaults, **(current if isinstance(current, dict) else {})}
 
@@ -377,7 +367,7 @@ def get_watch_real_schedule() -> dict[str, list[str]]:
 
 def get_recm_perf_time() -> str:
     """장 마감 후 recm_log 5·10·20일 수익률 자동 갱신 시각 (HH:MM, 빈 값이면 끔)."""
-    defaults = _load_json(DEFAULT_FILE)
+    defaults = load_json(DEFAULT_FILE)
     return str(load_settings().get("recm_perf_time", defaults.get("recm_perf_time", ""))).strip()
 
 
@@ -391,7 +381,7 @@ def set_nextday_pick_enabled(enabled: bool, key: str = "enabled") -> dict:
 
 def get_gdcrs_interval() -> tuple[int, int]:
     settings = load_settings()
-    defaults = _load_json(DEFAULT_FILE)["gdcrs_interval"]
+    defaults = load_json(DEFAULT_FILE)["gdcrs_interval"]
     interval = settings.get("gdcrs_interval", {})
     short = int(interval.get("short", defaults["short"]))
     long = int(interval.get("long", defaults["long"]))

@@ -40,6 +40,7 @@ from trading.market_analyzer import MarketStatus, get_market_status, stock_marke
 from trading.portfolio_manager import get_portfolio, try_portfolio
 from trading.portfolio_risk import RebalancePlan, risk_manager
 from trading.recm_sell_scoring import WATCH, SellOpportunity, apply_event_exit, evaluate_sell_opportunity
+from utils.formatters import abs_int
 from utils.holding_integrity import verify_holding
 from utils.settings import get_auto_sell_settings
 from utils.stock_blacklist import trade_block_reason
@@ -237,14 +238,6 @@ def clear_pending() -> list[PendingSell]:
 # ---------------------------------------------------------------------------
 # 1단계: 진단
 # ---------------------------------------------------------------------------
-
-
-def _abs_int(raw) -> int:
-    text = str(raw or "").replace(",", "").strip().lstrip("+-")
-    try:
-        return int(float(text)) if text else 0
-    except ValueError:
-        return 0
 
 
 def fetch_holdings(host: str) -> list[Holding]:
@@ -508,8 +501,8 @@ def _update_fills(host: str, execs: list[SellExecution]) -> None:
             continue
         target = ex.ord_no.lstrip("0")
         mine = [r for r in rows if str(r.get("ord_no", "")).lstrip("0") == target]
-        ex.fill_qty = sum(_abs_int(r.get("cntr_qty")) for r in mine)
-        ex.fill_amount = sum(_abs_int(r.get("cntr_qty")) * _abs_int(r.get("cntr_pric")) for r in mine)
+        ex.fill_qty = sum(abs_int(r.get("cntr_qty")) for r in mine)
+        ex.fill_amount = sum(abs_int(r.get("cntr_qty")) * abs_int(r.get("cntr_pric")) for r in mine)
 
 
 def execute_pending(

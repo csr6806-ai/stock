@@ -2,20 +2,7 @@ from utils.account import get_api_account_number
 from api.kt10001 import fn_kt10001
 from api.kt00004 import fn_kt00004
 from utils import session
-
-
-def _normalize_stk_cd(stk_cd: str) -> str:
-    raw = stk_cd.strip()
-    if raw.isdigit():
-        return raw.zfill(6)
-    return raw
-
-
-def _parse_qty(raw) -> int | None:
-    try:
-        return int(str(raw).replace(",", "").strip())
-    except ValueError:
-        return None
+from utils.formatters import normalize_stk_cd, parse_qty
 
 
 def _place_sell(host_url: str, stk_cd: str, ord_qty: int) -> str:
@@ -63,12 +50,12 @@ def _lookup_holding_qty(host_url: str, stk_cd: str) -> tuple[int, str] | None:
         msg = result.get("return_msg") or "알 수 없는 오류"
         raise RuntimeError(f"보유 종목 조회 실패: {msg}")
 
-    target = _normalize_stk_cd(stk_cd)
+    target = normalize_stk_cd(stk_cd)
     for item in result.get("acnt_evlt_dtl", []) or []:
-        held_cd = _normalize_stk_cd(str(item.get("stk_cd", "")))
+        held_cd = normalize_stk_cd(str(item.get("stk_cd", "")))
         if held_cd != target:
             continue
-        qty = _parse_qty(item.get("rmnd_qty", "0"))
+        qty = parse_qty(item.get("rmnd_qty", "0"), None)
         if qty is None or qty <= 0:
             return None
         stk_nm = (item.get("stk_nm") or "").strip()
@@ -89,10 +76,10 @@ def _fetch_all_holdings(host_url: str) -> list[tuple[str, int, str]]:
 
     rows: list[tuple[str, int, str]] = []
     for item in result.get("acnt_evlt_dtl", []) or []:
-        stk_cd = _normalize_stk_cd(str(item.get("stk_cd", "")))
+        stk_cd = normalize_stk_cd(str(item.get("stk_cd", "")))
         if not stk_cd:
             continue
-        qty = _parse_qty(item.get("rmnd_qty", "0"))
+        qty = parse_qty(item.get("rmnd_qty", "0"), None)
         if qty is None or qty <= 0:
             continue
         stk_nm = (item.get("stk_nm") or "").strip()
@@ -154,7 +141,7 @@ def handle_sell(command: str) -> str:
     stk_cd, resolve_err = resolve_stk_cd_query(parts[1])
     if resolve_err:
         return resolve_err
-    stk_cd = _normalize_stk_cd(stk_cd or parts[1])
+    stk_cd = normalize_stk_cd(stk_cd or parts[1])
 
     if len(parts) == 2:
         try:
@@ -168,7 +155,7 @@ def handle_sell(command: str) -> str:
         order_msg = _place_sell(host_url, stk_cd, ord_qty)
         return f"{label} 전량 시장가 매도 ({ord_qty}주)\n{order_msg}"
 
-    ord_qty = _parse_qty(parts[2])
+    ord_qty = parse_qty(parts[2], None)
     if ord_qty is None or ord_qty <= 0:
         return "수량은 1 이상의 정수로 입력해 주세요."
 

@@ -23,7 +23,7 @@ from typing import Callable
 from api.ka10008 import fn_ka10008
 from api.ka10013 import fn_ka10013
 from api.ka10014 import fn_ka10014
-from api.ka10059 import fn_ka10059
+from api.ka10059 import fetch_investor_daily, fn_ka10059
 from api.ka20068 import fn_ka20068
 from api.ka90013 import fn_ka90013
 from utils.stock_lookup import sor_stk_cd
@@ -215,6 +215,10 @@ def _load_investor_qty(host: str, stk_cd: str) -> dict[str, tuple[int, int, int]
             if attempt == len(_QTY_RETRY_BACKOFF_SEC) - 1:
                 print(f"[analyze] {stk_cd} ka10059(수량) 실패: {exc}", flush=True)
                 return {}
+    return _qty_by_date(rows)
+
+
+def _qty_by_date(rows: list[dict]) -> dict[str, tuple[int, int, int]]:
     return {
         str(row.get("dt", "")): (
             _to_int(row.get("frgnr_invsr")) + _to_int(row.get("natfor")),
@@ -225,38 +229,66 @@ def _load_investor_qty(host: str, stk_cd: str) -> dict[str, tuple[int, int, int]
     }
 
 
+def _investor_day(row: dict, qty: dict[str, tuple[int, int, int]], today: str) -> InvestorDay | None:
+    """ka10059 금액 행 + 같은 날 수량 → InvestorDay. 거래량·종가가 0(장 시작 전·휴장)이면 None."""
+    volume = _to_int(row.get("acc_trde_qty"))
+    close = abs(_to_int(row.get("cur_prc")))
+    if volume == 0 or close == 0:
+        return None
+    dt = str(row.get("dt", ""))
+    individual = _to_int(row.get("ind_invsr"))
+    foreign_qty, institution_qty, fin_invest_qty = qty.get(dt, (0, 0, 0))
+    return InvestorDay(
+        dt=dt,
+        close=close,
+        volume=volume,
+        value=abs(_to_int(row.get("acc_trde_prica"))),
+        individual=individual,
+        foreign=_to_int(row.get("frgnr_invsr")) + _to_int(row.get("natfor")),
+        institution=_to_int(row.get("orgn")),
+        pension=_to_int(row.get("penfnd_etc")),
+        trust=_to_int(row.get("invtrt")),
+        private_fund=_to_int(row.get("samo_fund")),
+        fin_invest=_to_int(row.get("fnnc_invt")),
+        provisional=dt == today and individual == 0,
+        foreign_qty=foreign_qty,
+        institution_qty=institution_qty,
+        fin_invest_qty=fin_invest_qty,
+    )
+
+
 def _load_investor(host: str, data: FlowData) -> None:
     body, _ = fn_ka10059(host, sor_stk_cd(data.stk_cd), amt_qty_tp="1", trde_tp="0", unit_tp="1")
     qty = _load_investor_qty(host, data.stk_cd)
     today = datetime.now().strftime("%Y%m%d")
     for row in _rows(body, "ka10059", "stk_invsr_orgn"):
-        volume = _to_int(row.get("acc_trde_qty"))
-        close = abs(_to_int(row.get("cur_prc")))
-        if volume == 0 or close == 0:
+        day = _investor_day(row, qty, today)
+        if day is None:
             continue
-        dt = str(row.get("dt", ""))
-        data.prices.append((dt, close))
-        individual = _to_int(row.get("ind_invsr"))
-        foreign_qty, institution_qty, fin_invest_qty = qty.get(dt, (0, 0, 0))
-        data.investor.append(
-            InvestorDay(
-                dt=dt,
-                close=close,
-                volume=volume,
-                value=abs(_to_int(row.get("acc_trde_prica"))),
-                individual=individual,
-                foreign=_to_int(row.get("frgnr_invsr")) + _to_int(row.get("natfor")),
-                institution=_to_int(row.get("orgn")),
-                pension=_to_int(row.get("penfnd_etc")),
-                trust=_to_int(row.get("invtrt")),
-                private_fund=_to_int(row.get("samo_fund")),
-                fin_invest=_to_int(row.get("fnnc_invt")),
-                provisional=dt == today and individual == 0,
-                foreign_qty=foreign_qty,
-                institution_qty=institution_qty,
-                fin_invest_qty=fin_invest_qty,
-            )
-        )
+        data.prices.append((day.dt, day.close))
+        data.investor.append(day)
+
+
+def fetch_investor_history(host: str, stk_cd: str, *, base_dt: str, min_rows: int) -> list[InvestorDay]:
+    """base_dt(YYYYMMDD) 부터 과거로 min_rows 거래일 이상 투자자별 순매수 (최신→과거, 금액 + 수량).
+    매매 복기용 — 과거 체결 시점의 주포 평단가·보유 기간 수급을 재구성한다.
+    금액 조회 실패는 예외, 수량 조회 실패는 수량 0 으로 두고 계속한다 (주포 판정은 되지만 수량 추적 불가)."""
+    code = sor_stk_cd(stk_cd)
+    _throttle()
+    amt_rows = fetch_investor_daily(host, code, min_rows, amt_qty_tp="1", dt=base_dt)
+    qty: dict[str, tuple[int, int, int]] = {}
+    for attempt, backoff in enumerate(_QTY_RETRY_BACKOFF_SEC):
+        time.sleep(backoff)
+        _throttle()
+        try:
+            qty = _qty_by_date(fetch_investor_daily(host, code, min_rows, amt_qty_tp="2", dt=base_dt))
+            break
+        except Exception as exc:
+            if attempt == len(_QTY_RETRY_BACKOFF_SEC) - 1:
+                print(f"[review] {stk_cd} ka10059(수량 · {base_dt}) 실패: {exc}", flush=True)
+    today = datetime.now().strftime("%Y%m%d")
+    days = [d for row in amt_rows if isinstance(row, dict) and (d := _investor_day(row, qty, today))]
+    return sorted(days, key=lambda d: d.dt, reverse=True)
 
 
 def _load_program(host: str, data: FlowData) -> None:

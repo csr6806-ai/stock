@@ -1,5 +1,6 @@
-import json
 from pathlib import Path
+
+from utils.file_io import load_json, save_json
 
 RESERVATIONS_DIR = Path(__file__).resolve().parent.parent / "config" / "data"
 RESERVATIONS_FILE = RESERVATIONS_DIR / "reservations.json"
@@ -7,27 +8,14 @@ RESERVATIONS_FILE = RESERVATIONS_DIR / "reservations.json"
 _DEFAULT: dict = {"next_id": 1, "items": []}
 
 
-def _load_json(path: Path) -> dict:
-    with path.open(encoding="utf-8") as f:
-        return json.load(f)
-
-
-def _save_json(path: Path, data: dict) -> None:
-    RESERVATIONS_DIR.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-
-
 def load_reservations() -> dict:
     if not RESERVATIONS_FILE.exists():
-        _save_json(RESERVATIONS_FILE, _DEFAULT.copy())
-        return _DEFAULT.copy()
-    return _load_json(RESERVATIONS_FILE)
+        save_json(RESERVATIONS_FILE, _DEFAULT)
+    return load_json(RESERVATIONS_FILE, _DEFAULT)
 
 
 def save_reservations(data: dict) -> None:
-    _save_json(RESERVATIONS_FILE, data)
+    save_json(RESERVATIONS_FILE, data)
 
 
 def add_reservation(time_str: str, command: str, *, once: bool = False) -> tuple[int, str, str]:

@@ -7,21 +7,13 @@ import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from utils.formatters import normalize_stk_cd
 from utils.settings import get_sell_cooldown_hours
 
 _TIMES_FILE = (
     Path(__file__).resolve().parent.parent / "config" / "data" / "sell_cooldown_times.json"
 )
 _lock = threading.Lock()
-
-
-def _normalize_stk_cd(raw: str) -> str:
-    value = str(raw).strip()
-    if len(value) >= 7 and value[0].isalpha():
-        return value[1:7]
-    if value.isdigit():
-        return value.zfill(6)
-    return value[-6:] if len(value) > 6 else value
 
 
 def _load_times() -> dict[str, str]:
@@ -49,7 +41,7 @@ def record_sell(stk_cd: str) -> None:
     hours = get_sell_cooldown_hours()
     if hours <= 0:
         return
-    code = _normalize_stk_cd(stk_cd)
+    code = normalize_stk_cd(stk_cd)
     if not code:
         return
     with _lock:
@@ -63,7 +55,7 @@ _LOSS_FILE = _TIMES_FILE.with_name("loss_sell_dates.json")
 
 def record_loss_sell(stk_cd: str) -> None:
     """손실 매도 접수 시 호출 — entry_guard 가 loss_reentry_days 영업일 동안 재매수를 막는다."""
-    code = _normalize_stk_cd(stk_cd)
+    code = normalize_stk_cd(stk_cd)
     if not code:
         return
     with _lock:
@@ -80,7 +72,7 @@ def record_loss_sell(stk_cd: str) -> None:
 
 def last_loss_sell_day(stk_cd: str) -> str | None:
     """마지막 손실 매도일 (YYYYMMDD) 또는 None."""
-    code = _normalize_stk_cd(stk_cd)
+    code = normalize_stk_cd(stk_cd)
     if not code or not _LOSS_FILE.exists():
         return None
     with _lock:
@@ -98,7 +90,7 @@ def buy_block_reason(stk_cd: str) -> str | None:
     if hours <= 0:
         return None
 
-    code = _normalize_stk_cd(stk_cd)
+    code = normalize_stk_cd(stk_cd)
     if not code:
         return None
 

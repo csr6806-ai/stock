@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from utils.account import get_trading_mode_label
+from utils.formatters import abs_int, normalize_stk_cd
 from utils.trade_log_paths import (
     existing_logs_for_day,
     log_csv_path,
@@ -63,15 +64,6 @@ class HoldingFill:
     remaining_qty: int
 
 
-def _normalize_stk_cd(raw: str) -> str:
-    value = str(raw).strip()
-    if len(value) >= 7 and value[0].isalpha():
-        return value[1:7]
-    if value.isdigit():
-        return value.zfill(6)
-    return value[-6:] if len(value) > 6 else value
-
-
 def _today_key() -> str:
     return datetime.now().strftime("%Y%m%d")
 
@@ -94,7 +86,7 @@ def register_order(
     reason·scores(trade_journal.score_columns, 종합 점수 구성 항목)는 복기용 근거 기록(trade_journal)에 남긴다."""
     from trading.trade_journal import record_order_reason
 
-    code = _normalize_stk_cd(stk_cd)
+    code = normalize_stk_cd(stk_cd)
     if not code:
         return
     side_norm = "buy" if side in ("buy", "매수") else "sell"
@@ -108,7 +100,7 @@ def register_order(
 
 
 def _resolve_strategy(stk_cd: str, side_kr: str, fill_qty: int) -> str:
-    code = _normalize_stk_cd(stk_cd)
+    code = normalize_stk_cd(stk_cd)
     side_norm = "buy" if side_kr == "매수" else "sell"
     with _lock:
         for idx, item in enumerate(_expected):
@@ -197,7 +189,7 @@ def record_fill_from_holdings(fill: HoldingFill) -> None:
         fill.qty,
         strategy,
         fill.remaining_qty,
-        _normalize_stk_cd(fill.stk_cd),
+        normalize_stk_cd(fill.stk_cd),
     ]
     with _lock:
         _ensure_csv(path)
@@ -236,14 +228,6 @@ def _read_csv_turnover(path: Path) -> tuple[int, int]:
     return buy_total, sell_total
 
 
-def _abs_int(raw) -> int:
-    text = str(raw or "").replace(",", "").strip().lstrip("+-")
-    try:
-        return int(float(text)) if text else 0
-    except ValueError:
-        return 0
-
-
 @dataclass(frozen=True)
 class _Execution:
     time: str  # HH:MM:SS (주문시간)
@@ -280,7 +264,7 @@ def _fetch_executions(host: str) -> list[_Execution] | None:
         return None
     groups: dict[str, dict] = {}
     for r in res.get("cntr") or []:
-        qty = _abs_int(r.get("cntr_qty"))
+        qty = abs_int(r.get("cntr_qty"))
         kind = str(r.get("io_tp_nm") or "").strip().lstrip("+-")
         if qty <= 0 or "취소" in kind or not kind.startswith(("매수", "매도")):
             continue
@@ -288,14 +272,14 @@ def _fetch_executions(host: str) -> list[_Execution] | None:
         tm = str(r.get("ord_tm") or "").strip().zfill(6)
         g = groups.setdefault(ord_no, {
             "time": f"{tm[:2]}:{tm[2:4]}:{tm[4:6]}",
-            "stk_cd": _normalize_stk_cd(str(r.get("stk_cd") or "")),
+            "stk_cd": normalize_stk_cd(str(r.get("stk_cd") or "")),
             "stk_nm": str(r.get("stk_nm") or "").strip(),
             "side": kind[:2],
             "qty": 0,
             "amount": 0,
         })
         g["qty"] += qty
-        g["amount"] += qty * _abs_int(r.get("cntr_pric"))
+        g["amount"] += qty * abs_int(r.get("cntr_pric"))
     execs = [
         _Execution(g["time"], no, g["stk_cd"], g["stk_nm"], g["side"], g["qty"], round(g["amount"] / g["qty"]))
         for no, g in groups.items()
@@ -349,7 +333,7 @@ def sync_day_log(host: str) -> SyncResult | None:
         print(f"[trade_log] 잔고 조회 실패 (남은주식수량 빈칸): {exc}", flush=True)
         held = None
 
-    pool = [(r.get("종목명", "").strip(), r.get("매수매도", "").strip(), _abs_int(r.get("수량")), r.get("전략", "")) for r in old]
+    pool = [(r.get("종목명", "").strip(), r.get("매수매도", "").strip(), abs_int(r.get("수량")), r.get("전략", "")) for r in old]
     rows, added = [], 0
     for e, remaining in zip(execs, _remaining_after(execs, held)):
         match = next((i for i, p in enumerate(pool) if p[:3] == (e.stk_nm, e.side, e.qty)), None)

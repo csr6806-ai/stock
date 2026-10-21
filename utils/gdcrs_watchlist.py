@@ -1,5 +1,6 @@
-import json
 from pathlib import Path
+
+from utils.file_io import load_json, save_json
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "config" / "data"
 WATCHLIST_FILE = DATA_DIR / "gdcrs_watchlist.json"
@@ -7,27 +8,14 @@ WATCHLIST_FILE = DATA_DIR / "gdcrs_watchlist.json"
 _DEFAULT: dict = {"items": []}
 
 
-def _load_json(path: Path) -> dict:
-    with path.open(encoding="utf-8") as f:
-        return json.load(f)
-
-
-def _save_json(path: Path, data: dict) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-
-
 def load_watchlist() -> dict:
     if not WATCHLIST_FILE.exists():
-        _save_json(WATCHLIST_FILE, _DEFAULT.copy())
-        return _DEFAULT.copy()
-    return _load_json(WATCHLIST_FILE)
+        save_json(WATCHLIST_FILE, _DEFAULT)
+    return load_json(WATCHLIST_FILE, _DEFAULT)
 
 
 def save_watchlist(data: dict) -> None:
-    _save_json(WATCHLIST_FILE, data)
+    save_json(WATCHLIST_FILE, data)
 
 
 def list_items() -> list[dict]:

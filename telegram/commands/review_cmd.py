@@ -2,7 +2,8 @@
 
   복기          최근 30일
   복기 7        최근 7일 (1~365)
-로그인 상태면 추천 성과 수익률(signal_log)을 먼저 갱신한다. 임시 메시지를 보낸 뒤 완료되면 그 메시지를 결과로 수정.
+로그인 상태면 추천 성과 수익률(signal_log)을 먼저 갱신하고, 청산 건마다 주포 수급(ka10059)을 붙인다.
+임시 메시지를 보낸 뒤 완료되면 그 메시지를 결과로 수정.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import threading
 
 from telegram.tel_send import edit_message, send_message, send_message_get_id
 from trading.signal_log import load_signals, update_forward_returns
-from trading.trade_review import format_review_report, review_trades
+from trading.trade_review import attach_smart_money, format_review_report, review_trades
 from utils import session
 
 DEFAULT_DAYS = 30
@@ -32,10 +33,12 @@ def handle_review(command: str) -> str:
         message_id = send_message_get_id(f"[복기] 최근 {days}일 매매·추천 성과 집계 중…")
         try:
             note = "로그인 전이라 수익률 갱신 생략"
+            review = review_trades(days)
             if host:
                 filled, still = update_forward_returns(host)
                 note = f"이번에 수익률 {filled}칸 갱신 · 기간 미도래 {still}건"
-            text = format_review_report(review_trades(days), load_signals(), returns_note=note)
+                attach_smart_money(review, host)
+            text = format_review_report(review, load_signals(), returns_note=note)
         except Exception as exc:
             text = f"[ERR] 복기 실패: {exc}"
         if message_id:

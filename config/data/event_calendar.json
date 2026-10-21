@@ -19,6 +19,16 @@
       "seen": "2026-10-19",
       "date_text": "19일",
       "anticipated": false
+    },
+    {
+      "event_type": "EARNINGS",
+      "title": "3분기 실적 발표",
+      "date": "2026-11-10",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-10-21",
+      "date_text": "11월 초",
+      "anticipated": false
     }
   ],
   "018260": [
@@ -33,12 +43,32 @@
       "anticipated": false
     },
     {
+      "event_type": "PARTNERSHIP",
+      "title": "스마트 에너지 플러스 2026 개최",
+      "date": "2026-10-28",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-10-21",
+      "date_text": "오는 28~30일",
+      "anticipated": false
+    },
+    {
+      "event_type": "EARNINGS",
+      "title": "3분기 잠정 실적 발표",
+      "date": "2026-10-30",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-10-21",
+      "date_text": "10월 말",
+      "anticipated": false
+    },
+    {
       "event_type": "CAPEX",
       "title": "구미 AI 데이터센터 착공",
       "date": "2026-11-01",
       "status": "UPCOMING",
       "source": "ai",
-      "seen": "2026-10-20",
+      "seen": "2026-10-21",
       "date_text": "다음 달",
       "anticipated": false
     },

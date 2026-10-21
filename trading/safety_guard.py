@@ -32,6 +32,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
+from utils.formatters import to_float
 from utils.settings import get_safety_guard
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -361,21 +362,11 @@ def _safe(fn: Callable[[], Any], what: str) -> Any:
         return None
 
 
-def _num(raw) -> float | None:
-    text = str(raw or "").replace(",", "").strip()
-    if not text:
-        return None
-    try:
-        return float(text)
-    except ValueError:
-        return None
-
-
 def _parse_quote(body: dict | None) -> dict | None:
     """ka10001 → {'price', 'change_pct', 'upper'} (부호 제거한 가격). 응답 오류면 None."""
     if not body or str(body.get("return_code")) not in ("0", "0.0", "None"):
         return None
-    price, change, upper = _num(body.get("cur_prc")), _num(body.get("flu_rt")), _num(body.get("upl_pric"))
+    price, change, upper = (to_float(body.get(k), None) for k in ("cur_prc", "flu_rt", "upl_pric"))
     if price is None:
         return None
     return {

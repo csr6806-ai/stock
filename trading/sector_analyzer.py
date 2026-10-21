@@ -24,6 +24,7 @@ import pandas as pd
 
 from api.ka10051 import fn_ka10051
 from api.ka20006 import INDS_KOSDAQ, INDS_KOSPI, fetch_index_daily
+from utils.formatters import to_float
 from utils.indicators import (
     sector_focus_ratio,
     upper_wick_ratio,
@@ -81,14 +82,6 @@ _SECTOR_CODE = re.compile(r"\d{3}")
 _TR_MARKET = {"0": "0", "10": "1"}
 _MARKET_INDS = {"0": INDS_KOSPI, "10": INDS_KOSDAQ}
 _MAP_FILE = Path(__file__).resolve().parent.parent / "config" / "data" / "sector_map.json"
-
-
-def _num(raw) -> float:
-    text = str(raw or "0").replace(",", "").strip().replace("--", "-").replace("+", "")
-    try:
-        return float(text)
-    except ValueError:
-        return 0.0
 
 
 def weighted_sector_net(foreign: int | float, institution: int | float) -> float:
@@ -212,8 +205,8 @@ def _index_value_frame(host: str, inds_cd: str) -> pd.DataFrame:
         [
             {
                 "date": str(r.get("dt", "")),
-                "close": abs(_num(r.get("cur_prc"))),
-                "value": _num(r.get("trde_prica")) / 100.0,  # 백만 → 억
+                "close": abs(to_float(r.get("cur_prc"))),
+                "value": to_float(r.get("trde_prica")) / 100.0,  # 백만 → 억
             }
             for r in rows
             if r.get("dt")
@@ -281,13 +274,13 @@ class SectorAnalyzer:
             if row is None:
                 return None
             code = str(row.get("inds_cd", "")).split("_")[0]
-            foreign = int(_num(row.get("frgnr_netprps")))
-            institution = int(_num(row.get("orgn_netprps")))
+            foreign = int(to_float(row.get("frgnr_netprps")))
+            institution = int(to_float(row.get("orgn_netprps")))
             st = SectorStatus(
                 market,
                 code,
                 sector_name,
-                change_pct=_num(row.get("flu_rt")) / 100,
+                change_pct=to_float(row.get("flu_rt")) / 100,
                 foreign=foreign,
                 institution=institution,
                 net_supply=weighted_sector_net(foreign, institution),

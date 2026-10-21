@@ -3,6 +3,7 @@
 import csv
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -154,6 +155,118 @@ class ReportTest(unittest.TestCase):
         self.assertIn("[3] 추천·판단 성과", text)
         self.assertIn("- 70점 이상: 5일 +2.00% (적중 100%, n=1)", text)
         self.assertIn("- 전량 손절: 5일 -3.00% (적중 100%, n=1)", text)
+
+
+def _inv(day: date, *, fq: int, close: int = 10000) -> "InvestorDay":
+    """외국인 순매수 fq주 (금액 = fq × 종가), VWAP = 종가."""
+    from trading.kiwoom_tr_manager import InvestorDay
+
+    volume = 100_000
+    return InvestorDay(
+        dt=f"{day:%Y%m%d}", close=close, volume=volume, value=close * volume // 1_000_000,
+        individual=0, foreign=round(fq * close / 1_000_000), institution=0, pension=0, trust=0,
+        private_fund=0, fin_invest=0, foreign_qty=fq,
+    )
+
+
+ENTRY, EXIT = datetime(2026, 10, 1, 9, 30), datetime(2026, 10, 5, 14, 0)
+
+
+def _history(hold_qty: list[int], *, entry_close: int = 10000) -> list:
+    """진입 전 60일 외국인 매일 +10,000주 (누적 +600,000주 · 평단 10,000원) + 진입일부터 보유 기간 수량."""
+    before = [_inv(ENTRY.date() - timedelta(days=i), fq=10_000, close=entry_close) for i in range(1, 61)]
+    hold = [_inv(ENTRY.date() + timedelta(days=i), fq=q, close=12000) for i, q in enumerate(hold_qty)]
+    return before + hold
+
+
+class SmartMoneyReviewTest(unittest.TestCase):
+    def test_flow_thresholds(self) -> None:
+        self.assertEqual(tr.hold_flow(600_000, 0), tr.FLOW_KEEP)
+        self.assertEqual(tr.hold_flow(600_000, -179_999), tr.FLOW_DECREASE)
+        self.assertEqual(tr.hold_flow(600_000, -180_000), tr.FLOW_EXIT)
+        self.assertEqual(tr.hold_flow(600_000, None), "")
+        self.assertEqual(tr.hold_flow(0, 1000), "")
+
+    def test_entry_vwap_excludes_entry_day_and_flow_states(self) -> None:
+        # 보유 기간 종가 12,000원은 진입 전 평단(10,000원)에 섞이면 안 된다 (체결 시점에 몰랐던 값)
+        cases = {
+            tr.FLOW_KEEP: [5_000, -2_000, 1_000, 0, 0],
+            tr.FLOW_DECREASE: [-20_000] * 5,
+            tr.FLOW_EXIT: [-40_000] * 5,
+        }
+        for flow, hold in cases.items():
+            check = tr.smart_money_check(_history(hold), ENTRY, EXIT)
+            self.assertEqual((check.entity, check.flow), ("외국인", flow), flow)
+            self.assertAlmostEqual(check.avg_price, 10000, delta=1)
+            self.assertEqual(check.entry_net_qty, 600_000)
+            self.assertEqual(check.hold_net_qty, sum(hold))
+            self.assertEqual(check.hold_days, 5)
+        keep = tr.smart_money_check(_history(cases[tr.FLOW_KEEP]), ENTRY, EXIT)
+        self.assertEqual(keep.hold_low_qty, 0)
+        dip = tr.smart_money_check(_history([1_000, -30_000, 40_000, 0, 0]), ENTRY, EXIT)
+        self.assertEqual((dip.flow, dip.hold_low_qty), (tr.FLOW_KEEP, -29_000))
+
+    def test_gap_pct_and_missing_data(self) -> None:
+        trip = tr.RoundTrip("삼성전자", 10, ENTRY, 10500, EXIT, 11000, "auto_buy", "trst", code="005930")
+        self.assertIsNone(trip.main_gap_pct)
+        trip.smart = tr.smart_money_check(_history([0] * 5), ENTRY, EXIT)
+        self.assertAlmostEqual(trip.main_gap_pct, 5.0, places=1)
+        self.assertIsNone(tr.smart_money_check(_history([0] * 5)[:5], ENTRY, EXIT))  # 진입 전 10거래일 미만
+
+    def test_no_qty_data_means_no_flow_verdict(self) -> None:
+        days = [_inv(ENTRY.date() - timedelta(days=i), fq=10_000) for i in range(1, 61)]
+        days = [replace(d, foreign_qty=0) for d in days]
+        days += [_inv(ENTRY.date() + timedelta(days=i), fq=0) for i in range(5)]
+        check = tr.smart_money_check(days, ENTRY, EXIT)
+        self.assertEqual(check.flow, "")
+        self.assertIsNone(check.hold_net_qty)
+
+    def test_attach_fetches_once_per_code_and_skips_unknown(self) -> None:
+        trips = [
+            tr.RoundTrip("삼성전자", 10, ENTRY, 10500, EXIT, 11000, "auto_buy", "trst", code="005930"),
+            tr.RoundTrip("삼성전자", 5, ENTRY, 10200, datetime(2026, 10, 2, 10), 10800, "auto_buy", "trst", code="005930"),
+            tr.RoundTrip("옛종목", 1, ENTRY, 100, EXIT, 90, "telegram", "trst", code=tr.UNKNOWN_CODE),
+            tr.RoundTrip("에러종목", 1, ENTRY, 100, EXIT, 90, "telegram", "trst", code="000660"),
+        ]
+        review = tr.TradeReview(date(2026, 10, 1), date(2026, 10, 5), "paper", trips)
+        calls = []
+
+        def fake_fetch(host, code, *, base_dt, min_rows):
+            calls.append((host, code, base_dt, min_rows))
+            if code == "000660":
+                raise RuntimeError("429")
+            return _history([5_000] * 5)
+
+        self.assertEqual(tr.attach_smart_money(review, "host", fetch=fake_fetch), 2)
+        self.assertTrue(review.smart_checked)
+        self.assertIn(("host", "005930", "20261005", 3 + 60 + tr.SMART_MONEY_ROW_MARGIN), calls)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(trips[0].smart.flow, tr.FLOW_KEEP)
+        self.assertIsNone(trips[2].smart)
+        self.assertIsNone(trips[3].smart)
+
+    def test_report_lines(self) -> None:
+        win = tr.RoundTrip("삼성전자", 10, ENTRY, 10500, EXIT, 11000, "auto_buy", "trst", code="005930")
+        loss = tr.RoundTrip("카카오", 10, ENTRY, 9800, EXIT, 9000, "auto_buy", "trst", code="035720")
+        win.smart = tr.smart_money_check(_history([5_000] * 5), ENTRY, EXIT)
+        loss.smart = tr.smart_money_check(_history([-40_000] * 5), ENTRY, EXIT)
+        review = tr.TradeReview(date(2026, 10, 1), date(2026, 10, 5), "paper", [win, loss], smart_checked=True)
+        text = tr.format_review_report(review, [])
+        self.assertIn("[주포 수급 복기]", text)
+        self.assertIn("* 연결: 2/2건 (매수 주포 2 · 하방 주포 0)", text)
+        self.assertIn(" - 평단 위 진입: 1건 · 승률 100%", text)
+        self.assertIn(" - 평단 이하 진입: 1건 · 승률 0%", text)
+        self.assertIn("* [보유중수급] 유지: 1건", text)
+        self.assertIn("* [보유중수급] 이탈: 1건", text)
+        self.assertIn(" - [주포평단괴리] +5.00% (진입 10,500원 · 외국인 평단 10,000원)", text)
+        self.assertIn(" - [보유중수급] 이탈 (외국인 보유 5거래일 순매수 -200,000주", text)
+        self.assertNotRegex(text, r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+
+    def test_report_before_login_explains(self) -> None:
+        trip = tr.RoundTrip("삼성전자", 10, ENTRY, 10500, EXIT, 11000, "auto_buy", "trst", code="005930")
+        text = tr.format_review_report(tr.TradeReview(date(2026, 10, 1), date(2026, 10, 5), "paper", [trip]), [])
+        self.assertIn("> 로그인 후 복기하면 ka10059", text)
+        self.assertNotIn("[주포평단괴리]", text)
 
 
 class JournalTest(unittest.TestCase):

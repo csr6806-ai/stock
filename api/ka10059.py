@@ -46,16 +46,16 @@ def fn_ka10059(
 
 
 def fetch_investor_daily(
-    host: str, stk_cd: str, min_rows: int, *, amt_qty_tp: str = "2"
+    host: str, stk_cd: str, min_rows: int, *, amt_qty_tp: str = "2", dt: str = ""
 ) -> list[dict]:
     """일별 투자자 순매수 행 목록(최신→과거, amt_qty_tp 1=금액(백만원)·2=수량(단주)).
-    min_rows 이상 모일 때까지 연속조회."""
+    dt(YYYYMMDD, 기본 오늘) 기준일부터 과거로, min_rows 이상 모일 때까지 연속조회."""
     rows: list[dict] = []
     cont_yn = "N"
     next_key = ""
     while True:
         body, headers = fn_ka10059(
-            host, stk_cd, amt_qty_tp=amt_qty_tp, cont_yn=cont_yn, next_key=next_key
+            host, stk_cd, dt=dt, amt_qty_tp=amt_qty_tp, cont_yn=cont_yn, next_key=next_key
         )
         if body.get("return_code") not in (0, "0", None):
             raise RuntimeError(body.get("return_msg") or "투자자별 매매 조회 실패")

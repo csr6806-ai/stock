@@ -3,14 +3,7 @@
 from __future__ import annotations
 
 from utils.account import get_api_account_number
-from utils.stock_blacklist import normalize_stk_cd
-
-
-def _parse_qty(raw) -> int:
-    try:
-        return int(str(raw).replace(",", "").strip())
-    except ValueError:
-        return 0
+from utils.formatters import normalize_stk_cd, parse_qty
 
 
 def fetch_held_codes(host: str) -> set[str]:
@@ -31,7 +24,7 @@ def fetch_held_codes(host: str) -> set[str]:
         cd = normalize_stk_cd(str(item.get("stk_cd", "")))
         if not cd:
             continue
-        if _parse_qty(item.get("rmnd_qty", "0")) > 0:
+        if parse_qty(item.get("rmnd_qty", "0")) > 0:
             codes.add(cd)
     return codes
 

@@ -24,6 +24,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from telegram.tel_send import send_message
+from utils.formatters import abs_int
 from utils.stock_blacklist import normalize_stk_cd
 
 MAX_STEP = 3
@@ -150,14 +151,6 @@ def sell_plan(held_qty: int, state: FractionalState | None, target: int) -> Sell
 
 def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
-
-
-def _abs_int(raw) -> int:
-    text = str(raw or "").replace(",", "").strip().lstrip("+-")
-    try:
-        return int(float(text)) if text else 0
-    except ValueError:
-        return 0
 
 
 def _notify(text: str) -> None:
@@ -396,7 +389,7 @@ class FractionalOrderManager:
             return -1
         target = order.ord_no.lstrip("0")
         rows = [r for r in result.get("cntr") or [] if str(r.get("ord_no", "")).lstrip("0") == target]
-        return sum(_abs_int(r.get("cntr_qty")) for r in rows)
+        return sum(abs_int(r.get("cntr_qty")) for r in rows)
 
     @staticmethod
     def _held_qty(host: str, code: str) -> int | None:

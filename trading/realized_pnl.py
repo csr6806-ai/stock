@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from utils.formatters import to_float
+
 REALIZED_DAYS = 365  # 누적 실현손익 조회 기간
 
 
@@ -25,13 +27,6 @@ class RealizedPnl:
     def today_rate(self) -> float:
         """당일 실현손익률 (매도분 매입 원가 대비, %)."""
         return self.today / self.today_cost * 100 if self.today_cost > 0 else 0.0
-
-
-def _num(raw) -> float:
-    try:
-        return float(str(raw or "0").replace(",", "").strip() or 0)
-    except ValueError:
-        return 0.0
 
 
 def fetch_realized_pnl(host: str, *, days: int = REALIZED_DAYS) -> RealizedPnl | None:
@@ -53,17 +48,17 @@ def fetch_realized_pnl(host: str, *, days: int = REALIZED_DAYS) -> RealizedPnl |
     out = RealizedPnl(since)
     for row in res.get("dt_rlzt_pl") or []:
         dt = str(row.get("dt", "")).strip()
-        pl = _num(row.get("tdy_sel_pl"))
+        pl = to_float(row.get("tdy_sel_pl"))
         out.total += pl
-        sell = _num(row.get("sell_amt"))
+        sell = to_float(row.get("sell_amt"))
         if dt >= month_key:
             out.month += pl
             out.month_sell += sell
         if dt == today_key:
-            fees = _num(row.get("tdy_trde_cmsn")) + _num(row.get("tdy_trde_tax"))
+            fees = to_float(row.get("tdy_trde_cmsn")) + to_float(row.get("tdy_trde_tax"))
             out.today += pl
             out.today_sell += sell
             out.today_cost += sell - (pl + fees)
     if res.get("rlzt_pl") not in (None, ""):
-        out.total = _num(res.get("rlzt_pl"))
+        out.total = to_float(res.get("rlzt_pl"))
     return out

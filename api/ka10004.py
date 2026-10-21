@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from api.client import post_api
+from utils.formatters import abs_int
 from utils.session import get_token, get_trading_mode
 
 _SELL_KEYS = [("sel_fpr_bid", "sel_fpr_req")] + [(f"sel_{n}th_pre_bid", f"sel_{n}th_pre_req") for n in range(2, 11)]
@@ -29,14 +30,6 @@ def fn_ka10004(host: str, stk_cd: str, cont_yn: str = "N", next_key: str = "") -
         next_key=next_key,
     )
     return body
-
-
-def _abs_int(raw) -> int:
-    text = str(raw or "").replace(",", "").strip().lstrip("+-")
-    try:
-        return int(float(text)) if text else 0
-    except ValueError:
-        return 0
 
 
 @dataclass
@@ -66,7 +59,7 @@ class OrderBook:
 def _side(body: dict, keys: list[tuple[str, str]]) -> list[tuple[int, int]]:
     out = []
     for pk, qk in keys:
-        price, qty = _abs_int(body.get(pk)), _abs_int(body.get(qk))
+        price, qty = abs_int(body.get(pk)), abs_int(body.get(qk))
         if price <= 0:
             break
         out.append((price, qty))

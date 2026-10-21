@@ -13,6 +13,9 @@
   종목코드        : 체결 CSV 의 종목코드 열 → 없으면(예전 형식) 같은 이름의 다른 체결·주문 근거에서 코드를 찾고,
                      그래도 없으면 UNKNOWN_CODE 로 두고 종목명끼리 짝짓는다 (누락 없이 복기, 근거 연결만 이름 기준).
   [전략별 성과 분석] : 진입 종합 점수 구간별 승률·수익률·손익비 + 구성 항목 점수와 청산 수익률의 상관계수(기여도).
+  [주포 수급 복기] : 청산 건마다 ka10059 일별 수급으로 smart_money_tracker 주포를 재구성 (attach_smart_money).
+                     주포평단괴리 = 진입가 ÷ 진입 전날까지 60거래일 주포 평단가(순매수일 VWAP) − 1 (체결 시점에 알 수 있던 값만)
+                     보유중수급   = 진입일~청산일 주포 순매수 수량 누적 → 유지(≥0) / 감소 / 이탈(순매도 ≥ 진입 전 누적 × 30%)
   진입을 찾으려고 복기 기간보다 ENTRY_LOOKBACK_DAYS 일 앞의 체결까지 읽는다.
 """
 
@@ -22,9 +25,16 @@ import csv
 import re
 import statistics
 from collections import defaultdict, deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+from utils.formatters import to_float
+
+if TYPE_CHECKING:
+    from trading.kiwoom_tr_manager import InvestorDay
 
 ENTRY_LOOKBACK_DAYS = 180
 TOP_N = 3
@@ -34,6 +44,10 @@ MIN_CORR_SAMPLES = 3
 UNKNOWN_CODE = "Unknown"
 SELL_ACTIONS = ("전량 손절", "전량 익절", "비중 축소")  # 부분 매도는 '부분 매도 50%' 처럼 비율이 붙어 접두로 판별
 _TOTAL_IN_REASON = re.compile(r"종합 (\d+)점")
+SMART_MONEY_MAX_CODES = 20  # 복기 1회에 주포 수급을 조회할 최대 종목 수 (최근 청산 종목 우선, 종목당 ka10059 금액·수량)
+SMART_MONEY_ROW_MARGIN = 5  # 평일 수로 어림한 필요 거래일에 더하는 여유분
+FLOW_KEEP, FLOW_DECREASE, FLOW_EXIT = "유지", "감소", "이탈"
+FLOW_ORDER = (FLOW_KEEP, FLOW_DECREASE, FLOW_EXIT)
 
 
 @dataclass
@@ -57,6 +71,27 @@ class _Lot:
     scores: dict[str, float] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class SmartMoneyCheck:
+    """청산 건 하나의 주포 수급 복기 (smart_money_tracker 기준)."""
+
+    entity: str  # 주포 이름 (외국인 / 기관 / 기관(진성))
+    side: str  # buy = 매수 주포, sell = 하방 주포(순매도 우위)
+    avg_price: float | None  # 진입 전날까지 60거래일 평단가 (하방 주포는 순매도일 VWAP 저항선)
+    method: str
+    entry_net_qty: int  # 진입 전 60거래일 누적 순매수 수량(주)
+    hold_net_qty: int | None  # 진입일~청산일 누적 순매수 수량(주), 수량 데이터가 없으면 None
+    hold_low_qty: int | None  # 보유 중 누적 순매수 수량의 최저점(주)
+    hold_days: int  # 보유 기간 거래일 수 (진입일·청산일 포함)
+    flow: str  # FLOW_KEEP / FLOW_DECREASE / FLOW_EXIT, 판정 불가·하방 주포면 ""
+
+    @property
+    def is_seller(self) -> bool:
+        from trading.smart_money_tracker import SIDE_SELL
+
+        return self.side == SIDE_SELL
+
+
 @dataclass
 class RoundTrip:
     name: str
@@ -71,6 +106,13 @@ class RoundTrip:
     exit_reason: str = ""
     code: str = ""  # 종목코드 · 확인 못 하면 UNKNOWN_CODE
     entry_scores: dict[str, float] = field(default_factory=dict)  # 진입 근거의 {종합, 수급, 차트, …}
+    smart: SmartMoneyCheck | None = None  # attach_smart_money 로 채움
+
+    @property
+    def main_gap_pct(self) -> float | None:
+        """[주포평단괴리] 진입가 ÷ 주포 평단가 − 1 (%). 양수 = 주포보다 비싸게 진입."""
+        avg = self.smart.avg_price if self.smart else None
+        return (self.entry_price / avg - 1) * 100 if avg else None
 
     @property
     def pnl(self) -> float:
@@ -105,6 +147,7 @@ class TradeReview:
     bad_rows: int = 0  # 가격 0 등 읽을 수 없는 체결 행
     weekend_rows: int = 0  # 주말 날짜 체결 행 (휴장일 동기화가 직전 거래일 체결을 중복 기록한 것)
     unknown_codes: int = 0  # 종목코드를 확인 못 해 종목명으로 짝지은 청산 건
+    smart_checked: bool = False  # attach_smart_money 실행 여부 (로그인 전 복기는 False)
 
 
 # ---------------------------------------------------------------------------
@@ -169,7 +212,7 @@ def journal_scores(row: dict) -> dict[str, float]:
     """주문 근거 행 → {종합, 수급, 차트, …}. 점수 칸이 생기기 전 기록은 사유의 '종합 N점'만 쓴다."""
     from trading.trade_journal import SCORE_FIELDS, TOTAL_FIELD
 
-    scores = {k: v for k in (TOTAL_FIELD, *SCORE_FIELDS) if (v := _num(row.get(k))) is not None}
+    scores = {k: v for k in (TOTAL_FIELD, *SCORE_FIELDS) if (v := to_float(row.get(k), None)) is not None}
     if TOTAL_FIELD not in scores:
         m = _TOTAL_IN_REASON.search(str(row.get("사유") or ""))
         if m:
@@ -304,6 +347,96 @@ def review_trades(days: int, mode_tag: str | None = None, journal: list[dict] | 
 
 
 # ---------------------------------------------------------------------------
+# 주포 수급 복기 (smart_money_tracker)
+# ---------------------------------------------------------------------------
+
+
+def hold_flow(entry_net_qty: int, hold_net_qty: int | None) -> str:
+    """[보유중수급] 보유 기간 주포 순매수 수량 → 유지(≥0) · 감소(순매도 < 진입 전 누적 × TRANSITION_SHARE) · 이탈.
+    수량 데이터가 없거나 진입 전 누적이 0 이하면 ''."""
+    from trading.smart_money_tracker import TRANSITION_SHARE
+
+    if hold_net_qty is None or entry_net_qty <= 0:
+        return ""
+    if hold_net_qty >= 0:
+        return FLOW_KEEP
+    return FLOW_EXIT if -hold_net_qty >= entry_net_qty * TRANSITION_SHARE else FLOW_DECREASE
+
+
+def smart_money_check(days: list[InvestorDay], entry: datetime, exit_time: datetime) -> SmartMoneyCheck | None:
+    """일별 수급(순서 무관) → 진입 시점 주포·평단가 + 보유 기간 주포 순매수 누적.
+    주포는 진입일 전날까지(체결 시점에 확정된 값)로만 판정해 미래 정보를 섞지 않는다.
+    주포를 정할 수 없으면(가용 거래일 MIN_DAYS 미만 · 양쪽 순매수 0) None."""
+    from trading import smart_money_tracker as smt
+
+    entry_key, exit_key = f"{entry:%Y%m%d}", f"{exit_time:%Y%m%d}"
+    ordered = sorted(days, key=lambda d: d.dt, reverse=True)
+    main = smt.identify_main_entity([d for d in ordered if d.dt < entry_key])
+    if main is None:
+        return None
+    hold = [d for d in reversed(ordered) if entry_key <= d.dt <= exit_key]
+    flows = [smt.quantity(d, main.key) for d in hold]
+    hold_qty = low = None
+    if hold and (main.net_qty or any(flows)):
+        running, low = 0, 0
+        for q in flows:
+            running += q
+            low = min(low, running)
+        hold_qty = running
+    return SmartMoneyCheck(
+        entity=main.name,
+        side=main.side,
+        avg_price=main.avg_price,
+        method=main.method,
+        entry_net_qty=main.net_qty,
+        hold_net_qty=hold_qty,
+        hold_low_qty=low,
+        hold_days=len(hold),
+        flow="" if main.is_seller else hold_flow(main.net_qty, hold_qty),
+    )
+
+
+def _weekdays(start: date, end: date) -> int:
+    return sum(1 for i in range((end - start).days + 1) if (start + timedelta(days=i)).weekday() < 5)
+
+
+def attach_smart_money(
+    review: TradeReview, host: str, *, fetch: Callable[..., list[InvestorDay]] | None = None
+) -> int:
+    """청산 건마다 SmartMoneyCheck 를 붙이고 붙인 건수를 돌려준다.
+    종목코드를 확인한 건만, 최근 청산 종목부터 SMART_MONEY_MAX_CODES 종목까지.
+    종목마다 마지막 청산일 기준으로 (첫 진입 ~ 마지막 청산 + 60거래일) 수급을 한 번 연속조회한다."""
+    from trading.smart_money_tracker import LOOKBACK_DAYS
+
+    if fetch is None:
+        from trading.kiwoom_tr_manager import fetch_investor_history
+
+        fetch = fetch_investor_history
+    by_code: dict[str, list[RoundTrip]] = defaultdict(list)
+    for t in review.trips:
+        if t.code and t.code != UNKNOWN_CODE:
+            by_code[t.code].append(t)
+    recent = sorted(by_code.items(), key=lambda kv: max(t.exit_time for t in kv[1]), reverse=True)
+    review.smart_checked = True
+    attached = 0
+    for code, trips in recent[:SMART_MONEY_MAX_CODES]:
+        first = min(t.entry_time for t in trips).date()
+        last = max(t.exit_time for t in trips).date()
+        try:
+            days = fetch(
+                host, code, base_dt=f"{last:%Y%m%d}",
+                min_rows=_weekdays(first, last) + LOOKBACK_DAYS + SMART_MONEY_ROW_MARGIN,
+            )
+        except Exception as exc:
+            print(f"[review] {code} 주포 수급(ka10059) 조회 실패: {exc}", flush=True)
+            continue
+        for t in trips:
+            t.smart = smart_money_check(days, t.entry_time, t.exit_time)
+            attached += t.smart is not None
+    return attached
+
+
+# ---------------------------------------------------------------------------
 # 집계
 # ---------------------------------------------------------------------------
 
@@ -405,15 +538,8 @@ def format_score_analysis(review: TradeReview) -> list[str]:
     return lines
 
 
-def _num(raw) -> float | None:
-    try:
-        return float(raw) if raw not in (None, "") else None
-    except ValueError:
-        return None
-
-
 def _horizon_text(rows: list[dict], h: int, *, hit=lambda r: r > 0) -> str:
-    rets = [v for v in (_num(r.get(f"ret{h}")) for r in rows) if v is not None]
+    rets = [v for v in (to_float(r.get(f"ret{h}"), None) for r in rows) if v is not None]
     if not rets:
         return f"{h}일 -"
     hits = sum(1 for v in rets if hit(v))
@@ -433,15 +559,82 @@ def _won(value: float) -> str:
     return f"{round(value):+,}원"
 
 
-def _trip_line(idx: int, t: RoundTrip) -> list[str]:
+def _smart_trip_lines(t: RoundTrip) -> list[str]:
+    """청산 건별 [주포평단괴리] · [보유중수급]."""
+    s = t.smart
+    if s is None:
+        return [" - [주포평단괴리] - · [보유중수급] - (수급 데이터 없음 · 종목코드 미확인 또는 조회 실패)"]
+    gap = t.main_gap_pct
+    if gap is None:
+        gap_text = f"- ({s.entity} 평단 산출 불가 · {s.method})"
+    else:
+        ref = "순매도일 VWAP 저항선" if s.is_seller else "평단"
+        gap_text = f"{gap:+.2f}% (진입 {round(t.entry_price):,}원 · {s.entity} {ref} {round(s.avg_price):,}원)"
+    if s.is_seller:
+        flow_text = f"판정 제외 (진입 전 60일 {s.entity} 순매도 우위 · 하방 주포)"
+    elif not s.flow:
+        flow_text = "- (수량 데이터 없음)"
+    else:
+        low = f" · 보유 중 최저 {s.hold_low_qty:+,}주" if s.hold_low_qty is not None and s.hold_low_qty < min(0, s.hold_net_qty) else ""
+        flow_text = (
+            f"{s.flow} ({s.entity} 보유 {s.hold_days}거래일 순매수 {s.hold_net_qty:+,}주{low}"
+            f" / 진입 전 60일 누적 {s.entry_net_qty:+,}주)"
+        )
+    return [f" - [주포평단괴리] {gap_text}", f" - [보유중수급] {flow_text}"]
+
+
+def _trip_line(idx: int, t: RoundTrip, *, smart: bool = False) -> list[str]:
     from trading.trade_journal import strategy_label
 
     entry = strategy_label(t.entry_strategy) + (f" ({t.entry_reason.split(' (')[0]})" if t.entry_reason else "")
-    return [
+    lines = [
         f"{idx}. {t.name} {t.pnl_pct:+.2f}% ({_won(t.pnl)}) · {t.qty:,}주 · 보유 {t.hold_days:.1f}일",
         f" - 진입 {t.entry_time:%m/%d} {round(t.entry_price):,}원 · {entry}",
         f" - 청산 {t.exit_time:%m/%d} {t.exit_price:,}원 · {t.exit_category}",
     ]
+    return lines + (_smart_trip_lines(t) if smart else [])
+
+
+def _group_perf(trips: list[RoundTrip]) -> str:
+    s = trip_stats(trips)
+    return f"{s.n}건 · 승률 {s.win_rate:.0f}% · 평균 {s.avg_pct:+.2f}% · {_won(s.total_pnl)}"
+
+
+def smart_money_lines(review: TradeReview) -> list[str]:
+    """[주포 수급 복기] — 주포평단괴리 위·아래 진입 성과, 보유중수급(유지·감소·이탈)별 성과."""
+    from trading.report_format import SEP
+    from trading.smart_money_tracker import TRANSITION_SHARE
+
+    out = [SEP, "[주포 수급 복기] (진입 전날까지 60거래일 주포 · 보유 기간 주포 순매수 수량)"]
+    if not review.smart_checked:
+        return out + ["> 로그인 후 복기하면 ka10059 일별 수급으로 진입 시점 주포 평단·보유 중 수급을 붙입니다"]
+    linked = [t for t in review.trips if t.smart is not None]
+    sellers = sum(1 for t in linked if t.smart.is_seller)
+    out.append(f"* 연결: {len(linked)}/{len(review.trips)}건 (매수 주포 {len(linked) - sellers} · 하방 주포 {sellers})")
+    gaps = [(t, g) for t in linked if not t.smart.is_seller and (g := t.main_gap_pct) is not None]
+    if gaps:
+        above = [t for t, g in gaps if g > 0]
+        below = [t for t, g in gaps if g <= 0]
+        avg_gap = sum(g for _, g in gaps) / len(gaps)
+        out.append(f"* [주포평단괴리] 평균 {avg_gap:+.2f}% (n={len(gaps)})")
+        if above:
+            out.append(f" - 평단 위 진입: {_group_perf(above)}")
+        if below:
+            out.append(f" - 평단 이하 진입: {_group_perf(below)}")
+    for flow in FLOW_ORDER:
+        trips = [t for t in linked if t.smart.flow == flow]
+        if trips:
+            out.append(f"* [보유중수급] {flow}: {_group_perf(trips)}")
+    if len(linked) < len(review.trips):
+        out.append(
+            f"> 미연결 {len(review.trips) - len(linked)}건: 종목코드 미확인 · 조회 실패 · 상장 10거래일 미만"
+            f" · 조회 한도({SMART_MONEY_MAX_CODES}종목) 초과"
+        )
+    out.append(
+        f"> 유지 = 보유 기간 순매수 ≥ 0 · 감소 = 순매도가 진입 전 60일 누적의 {TRANSITION_SHARE:.0%} 미만"
+        f" · 이탈 = {TRANSITION_SHARE:.0%} 이상 (하방 주포는 판정 제외)"
+    )
+    return out
 
 
 def format_review_report(review: TradeReview, signals: list[dict], *, returns_note: str = "") -> str:
@@ -483,16 +676,18 @@ def format_review_report(review: TradeReview, signals: list[dict], *, returns_no
         for idx, (name, trips) in enumerate(sorted(groups.items(), key=lambda kv: -len(kv[1])), 1):
             s = trip_stats(trips)
             lines.append(f"{idx}. {name}: {s.n}건 · 평균 {s.avg_pct:+.2f}% · {_won(s.total_pnl)}")
+        lines += smart_money_lines(review)
+        smart = review.smart_checked
         ranked = sorted(review.trips, key=lambda t: t.pnl_pct, reverse=True)
         lines += [SEP, f"[베스트 {min(TOP_N, len(ranked))}]"]
         for idx, t in enumerate(ranked[:TOP_N], 1):
-            lines += _trip_line(idx, t)
+            lines += _trip_line(idx, t, smart=smart)
         best_ids = {id(t) for t in ranked[:TOP_N]}
         worst = [t for t in reversed(ranked) if id(t) not in best_ids][:TOP_N]
         if worst:
             lines += [SEP, f"[워스트 {len(worst)}]"]
             for idx, t in enumerate(worst, 1):
-                lines += _trip_line(idx, t)
+                lines += _trip_line(idx, t, smart=smart)
         with_reason = sum(1 for t in review.trips if t.entry_reason or t.exit_reason)
         lines.append(f"> 근거 기록 연결 {with_reason}/{len(review.trips)}건 (logs/journal/order_journal.csv · 종목코드 기준)")
     notes = []
@@ -512,10 +707,10 @@ def format_review_report(review: TradeReview, signals: list[dict], *, returns_no
     if not filled:
         lines.append("> 아직 확정된 수익률이 없습니다 (기록 후 5거래일부터 집계).")
     else:
-        scored = [r for r in filled if _num(r.get("total")) is not None and r.get("source") in SCORE_SOURCES]
+        scored = [r for r in filled if to_float(r.get("total"), None) is not None and r.get("source") in SCORE_SOURCES]
         lines += [SEP, "[종합 점수 구간별] (기록 시점 가격 대비 · 적중 = 이후 상승)"]
         for lo, hi, label in SCORE_BUCKETS:
-            rows = [r for r in scored if lo <= _num(r["total"]) < hi]
+            rows = [r for r in scored if lo <= to_float(r["total"]) < hi]
             if rows:
                 lines.append(f"- {label}: " + " · ".join(_horizon_text(rows, h) for h in HORIZONS))
         lines += [SEP, "[출처별]"]
@@ -594,12 +789,12 @@ def decision_lines(recent: list[dict], groups, sources: tuple[str, ...], *, buy:
         perf = " · ".join(_horizon_text(done, h, hit=hit) for h in HORIZONS) if done else "수익률 미확정"
         out.append(f"- {label}: {len(group)}건 · {perf}")
     skipped = [r for r in rows if r.get("action") in (("매수 스킵",) if buy else ("매도 스킵", "매도 보류"))]
-    missed = [r for r in skipped if (v := _num(r.get("ret5"))) is not None and (v > 0 if buy else v < 0)]
-    missed.sort(key=lambda r: _num(r["ret5"]), reverse=buy)
+    missed = [r for r in skipped if (v := to_float(r.get("ret5"), None)) is not None and (v > 0 if buy else v < 0)]
+    missed.sort(key=lambda r: to_float(r["ret5"]), reverse=buy)
     for r in missed[:TOP_N]:
         kind = "놓친 상승" if buy else "놓친 하락"
         score = f" {r['total']}점" if r.get("total") else ""
-        out.append(f"  > {kind}: {r.get('name')} {_day(r)}{score} → 5일 {_num(r['ret5']):+.2f}% ({r.get('note') or r.get('action')})")
+        out.append(f"  > {kind}: {r.get('name')} {_day(r)}{score} → 5일 {to_float(r['ret5']):+.2f}% ({r.get('note') or r.get('action')})")
     return out
 
 
@@ -618,7 +813,7 @@ def external_trend_lines(recent: list[dict]) -> list[str]:
 
         def weighted(day: str) -> float | None:
             snap = [(w, p) for r in acc if r["date"] == day
-                    if (w := _num(r.get("weight"))) is not None and (p := _num(r.get("pnl_pct"))) is not None]
+                    if (w := to_float(r.get("weight"), None)) is not None and (p := to_float(r.get("pnl_pct"), None)) is not None]
             total = sum(w for w, _ in snap)
             return sum(w * p for w, p in snap) / total if total else None
 
@@ -629,7 +824,7 @@ def external_trend_lines(recent: list[dict]) -> list[str]:
         done = [r for r in acc if r.get("ret5")]
         if done:
             out.append(" - 보유 종목 이후: " + " · ".join(_horizon_text(done, h) for h in HORIZONS))
-        worst = min(last_rows, key=lambda r: _num(r.get("pnl_pct")) or 0.0)
-        if _num(worst.get("pnl_pct")) is not None:
-            out.append(f" - 최대 손실: {worst.get('name')} {_num(worst['pnl_pct']):+.1f}% (비중 {_num(worst.get('weight')) or 0:.1f}%)")
+        worst = min(last_rows, key=lambda r: to_float(r.get("pnl_pct")))
+        if to_float(worst.get("pnl_pct"), None) is not None:
+            out.append(f" - 최대 손실: {worst.get('name')} {to_float(worst['pnl_pct']):+.1f}% (비중 {to_float(worst.get('weight')):.1f}%)")
     return out
