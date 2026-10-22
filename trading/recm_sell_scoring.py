@@ -43,7 +43,8 @@ import pandas as pd
 from trading.ai_news_analyzer import MAX_PTS as NEWS_MAX_PTS
 from trading.ai_news_analyzer import NewsScore
 from trading.kiwoom_tr_manager import _throttle
-from trading.market_analyzer import SELL_PANIC_FLOOR, SELL_RISK_PTS, MarketStatus
+from trading import market_analyzer
+from trading.market_analyzer import MarketStatus
 from trading.portfolio_manager import HEAVY_WEIGHT_PCT, bp_text
 from trading.recm_scoring import volume_zones, zone_levels
 from trading.sector_analyzer import (
@@ -429,18 +430,19 @@ def signal_market(market: MarketStatus | None, other_risk: int) -> SellSignal:
     """소속 시장 Bear·Panic → +20. Panic 이면 종목 수급이 버텨도 위험 점수가 최소 50(비중 축소)이 되도록 채운다."""
     if market is None:
         return _missing("market", "risk", "", "시황", None, "소속 시장 시황 조회 실패")
+    risk_pts, panic_floor = market_analyzer.SELL_RISK_PTS, market_analyzer.SELL_PANIC_FLOOR
     pts = 0
     if market.risky:
-        pts = SELL_RISK_PTS
+        pts = risk_pts
         if market.panic:
-            pts = max(pts, SELL_PANIC_FLOOR - other_risk)
-    rule = f"Bear·Panic +{SELL_RISK_PTS} · Panic 은 위험 최소 {SELL_PANIC_FLOOR}점"
+            pts = max(pts, panic_floor - other_risk)
+    rule = f"Bear·Panic +{risk_pts} · Panic 은 위험 최소 {panic_floor}점"
     check = f"{market.name} {market.state} (Market Score {market.score:+d}: {market.brief}) · {rule} → +{pts}"
     text = ""
     if pts:
         text = f"{market.kr_name} {market.state} ({market.brief})"
-        if pts > SELL_RISK_PTS:
-            text += f" → 선제적 비중 축소 (위험 최소 {SELL_PANIC_FLOOR}점)"
+        if pts > risk_pts:
+            text += f" → 선제적 비중 축소 (위험 최소 {panic_floor}점)"
     return SellSignal("market", "risk", "", "시황", pts, None, text, check)
 
 

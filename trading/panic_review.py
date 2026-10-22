@@ -28,9 +28,8 @@ from pathlib import Path
 import pandas as pd
 
 from api.ka20006 import INDS_KOSDAQ, INDS_KOSPI
+from trading import market_analyzer
 from trading.market_analyzer import (
-    FLOW_LOOKBACK_DAYS,
-    PANIC_DROP_PCT,
     MarketStatus,
     build_panic_profile,
     index_frame,
@@ -625,7 +624,7 @@ def crash_dates(frame: pd.DataFrame, min_history: int = 61) -> list[int]:
     if frame is None or len(frame) <= min_history:
         return []
     change = frame["close"].astype(float).pct_change() * 100
-    mask = (change <= PANIC_DROP_PCT) & (frame.index >= min_history - 1)
+    mask = (change <= market_analyzer.PANIC_DROP_PCT) & (frame.index >= min_history - 1)
     return frame.index[mask].tolist()
 
 
@@ -635,7 +634,7 @@ def _bt_market(host: str, market: str, rows: int) -> tuple[MarketStatus, pd.Data
     frame = index_frame(host, inds_cd, rows)
     by_date: dict[str, MarketStatus] = {}
     for i in crash_dates(frame):
-        dates = frame["date"].iloc[max(0, i - FLOW_LOOKBACK_DAYS + 1): i + 1].tolist()
+        dates = frame["date"].iloc[max(0, i - market_analyzer.FLOW_LOOKBACK_DAYS + 1): i + 1].tolist()
         try:
             flows = [past_market_flow(host, mrkt_tp, inds_cd, d) for d in dates]
         except Exception as exc:
@@ -671,9 +670,9 @@ def run_panic_backtest(
     total_days = sum(len(v) for v in markets.values())
     if on_status:
         counts = " · ".join(f"{_MARKET_INDEX[m][1]} {len(v)}일" for m, v in markets.items())
-        on_status(f"[panic bt] 지수 {PANIC_DROP_PCT:g}% 이하 급락일: {counts} — 종목 {len(stocks)}개 판정 시작")
+        on_status(f"[panic bt] 지수 {market_analyzer.PANIC_DROP_PCT:g}% 이하 급락일: {counts} — 종목 {len(stocks)}개 판정 시작")
     if total_days == 0:
-        return f"최근 {days}거래일 안에 지수 {PANIC_DROP_PCT:g}% 이하 급락일이 없어 백테스트할 수 없습니다."
+        return f"최근 {days}거래일 안에 지수 {market_analyzer.PANIC_DROP_PCT:g}% 이하 급락일이 없어 백테스트할 수 없습니다."
 
     rows: list[dict] = []
     failed: list[str] = []
@@ -728,7 +727,7 @@ def run_panic_backtest(
         for by_date in markets.values() for d, st in sorted(by_date.items())
     )
     lines = [
-        f"[패닉 추매 백테스트] — 최근 {days}거래일 · 지수 {PANIC_DROP_PCT:g}% 이하 급락 {total_days}일 · "
+        f"[패닉 추매 백테스트] — 최근 {days}거래일 · 지수 {market_analyzer.PANIC_DROP_PCT:g}% 이하 급락 {total_days}일 · "
         f"{df['code'].nunique()}종목 · {len(df)}건" + (f" · 실패 {len(failed)}종목" if failed else ""),
         f"급락일: {crash_list}",
         "※ 업종 대신 지수 대비 종목 등락(-4%p 이하 = 개별 악재)으로 판정 · 보유 여부·비중 한도 제외 · 현재 대상 종목(생존 편향)",

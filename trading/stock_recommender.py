@@ -37,8 +37,8 @@ import pandas as pd
 from api.ka10059 import fetch_investor_daily
 from api.ka10081 import fetch_daily_candles
 from api.ka10172 import fetch_condition_stocks
+from trading import market_analyzer, recm_scoring
 from trading.market_analyzer import (
-    PANIC_TOTAL_CAP,
     MarketStatus,
     apply_market,
     get_market_status,
@@ -51,10 +51,6 @@ from trading.recm_flow import DEEP_TOP_N, apply_flow_scores
 from trading.recm_log import append_run
 from trading.recm_scoring import (
     DEFAULT_STRATEGY,
-    LOOKBACK_DAYS,
-    LOW_REWARD_PENALTY,
-    PLAN_MAX_STOP_ATR,
-    PLAN_MIN_TARGET_ATR,
     STRATEGIES,
     PanicBuy,
     ScaleIn,
@@ -250,9 +246,9 @@ def load_daily_frame(host: str, stk_cd: str, min_rows: int = CHART_FETCH_ROWS) -
     return daily_frame_from_rows(fetch_daily_candles(host, stk_cd, min_rows))
 
 
-def load_supply_frame(host: str, stk_cd: str, min_rows: int = LOOKBACK_DAYS) -> pd.DataFrame:
-    """투자자별 순매수 금액 (KRX+NXT 통합, 키움 HTS 기본 화면과 같은 기준)."""
-    rows = fetch_investor_daily(host, sor_stk_cd(stk_cd), min_rows, amt_qty_tp="1")
+def load_supply_frame(host: str, stk_cd: str, min_rows: int | None = None) -> pd.DataFrame:
+    """투자자별 순매수 금액 (KRX+NXT 통합, 키움 HTS 기본 화면과 같은 기준). min_rows 기본 = recm_scoring.LOOKBACK_DAYS."""
+    rows = fetch_investor_daily(host, sor_stk_cd(stk_cd), min_rows or recm_scoring.LOOKBACK_DAYS, amt_qty_tp="1")
     return supply_frame_from_rows(rows)
 
 
@@ -314,7 +310,7 @@ def evaluate_stock(
         try:
             time.sleep(API_SLEEP_SEC)
             supply_full = load_supply_frame(host, code)
-            supply = supply_full.tail(LOOKBACK_DAYS)
+            supply = supply_full.tail(recm_scoring.LOOKBACK_DAYS)
         except Exception as exc:
             result.error = str(exc)
             return result
@@ -331,7 +327,7 @@ def evaluate_stock(
     result.metrics = price_metrics(daily)
     result.plan = trade_plan(result.metrics, volume_zones(daily))
     if result.plan.get("low_reward"):
-        result.plan_adjust = LOW_REWARD_PENALTY
+        result.plan_adjust = recm_scoring.LOW_REWARD_PENALTY
     result.ohlcv = _ohlcv_lines(daily)
     return result
 
@@ -547,8 +543,8 @@ def report_sections(cond_seq: str, result: RecommendResult, top_n: int = 5) -> l
         adjust += f", 추매 {best.scale_adjust:+d}"
     if best.plan_adjust:
         adjust += f", 목표 여력 부족 {best.plan_adjust:+d}"
-    if best.market_panic and best.total == PANIC_TOTAL_CAP:
-        adjust += f", Panic 상한 {PANIC_TOTAL_CAP}점"
+    if best.market_panic and best.total == market_analyzer.PANIC_TOTAL_CAP:
+        adjust += f", Panic 상한 {market_analyzer.PANIC_TOTAL_CAP}점"
     summary = [
         bold("[추천 종목]") + "  " + under(f"{best.name}({best.code})"),
         f"{level_icon(best.total)} {bold(f'총점 {best.total}/100')}",
@@ -614,8 +610,8 @@ def plan_html(plan: dict) -> list[str]:
         f"* {esc(head)}",
         bold(esc(rr)),
         italic(
-            f"손절 = 아래 지지(이평·매물대) −1% (ATR×1~{PLAN_MAX_STOP_ATR:g}) · "
-            f"목표 = 위 첫 저항(매물대 하단·MA60/MA120, ATR×{PLAN_MIN_TARGET_ATR:g} 미만이면 감점)"
+            f"손절 = 아래 지지(이평·매물대) −1% (ATR×1~{recm_scoring.PLAN_MAX_STOP_ATR:g}) · "
+            f"목표 = 위 첫 저항(매물대 하단·MA60/MA120, ATR×{recm_scoring.PLAN_MIN_TARGET_ATR:g} 미만이면 감점)"
         ),
     ]
 

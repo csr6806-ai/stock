@@ -8,6 +8,10 @@
                      종합 점수 구간별 · 출처별 · 대응 액션별로 집계 (액션 적중 = 매도 계열은 이후 하락, 보유 계열은 이후 상승).
                      + 매수·매도 판단(주문 / 점수 미달 스킵 / 필터 스킵 / 보류) 사후 검증과 놓친 상승·하락 TOP N
   [4] 타사 계좌 추이 : watch real 스냅샷(real_eval) 계좌별 비중 가중 수익률 추이 · 보유 종목 이후 수익률 · 최대 손실
+  [5] 진입 지연 분석 : 청산 건의 매수 주문(order_journal 일시, 없으면 체결 시각)을 같은 날·같은 종목의 signal_log 와 매칭.
+                     신호 = 주문 전 매수 기준 점수(auto buy min_score) 이상을 처음 기록한 행 → 지연 시간 · Score Drift
+                     (주문 시점 점수 − 신호 점수) · 진입가 괴리(진입가 ÷ 신호 시점 가격 − 1, 추격 매수) 구간별 승률·수익률.
+                     행 단위 데이터셋은 logs/review/entry_latency.csv (export_latency_dataset · Alpha Decay 학습용).
   근거 연결       : trade_journal(주문 근거) 에서 같은 종목코드·구분의 직전 기록(같은 날)을 진입·청산 근거로 붙인다.
                      진입 근거의 종합 점수 구성(수급·차트·섹터·시황·유동성·재료)은 청산 건의 entry_scores 로 이어진다.
   종목코드        : 체결 CSV 의 종목코드 열 → 없으면(예전 형식) 같은 이름의 다른 체결·주문 근거에서 코드를 찾고,
@@ -48,6 +52,18 @@ SMART_MONEY_MAX_CODES = 20  # 복기 1회에 주포 수급을 조회할 최대 �
 SMART_MONEY_ROW_MARGIN = 5  # 평일 수로 어림한 필요 거래일에 더하는 여유분
 FLOW_KEEP, FLOW_DECREASE, FLOW_EXIT = "유지", "감소", "이탈"
 FLOW_ORDER = (FLOW_KEEP, FLOW_DECREASE, FLOW_EXIT)
+# [5] 진입 지연 분석
+ORDER_BASIS_JOURNAL, ORDER_BASIS_FILL = "주문", "체결"
+SIGNAL_TOLERANCE_SEC = 60  # 매수 판단 기록이 주문 직후에 남는 경우(auto buy)·분 단위 예전 기록을 같은 신호로 인정
+LATENCY_BUCKETS = ((0, 60, "1분 이내"), (60, 300, "1~5분"), (300, 600, "5~10분"), (600, float("inf"), "10분 초과"))
+DRIFT_FLAT_PTS = 3  # |Score Drift| < 3점 = 유지
+CHASE_PCT = 2.0  # 진입가가 신호 시점 가격보다 2% 이상 높으면 추격 매수
+LATENCY_DATASET_PATH = Path(__file__).resolve().parent.parent / "logs" / "review" / "entry_latency.csv"
+LATENCY_FIELDS = [
+    "code", "name", "entry_strategy", "signal_source", "signal_time", "order_time", "order_basis", "latency_sec",
+    "signal_score", "signal_supply", "signal_chart", "signal_aux", "order_score", "score_drift",
+    "signal_price", "entry_price", "price_drift_pct", "exit_time", "exit_price", "pnl_pct", "hold_days", "exit_category",
+]
 
 
 @dataclass
@@ -69,6 +85,32 @@ class _Lot:
     strategy: str
     reason: str
     scores: dict[str, float] = field(default_factory=dict)
+    order_time: datetime | None = None  # 주문 근거(order_journal) 일시 — 없으면 체결 시각만 안다
+
+
+@dataclass(frozen=True)
+class EntryLatency:
+    """청산 건 하나의 신호 → 주문 지연 (복기 [5]). 신호 = 같은 날 주문 전 매수 기준 점수 이상을 처음 기록한 signal_log 행."""
+
+    signal_time: datetime
+    order_time: datetime
+    order_basis: str  # ORDER_BASIS_JOURNAL(주문 근거 일시) / ORDER_BASIS_FILL(주문 근거가 없어 체결 시각)
+    signal_source: str  # recmtotal · watch · auto_buy · watch_buy
+    signal_score: float  # 신호 시점 종합 점수
+    order_score: float | None  # 주문 시점 종합 점수 (주문 근거 점수 → 없으면 주문 직전 최신 신호 점수)
+    signal_price: float  # 신호 기록 시점 가격
+    signal_supply: float | None = None  # 신호 시점 특징값 (수급 · 차트 · 환경·재료 0~100)
+    signal_chart: float | None = None
+    signal_aux: float | None = None
+
+    @property
+    def latency_sec(self) -> int:
+        return max(0, round((self.order_time - self.signal_time).total_seconds()))
+
+    @property
+    def score_drift(self) -> float | None:
+        """Score Drift = 주문 시점 점수 − 신호 시점 점수 (음수 = 점수가 꺾인 뒤 진입)."""
+        return None if self.order_score is None else self.order_score - self.signal_score
 
 
 @dataclass(frozen=True)
@@ -107,6 +149,14 @@ class RoundTrip:
     code: str = ""  # 종목코드 · 확인 못 하면 UNKNOWN_CODE
     entry_scores: dict[str, float] = field(default_factory=dict)  # 진입 근거의 {종합, 수급, 차트, …}
     smart: SmartMoneyCheck | None = None  # attach_smart_money 로 채움
+    entry_order_time: datetime | None = None  # 첫 매수분의 주문 근거 일시 (order_journal)
+    latency: EntryLatency | None = None  # attach_entry_latency 로 채움
+
+    @property
+    def price_drift_pct(self) -> float | None:
+        """[진입가 괴리] 진입가 ÷ 신호 시점 가격 − 1 (%). 양수가 클수록 신호 뒤 오른 가격에 추격 매수."""
+        sig = self.latency.signal_price if self.latency else 0
+        return (self.entry_price / sig - 1) * 100 if sig else None
 
     @property
     def main_gap_pct(self) -> float | None:
@@ -148,6 +198,7 @@ class TradeReview:
     weekend_rows: int = 0  # 주말 날짜 체결 행 (휴장일 동기화가 직전 거래일 체결을 중복 기록한 것)
     unknown_codes: int = 0  # 종목코드를 확인 못 해 종목명으로 짝지은 청산 건
     smart_checked: bool = False  # attach_smart_money 실행 여부 (로그인 전 복기는 False)
+    latency_min_score: int | None = None  # attach_entry_latency 의 신호 기준 점수 (None = 아직 매칭 안 함)
 
 
 # ---------------------------------------------------------------------------
@@ -296,7 +347,8 @@ def build_round_trips(fills: list[Fill], journal: list[dict], mode_tag: str, sin
         if f.side == "매수":
             hit = _journal_for(index, code, f.name, "buy", f.time)
             lots[key].append(
-                _Lot(f.time, f.price, f.qty, f.strategy, hit.reason if hit else "", hit.scores if hit else {})
+                _Lot(f.time, f.price, f.qty, f.strategy, hit.reason if hit else "", hit.scores if hit else {},
+                     hit.when if hit else None)
             )
             continue
         remaining, matched, cost = f.qty, [], 0.0
@@ -323,6 +375,7 @@ def build_round_trips(fills: list[Fill], journal: list[dict], mode_tag: str, sin
             RoundTrip(
                 f.name, qty, first.time, cost / qty, f.time, f.price, first.strategy, f.strategy,
                 first.reason, exit_hit.reason if exit_hit else "", code, dict(first.scores),
+                entry_order_time=first.order_time,
             )
         )
         if code == UNKNOWN_CODE:
@@ -434,6 +487,135 @@ def attach_smart_money(
             t.smart = smart_money_check(days, t.entry_time, t.exit_time)
             attached += t.smart is not None
     return attached
+
+
+# ---------------------------------------------------------------------------
+# [5] 진입 지연 분석 — signal_log(신호) × order_journal(주문) 종목코드·날짜 매칭
+# ---------------------------------------------------------------------------
+
+
+def signal_time(row: dict) -> datetime | None:
+    """signal_log 행 date(YYYYMMDD) + time(HH:MM:SS, 예전 HH:MM) → datetime. 형식이 틀리면 None."""
+    stamp = f"{row.get('date') or ''} {row.get('time') or ''}".strip()
+    for fmt in ("%Y%m%d %H:%M:%S", "%Y%m%d %H:%M"):
+        try:
+            return datetime.strptime(stamp, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def signal_index(signals: list[dict]) -> dict[str, list[tuple[datetime, dict]]]:
+    """종목코드 → 시간순 [(신호 시각, 행)]. 매수 관점 종합 점수(SCORE_SOURCES)·점수·가격이 있는 행만."""
+    from trading.signal_log import SCORE_SOURCES
+
+    index: dict[str, list[tuple[datetime, dict]]] = defaultdict(list)
+    for row in signals:
+        when = signal_time(row)
+        if when is None or row.get("source") not in SCORE_SOURCES:
+            continue
+        if to_float(row.get("total"), None) is None or not to_float(row.get("entry")):
+            continue
+        index[str(row.get("code") or "").strip()].append((when, row))
+    for rows in index.values():
+        rows.sort(key=lambda x: x[0])
+    return index
+
+
+def entry_latency(
+    trip: RoundTrip, index: dict[str, list[tuple[datetime, dict]]], *, min_score: float
+) -> EntryLatency | None:
+    """주문 시각(주문 근거 → 없으면 체결 시각) 기준 같은 날·같은 종목에서 min_score 이상을 처음 기록한 신호.
+    주문 시각 + SIGNAL_TOLERANCE_SEC 까지의 기록을 후보로 본다. 신호가 없으면 None (수동 매수 등)."""
+    if not trip.code or trip.code == UNKNOWN_CODE:
+        return None
+    from trading.trade_journal import TOTAL_FIELD
+
+    order_time = trip.entry_order_time or trip.entry_time
+    basis = ORDER_BASIS_JOURNAL if trip.entry_order_time else ORDER_BASIS_FILL
+    limit = order_time + timedelta(seconds=SIGNAL_TOLERANCE_SEC)
+    rows = [(w, r) for w, r in index.get(trip.code, []) if w.date() == order_time.date() and w <= limit]
+    first = next(((w, r) for w, r in rows if to_float(r.get("total")) >= min_score), None)
+    if first is None:
+        return None
+    when, row = first
+    order_score = trip.entry_scores.get(TOTAL_FIELD)
+    if order_score is None:
+        order_score = to_float(rows[-1][1].get("total"))
+    return EntryLatency(
+        signal_time=when,
+        order_time=order_time,
+        order_basis=basis,
+        signal_source=str(row.get("source") or ""),
+        signal_score=to_float(row.get("total")),
+        order_score=float(order_score),
+        signal_price=to_float(row.get("entry")),
+        signal_supply=to_float(row.get("supply"), None),
+        signal_chart=to_float(row.get("chart"), None),
+        signal_aux=to_float(row.get("aux"), None),
+    )
+
+
+def attach_entry_latency(review: TradeReview, signals: list[dict], *, min_score: float | None = None) -> int:
+    """청산 건마다 EntryLatency 를 붙이고 붙인 건수를 돌려준다. min_score 기본 = auto buy 매수 기준 점수(settings)."""
+    if min_score is None:
+        from utils.settings import get_auto_buy_settings
+
+        min_score = get_auto_buy_settings()["min_score"]
+    index = signal_index(signals)
+    review.latency_min_score = int(min_score)
+    for t in review.trips:
+        t.latency = entry_latency(t, index, min_score=min_score)
+    return sum(1 for t in review.trips if t.latency is not None)
+
+
+def latency_bucket(sec: float) -> str:
+    """지연 시간(초) → LATENCY_BUCKETS 라벨 (경계값은 아래 구간: 60초 = 1분 이내)."""
+    for lo, hi, label in LATENCY_BUCKETS:
+        if sec <= hi and (sec > lo or lo == 0):
+            return label
+    return LATENCY_BUCKETS[-1][2]
+
+
+def _latency_row(t: RoundTrip) -> dict:
+    lat = t.latency
+    fmt = lambda v, p=2: "" if v is None else f"{v:.{p}f}"  # noqa: E731
+    return {
+        "code": t.code, "name": t.name, "entry_strategy": t.entry_strategy, "signal_source": lat.signal_source,
+        "signal_time": f"{lat.signal_time:%Y-%m-%d %H:%M:%S}", "order_time": f"{lat.order_time:%Y-%m-%d %H:%M:%S}",
+        "order_basis": lat.order_basis, "latency_sec": lat.latency_sec,
+        "signal_score": fmt(lat.signal_score, 1), "signal_supply": fmt(lat.signal_supply, 1),
+        "signal_chart": fmt(lat.signal_chart, 1), "signal_aux": fmt(lat.signal_aux, 1),
+        "order_score": fmt(lat.order_score, 1), "score_drift": fmt(lat.score_drift, 1),
+        "signal_price": fmt(lat.signal_price, 0), "entry_price": fmt(t.entry_price, 0),
+        "price_drift_pct": fmt(t.price_drift_pct), "exit_time": f"{t.exit_time:%Y-%m-%d %H:%M:%S}",
+        "exit_price": t.exit_price, "pnl_pct": fmt(t.pnl_pct), "hold_days": fmt(t.hold_days), "exit_category": t.exit_category,
+    }
+
+
+def export_latency_dataset(review: TradeReview, path: Path | None = None) -> int:
+    """신호 시점 특징값 · 주문 시점 차이 · 결과 수익률을 logs/review/entry_latency.csv 에 누적 (Alpha Decay 학습용).
+    같은 (종목코드 · 신호 시각 · 주문 시각 · 청산 시각) 행은 최신 값으로 교체. 임시 파일 → replace. 쓴 행 수 반환."""
+    path = path or LATENCY_DATASET_PATH
+    rows = [_latency_row(t) for t in review.trips if t.latency is not None]
+    if not rows:
+        return 0
+    key = lambda r: (r["code"], r["signal_time"], r["order_time"], r["exit_time"])  # noqa: E731
+    merged: dict[tuple, dict] = {}
+    if path.is_file():
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            for r in csv.DictReader(f):
+                merged[key(r)] = r
+    for r in rows:
+        merged[key(r)] = r
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=LATENCY_FIELDS, extrasaction="ignore", restval="")
+        writer.writeheader()
+        writer.writerows(sorted(merged.values(), key=lambda r: (r["order_time"], r["code"])))
+    tmp.replace(path)
+    return len(rows)
 
 
 # ---------------------------------------------------------------------------
@@ -728,6 +910,9 @@ def format_review_report(review: TradeReview, signals: list[dict], *, returns_no
     lines += decision_lines(recent, BUY_DECISION_GROUPS, BUY_DECISION_SOURCES, buy=True)
     lines += decision_lines(recent, SELL_DECISION_GROUPS, SELL_DECISION_SOURCES, buy=False)
     lines += ["", *external_trend_lines(recent)]
+    if review.latency_min_score is None:
+        attach_entry_latency(review, signals)
+    lines += ["", *entry_latency_lines(review)]
     lines += [SEP, "> AI 해설이 필요하면 anss {일수} (체결 로그 AI 분석)"]
     return "\n".join(lines)
 
@@ -828,3 +1013,95 @@ def external_trend_lines(recent: list[dict]) -> list[str]:
         if to_float(worst.get("pnl_pct"), None) is not None:
             out.append(f" - 최대 손실: {worst.get('name')} {to_float(worst['pnl_pct']):+.1f}% (비중 {to_float(worst.get('weight')):.1f}%)")
     return out
+
+
+def _mean(xs: list[float]) -> float | None:
+    return sum(xs) / len(xs) if xs else None
+
+
+def _latency_perf(trips: list[RoundTrip]) -> str:
+    """구간 성과 + 평균 Score Drift · 진입가 괴리."""
+    drift = _mean([t.latency.score_drift for t in trips if t.latency.score_drift is not None])
+    price = _mean([p for t in trips if (p := t.price_drift_pct) is not None])
+    extra = (f" · Drift {drift:+.1f}점" if drift is not None else "") + (f" · 진입가 괴리 {price:+.2f}%" if price is not None else "")
+    return _group_perf(trips) + extra
+
+
+def _drift_label(drift: float | None) -> str:
+    if drift is None:
+        return ""
+    if drift >= DRIFT_FLAT_PTS:
+        return f"상승 (+{DRIFT_FLAT_PTS}점 이상)"
+    if drift <= -DRIFT_FLAT_PTS:
+        return f"하락 (-{DRIFT_FLAT_PTS}점 이하)"
+    return f"유지 (±{DRIFT_FLAT_PTS}점 미만)"
+
+
+def _verdict(name: str, bad: list[RoundTrip], good: list[RoundTrip]) -> tuple[float, str, str] | None:
+    """(그 외 평균 − 해당 평균 %p, 이름, 문장). 한쪽이라도 비면 None."""
+    if not bad or not good:
+        return None
+    bad_avg, good_avg = trip_stats(bad).avg_pct, trip_stats(good).avg_pct
+    return good_avg - bad_avg, name, f"{name} {bad_avg:+.2f}% (n={len(bad)}) vs 그 외 {good_avg:+.2f}% (n={len(good)})"
+
+
+def entry_latency_lines(review: TradeReview) -> list[str]:
+    """[5] 진입 지연 분석 — 지연 구간별 · Score Drift 구간별 · 진입가 괴리(추격 매수) 성과 + 지연-수익률 상관계수."""
+    from trading.report_format import SEP, section_title
+
+    out = [*section_title(5, "진입 지연 분석 (신호 → 주문 · signal_log × order_journal)")]
+    if not review.trips:
+        return out + ["> 기간 안에 청산된 매매가 없습니다."]
+    min_score = review.latency_min_score
+    linked = [t for t in review.trips if t.latency is not None]
+    journal = sum(1 for t in linked if t.latency.order_basis == ORDER_BASIS_JOURNAL)
+    out.append(
+        f"* 연결: {len(linked)}/{len(review.trips)}건 (신호 없는 진입 {len(review.trips) - len(linked)}건)"
+        + (f" · 주문 시각 = 주문 근거 {journal}건 / 체결 시각 {len(linked) - journal}건" if linked else "")
+    )
+    basis = (
+        f"> 신호 = 같은 날 주문 전 매수 기준 {min_score}점(auto buy min_score) 이상을 처음 기록한 signal_log 행"
+        f" · 주문 = order_journal 일시 (없으면 체결 시각) · 신호 시각 분 단위 기록은 최대 59초 오차"
+    )
+    if not linked:
+        return out + ["> 연결된 진입이 없습니다 — 매수 기준 이상 신호(recmtotal · watch · auto buy) 뒤의 매수가 쌓이면 집계됩니다.", basis]
+    lat_sec = sorted(t.latency.latency_sec for t in linked)
+    drift = _mean([d for t in linked if (d := t.latency.score_drift) is not None])
+    price = _mean([p for t in linked if (p := t.price_drift_pct) is not None])
+    corr = correlation([t.latency.latency_sec / 60 for t in linked], [t.pnl_pct for t in linked])
+    out += [
+        f"* 지연 중앙값 {statistics.median(lat_sec) / 60:.1f}분 (최대 {lat_sec[-1] / 60:.1f}분)"
+        + (f" · 평균 Score Drift {drift:+.1f}점" if drift is not None else "")
+        + (f" · 평균 진입가 괴리 {price:+.2f}%" if price is not None else ""),
+        f"* 지연 시간-수익률 상관계수: {corr:+.2f} (n={len(linked)} · 음수 = 늦게 들어갈수록 수익률 하락, Alpha Decay)"
+        if corr is not None else f"* 지연 시간-수익률 상관계수: - (n={len(linked)} · {MIN_CORR_SAMPLES}건 미만이거나 값이 모두 같음)",
+        SEP, "[지연 구간별]",
+    ]
+    for _, _, label in LATENCY_BUCKETS:
+        trips = [t for t in linked if latency_bucket(t.latency.latency_sec) == label]
+        if trips:
+            out.append(f"- {label}: {_latency_perf(trips)}")
+    out += [SEP, "[Score Drift 구간별] (주문 시점 점수 − 신호 시점 점수)"]
+    for label in (_drift_label(DRIFT_FLAT_PTS), _drift_label(0), _drift_label(-DRIFT_FLAT_PTS)):
+        trips = [t for t in linked if _drift_label(t.latency.score_drift) == label]
+        if trips:
+            out.append(f"- {label}: {_latency_perf(trips)}")
+    chase = [t for t in linked if (p := t.price_drift_pct) is not None and p >= CHASE_PCT]
+    calm = [t for t in linked if (p := t.price_drift_pct) is not None and p < CHASE_PCT]
+    out += [SEP, "[진입가 괴리] (신호 시점 가격 대비 진입가)"]
+    if chase:
+        out.append(f"- 추격 (+{CHASE_PCT:g}% 이상): {_latency_perf(chase)}")
+    if calm:
+        out.append(f"- 그 외 (+{CHASE_PCT:g}% 미만): {_latency_perf(calm)}")
+    dropped = [t for t in linked if (d := t.latency.score_drift) is not None and d <= -DRIFT_FLAT_PTS]
+    held = [t for t in linked if (d := t.latency.score_drift) is not None and d > -DRIFT_FLAT_PTS]
+    verdicts = [v for v in (_verdict("추격 매수", chase, calm), _verdict("점수 하락 진입", dropped, held)) if v]
+    if verdicts:
+        gap, cause, _ = max(verdicts, key=lambda v: v[0])
+        small = min(len(g) for g in (chase, calm, dropped, held) if g) < MIN_CORR_SAMPLES
+        out.append(
+            "> 판정: " + " · ".join(v[2] for v in verdicts)
+            + (f" → 손실 기여가 더 큰 쪽 = {cause} ({gap:+.2f}%p)" if gap > 0 else " → 두 요인 모두 뚜렷한 손실 기여 없음")
+            + (" (표본 부족 · 참고용)" if small else "")
+        )
+    return out + [basis]

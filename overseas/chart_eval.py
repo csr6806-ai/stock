@@ -9,16 +9,9 @@ from __future__ import annotations
 
 import pandas as pd
 
+from trading import recm_scoring as rs
 from trading.recm_scoring import (
     DEFAULT_STRATEGY,
-    LOW_REWARD_PENALTY,
-    PLAN_FALLBACK_STOP_ATR,
-    PLAN_FALLBACK_TARGET_ATR,
-    PLAN_MAX_STOP_ATR,
-    PLAN_MIN_STOP_ATR,
-    PLAN_MIN_TARGET_ATR,
-    PLAN_STOP_BUFFER,
-    PULLBACK_BAND_PCT,
     chart_sections,
     price_metrics,
     score_chart_items,
@@ -38,7 +31,7 @@ def usd_trade_plan(metrics: dict[str, float], profile: dict | None = None) -> di
 
     supports = {f"MA{p}": metrics[f"ma{p}"] for p in (20, 60, 120) if 0 < metrics.get(f"ma{p}", 0) < c}
     ma20 = metrics.get("ma20", 0)
-    if c <= ma20 < c * (1 + PULLBACK_BAND_PCT / 100) and ma20 * (1 - PLAN_STOP_BUFFER) < c:
+    if c <= ma20 < c * (1 + rs.PULLBACK_BAND_PCT / 100) and ma20 * (1 - rs.PLAN_STOP_BUFFER) < c:
         supports["MA20"] = ma20
     zone_sup, zone_res = zone_levels(profile or {}, c)
     if zone_sup is not None:
@@ -46,21 +39,21 @@ def usd_trade_plan(metrics: dict[str, float], profile: dict | None = None) -> di
 
     if supports:
         support_key = max(supports, key=supports.get)
-        stop_raw = supports[support_key] * (1 - PLAN_STOP_BUFFER)
+        stop_raw = supports[support_key] * (1 - rs.PLAN_STOP_BUFFER)
         stop_label = f"{support_key} 하향이탈"
     elif 0 < metrics.get("low20", 0) < c:
-        stop_raw = metrics["low20"] * (1 - PLAN_STOP_BUFFER)
+        stop_raw = metrics["low20"] * (1 - rs.PLAN_STOP_BUFFER)
         stop_label = "20일 저점 이탈"
     else:
-        stop_raw = c - PLAN_FALLBACK_STOP_ATR * a
-        stop_label = f"ATR×{PLAN_FALLBACK_STOP_ATR:g}"
+        stop_raw = c - rs.PLAN_FALLBACK_STOP_ATR * a
+        stop_label = f"ATR×{rs.PLAN_FALLBACK_STOP_ATR:g}"
 
-    if c - stop_raw > PLAN_MAX_STOP_ATR * a:
-        stop_raw = c - PLAN_MAX_STOP_ATR * a
-        stop_label = f"{stop_label}→ATR×{PLAN_MAX_STOP_ATR:g}"
-    elif c - stop_raw < PLAN_MIN_STOP_ATR * a:
-        stop_raw = c - PLAN_MIN_STOP_ATR * a
-        stop_label = f"{stop_label}→ATR×{PLAN_MIN_STOP_ATR:g}"
+    if c - stop_raw > rs.PLAN_MAX_STOP_ATR * a:
+        stop_raw = c - rs.PLAN_MAX_STOP_ATR * a
+        stop_label = f"{stop_label}→ATR×{rs.PLAN_MAX_STOP_ATR:g}"
+    elif c - stop_raw < rs.PLAN_MIN_STOP_ATR * a:
+        stop_raw = c - rs.PLAN_MIN_STOP_ATR * a
+        stop_label = f"{stop_label}→ATR×{rs.PLAN_MIN_STOP_ATR:g}"
 
     resists = {f"MA{p}": metrics[f"ma{p}"] for p in (60, 120) if metrics.get(f"ma{p}", 0) > c}
     if zone_res is not None:
@@ -73,10 +66,10 @@ def usd_trade_plan(metrics: dict[str, float], profile: dict | None = None) -> di
         target_raw = metrics["high60"]
         target_label = "60일 고점"
     else:
-        target_raw = c + PLAN_FALLBACK_TARGET_ATR * a
-        target_label = f"ATR×{PLAN_FALLBACK_TARGET_ATR:g}"
+        target_raw = c + rs.PLAN_FALLBACK_TARGET_ATR * a
+        target_label = f"ATR×{rs.PLAN_FALLBACK_TARGET_ATR:g}"
 
-    low_reward = target_raw - c < PLAN_MIN_TARGET_ATR * a
+    low_reward = target_raw - c < rs.PLAN_MIN_TARGET_ATR * a
     stop = round(float(stop_raw), 2)
     target = round(max(float(target_raw), c + 0.01), 2)
     risk = c - stop
@@ -116,5 +109,5 @@ def evaluate_us_stock(
     result.metrics = price_metrics(daily)
     result.plan = usd_trade_plan(result.metrics, volume_zones(daily))
     if result.plan.get("low_reward"):
-        result.plan_adjust = LOW_REWARD_PENALTY
+        result.plan_adjust = rs.LOW_REWARD_PENALTY
     return result

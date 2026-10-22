@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
+from utils import config_loader
 from utils.indicators import atr, bollinger, macd, obv, rsi, stochastic, volume_profile
 from utils.krx_tick import align_krx_price, align_krx_price_up
 
@@ -821,8 +822,9 @@ def _support_text(s: _MaState) -> str:
     return f"MA20 이격 {s.gap20:+.1f}% (주요 지지선과 이격 발생)"
 
 
-def _recent_cross(diff: pd.Series, days: int = MACD_TURN_DAYS) -> int:
-    """최근 days 거래일 안 0선 교차: +1 상향(현재 양수 유지) · -1 하향(현재 음수 유지) · 0 없음."""
+def _recent_cross(diff: pd.Series, days: int | None = None) -> int:
+    """최근 days(기본 MACD_TURN_DAYS) 거래일 안 0선 교차: +1 상향(현재 양수 유지) · -1 하향(현재 음수 유지) · 0 없음."""
+    days = MACD_TURN_DAYS if days is None else days
     tail = diff.dropna().tail(days + 1).to_numpy()
     if len(tail) < 2:
         return 0
@@ -1381,6 +1383,7 @@ def plan_text(plan: dict) -> tuple[str, str]:
 
 def score_chart_items(daily: pd.DataFrame, strategy: str = DEFAULT_STRATEGY) -> dict[str, tuple[int, str]]:
     """일봉만으로 채점하는 기술적 4개 항목 {attr: (점수, 근거)} — recmchart."""
+    config_loader.maybe_reload()
     uptrend = is_uptrend(daily)
     return {
         "volume": score_volume(daily, strategy),
@@ -1817,3 +1820,25 @@ def evaluate_panic_buy(
     else:
         out.reason = f"조건 {out.hits}/{PANIC_CONDITIONS} 충족 — " + " · ".join(miss)
     return out
+
+
+# ---------------------------------------------------------------------------
+# 임계값 외부화 — 위 상수는 코드 기본값, config/data/scoring_params.json 의 recm_scoring 섹션이 덮어쓴다
+# (params · setparam 으로 무중단 변경). MA_PERIODS · PANIC_SUPPORT_MA · PANIC_CONDITIONS 는 계산 구조라 제외.
+# ---------------------------------------------------------------------------
+
+PARAM_KEYS = (
+    "LOOKBACK_DAYS", "SPIKE_WINDOW_DAYS", "SPIKE_RATIO", "UP_VOLUME_SHARE_MIN", "OVERHEAT_GAP_PCT", "MIN_AVG_TRADE_VALUE_MIL",
+    "LONG_REVERSE_MARGIN_PCT", "LONG_REVERSE_PENALTY", "PULLBACK_BAND_PCT", "TRUE_PULLBACK_BONUS", "RSI_TURN_LOOKBACK",
+    "BB_SQUEEZE_RATIO", "BB_TOUCH_DAYS", "BB_TOUCH_PCT", "BB_SETUP_BONUS",
+    "DRYUP_PRICE_DAYS", "DRYUP_VOL_DAYS", "DRYUP_PEAK_RATIO", "OBV_MA_DAYS", "OBV_SLOPE_DAYS", "OBV_PULLBACK_ATR",
+    "MACD_TURN_DAYS", "VP_DAYS", "VP_BINS", "VP_HVN_RATIO",
+    "PLAN_MERGE_PCT", "PLAN_STOP_BUFFER", "PLAN_MAX_STOP_ATR", "PLAN_MIN_STOP_ATR", "PLAN_MIN_TARGET_ATR",
+    "PLAN_FALLBACK_STOP_ATR", "PLAN_FALLBACK_TARGET_ATR", "LOW_REWARD_PENALTY",
+    "AVG_DOWN_BP", "PYRAMID_BP", "AVG_DOWN_OK_PTS", "AVG_DOWN_BLOCK_PTS", "PYRAMID_PTS",
+    "BREAKOUT_VOL_RATIO", "BREAKOUT_CROSS_DAYS", "HIGH_LOOKBACK_DAYS", "LEADER_20D_PCT", "LEADER_60D_PCT",
+    "PANIC_SUPPORT_LOW_BP", "PANIC_SUPPORT_HIGH_BP", "PANIC_BUDGET_PCT", "PANIC_BUDGET_STRONG_PCT", "PANIC_STRONG_REBOUND",
+    "PANIC_LOW_STOP_BP", "PANIC_AVG_STOP_PCT", "LEADER_AVG_DAYS", "PANIC_WEEK_DAYS", "PANIC_WEEK_COMPANY_GAP",
+    "PANIC_KNIFE_WEEK_PCT", "PANIC_KNIFE_VOL_RATIO",
+)
+PARAMS = config_loader.bind("recm_scoring", globals(), PARAM_KEYS)

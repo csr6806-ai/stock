@@ -14,9 +14,8 @@ import threading
 import time
 
 from overseas.quotes import load_daily_frame
+from trading import market_analyzer
 from trading.market_analyzer import (
-    FLOW_BUY_PTS,
-    FLOW_SELL_PTS,
     MarketStatus,
     _prev_ma5,
     market_panel_html,
@@ -69,7 +68,7 @@ def _load_one(host: str, market: str, name: str, kr_name: str, stex: str, etf: s
     vol_ratio = float(volume.iloc[-1] / avg_vol) if avg_vol > 0 else 0.0
     bullish = float(close.iloc[-1]) >= float(open_.iloc[-1])
     if avg_vol > 0 and vol_ratio >= _VOL_RATIO:
-        st.flow_pts = FLOW_BUY_PTS if bullish else FLOW_SELL_PTS
+        st.flow_pts = market_analyzer.FLOW_BUY_PTS if bullish else market_analyzer.FLOW_SELL_PTS
         st.flow_note = f"거래량 {vol_ratio:.1f}배·{'양봉' if bullish else '음봉'} → 수급대체 {st.flow_pts:+d}"
     else:
         st.flow_pts = 0

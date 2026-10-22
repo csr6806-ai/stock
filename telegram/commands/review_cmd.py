@@ -12,7 +12,7 @@ import threading
 
 from telegram.tel_send import edit_message, send_message, send_message_get_id
 from trading.signal_log import load_signals, update_forward_returns
-from trading.trade_review import attach_smart_money, format_review_report, review_trades
+from trading.trade_review import attach_smart_money, export_latency_dataset, format_review_report, review_trades
 from utils import session
 
 DEFAULT_DAYS = 30
@@ -39,6 +39,7 @@ def handle_review(command: str) -> str:
                 note = f"이번에 수익률 {filled}칸 갱신 · 기간 미도래 {still}건"
                 attach_smart_money(review, host)
             text = format_review_report(review, load_signals(), returns_note=note)
+            export_latency_dataset(review)
         except Exception as exc:
             text = f"[ERR] 복기 실패: {exc}"
         if message_id:

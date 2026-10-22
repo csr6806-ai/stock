@@ -129,6 +129,10 @@ def dispatch_command(text: str) -> str | None:
         from telegram.commands.weight_cmd import handle_weight
 
         return handle_weight(command)
+    if auto_command.split(" ", 1)[0] in ("params", "param", "setparam"):
+        from telegram.commands.params_cmd import handle_params
+
+        return handle_params(command)
 
     if lower_command.startswith("mkhr "):
         parts = command.split()
@@ -588,6 +592,8 @@ def dispatch_command(text: str) -> str | None:
             "  weight - 종합 점수 가중치 현재 값 (수급·차트·섹터·시황·유동성·재료)",
             "  setweight flow=55 chart=25 sector=5 market=5 liquidity=5 event=5 - 가중치 즉시 변경 (재시작 불필요, 일부만 입력 가능, 합계 100 검증)",
             "  setweight reset - 가중치 기본값 복원",
+            "  params [recm|market] - 채점 임계값 조회 (config/data/scoring_params.json)",
+            "  setparam {섹션.키} {값} - 임계값 즉시 변경 (예: setparam market.TREND_UP_PTS 12, 재시작 불필요) · setparam reset [섹션]",
             "  stts - 현재 설정값 확인",
             "  stts default - 모든 설정을 기본값으로 복원",
             "",

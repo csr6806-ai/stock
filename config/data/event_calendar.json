@@ -29,6 +29,36 @@
       "seen": "2026-10-21",
       "date_text": "11월 초",
       "anticipated": false
+    },
+    {
+      "event_type": "EARNINGS",
+      "title": "2026년 3분기 잠정 실적 발표",
+      "date": "2026-11-13",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-10-22",
+      "date_text": "11월 중순 예정",
+      "anticipated": false
+    },
+    {
+      "event_type": "EARNINGS",
+      "title": "2026년 3분기 실적 발표",
+      "date": "2026-11-14",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-10-22",
+      "date_text": "11월 중순",
+      "anticipated": false
+    },
+    {
+      "event_type": "DIVIDEND",
+      "title": "기말 배당 기준일",
+      "date": "2026-12-31",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-10-22",
+      "date_text": "12월 말",
+      "anticipated": false
     }
   ],
   "018260": [
@@ -54,11 +84,11 @@
     },
     {
       "event_type": "EARNINGS",
-      "title": "3분기 잠정 실적 발표",
+      "title": "2026년 3분기 잠정 실적 발표",
       "date": "2026-10-30",
       "status": "UPCOMING",
       "source": "ai",
-      "seen": "2026-10-21",
+      "seen": "2026-10-22",
       "date_text": "10월 말",
       "anticipated": false
     },
@@ -74,12 +104,32 @@
     },
     {
       "event_type": "INDUSTRY",
+      "title": "공공 AI 플랫폼 내년도 추가 수요조사",
+      "date": "2026-11-01",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-10-22",
+      "date_text": "다음 달",
+      "anticipated": false
+    },
+    {
+      "event_type": "INDUSTRY",
       "title": "공공 클라우드 전환 로드맵 발표",
       "date": "2026-12-01",
       "status": "UPCOMING",
       "source": "ai",
       "seen": "2026-10-20",
       "date_text": "12월",
+      "anticipated": false
+    },
+    {
+      "event_type": "PARTNERSHIP",
+      "title": "호남 반도체 국가산단 입주협약",
+      "date": "2026-12-31",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-10-22",
+      "date_text": "이르면 올해 말",
       "anticipated": false
     }
   ],

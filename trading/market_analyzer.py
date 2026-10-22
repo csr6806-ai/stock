@@ -45,6 +45,7 @@ import pandas as pd
 
 from api.ka10051 import fn_ka10051
 from api.ka20006 import INDS_KOSDAQ, INDS_KOSPI, fetch_index_daily
+from utils import config_loader
 from utils.formatters import to_float
 from utils.indicators import rsi
 from utils.stock_lookup import lookup_stock_meta
@@ -102,6 +103,28 @@ WEEK_SHOCK_PTS = 10
 WEEK_CLIMAX_PTS = 10  # 며칠 하락 + 당일 거래대금 폭증 = 투매 클라이맥스
 WEEK_REPEAT_PTS = -10
 WEEK_GRIND_PTS = -10
+
+# 위 값은 코드 기본값 — config/data/scoring_params.json 의 market_analyzer 섹션이 덮어쓴다 (params · setparam 으로 무중단 변경)
+PARAM_KEYS = (
+    "TREND_UP_PTS", "TREND_DOWN_PTS", "TREND_REBOUND_STRONG_PTS", "TREND_REBOUND_MILD_PTS", "TREND_GC_NEAR_PTS",
+    "OVERSOLD_GAP_PCT", "REBOUND_PCT", "STRONG_REBOUND_PCT", "GC_NEAR_PCT",
+    "FOREIGN_FLOW_WEIGHT", "INST_FLOW_WEIGHT", "SUPPLY_STRONG_ABS", "SUPPLY_MILD_ABS",
+    "FLOW_STRONG_BUY_PTS", "FLOW_MILD_BUY_PTS", "FLOW_MILD_SELL_PTS", "FLOW_STRONG_SELL_PTS",
+    "SCORE_LIMIT", "STRONG_BULL_MIN", "PANIC_MAX", "PANIC_DROP_PCT", "PANIC_TOTAL_CAP",
+    "BUY_BEAR_RATIO", "SELL_RISK_PTS", "SELL_PANIC_FLOOR",
+    "CAP_VALUE_RATIO", "CAP_GAP_PCT", "CAP_RSI", "CAP_MIN_HITS", "STRUCT_SELL_DAYS", "FLOW_LOOKBACK_DAYS",
+    "CALM_REBOUND_PCT", "REBOUND_HIT_PTS", "REBOUND_CALM_PTS", "REBOUND_BROKEN_PTS",
+    "WEEK_DAYS", "WEEK_CASCADE_PCT", "WEEK_SHOCK_PRIOR_PCT", "WEEK_REPEAT_DAYS", "WEEK_GRIND_DAYS",
+    "WEEK_SHOCK_PTS", "WEEK_CLIMAX_PTS", "WEEK_REPEAT_PTS", "WEEK_GRIND_PTS",
+)
+
+
+def _derive_params(g: dict) -> None:
+    g["FLOW_BUY_PTS"] = g["FLOW_STRONG_BUY_PTS"]
+    g["FLOW_SELL_PTS"] = g["FLOW_STRONG_SELL_PTS"]
+
+
+PARAMS = config_loader.bind("market_analyzer", globals(), PARAM_KEYS, derive=_derive_params)
 
 CACHE_SEC = 60
 _FETCH_ROWS = 70  # MA60 + 20일 평균 거래대금
@@ -623,9 +646,15 @@ class MarketAnalyzer:
 
 
 _analyzer = MarketAnalyzer()
+_params_version = [config_loader.version()]
 
 
 def get_market_status(host: str, *, refresh: bool = False) -> dict[str, MarketStatus]:
+    """임계값이 바뀌었으면(scoring_params.json 수정·setparam) 60초 캐시를 버리고 새 기준으로 다시 채점."""
+    config_loader.maybe_reload()
+    if config_loader.version() != _params_version[0]:
+        _params_version[0] = config_loader.version()
+        refresh = True
     return _analyzer.analyze(host, refresh=refresh)
 
 

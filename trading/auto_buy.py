@@ -42,7 +42,8 @@ from api.ka10001 import fn_ka10001
 from api.kt00001 import fetch_d2_deposit
 from trading.safety_guard import guarded_buy
 from trading import auto_stop
-from trading.market_analyzer import BUY_BEAR_RATIO, MarketStatus, get_market_status, market_panel_lines
+from trading import market_analyzer
+from trading.market_analyzer import MarketStatus, get_market_status, market_panel_lines
 from trading.ai_news_analyzer import NewsScore, news_line
 from trading.fractional_manager import MAX_STEP, badge, manager as fractional, tranche_amount
 from trading.panic_review import PanicItem, PanicPending, orders_from, review_holdings, review_lines
@@ -135,7 +136,7 @@ class BuyCandidate:
 
     @property
     def market_pct(self) -> int:
-        return int(round(BUY_BEAR_RATIO * 100)) if self.market is not None and self.market.state == "Bear" else 100
+        return int(round(market_analyzer.BUY_BEAR_RATIO * 100)) if self.market is not None and self.market.state == "Bear" else 100
 
     @property
     def sector_pct(self) -> int:

@@ -201,6 +201,43 @@ def _on_market_closed() -> None:
         print(f"[holdings] 장마감 텔레그램 전송 실패: {exc}", flush=True)
 
 
+def _tick() -> float:
+    """감시 1주기 → 다음 대기 초."""
+    global _prev, _was_market_open, _session_fingerprint
+    open_now = is_market_open()
+    if _was_market_open and not open_now:
+        _on_market_closed()
+        _prev = None
+    _was_market_open = open_now
+
+    if not open_now:
+        return _OFF_MARKET_SLEEP_SEC
+
+    snap = _fetch_snapshot()
+    if snap is not None:
+        fp = _current_session_fingerprint()
+        if fp != _session_fingerprint:
+            _session_fingerprint = fp
+            _prev = None
+            print(
+                "[holdings] 로그인·계좌 변경 — 이전 잔고와 비교하지 않고 "
+                "새 기준만 잡습니다.",
+                flush=True,
+            )
+        if _prev is not None:
+            fills = _detect_fills(_prev, snap)
+            if fills:
+                for fill in fills:
+                    try:
+                        record_fill_from_holdings(fill)
+                    except Exception as exc:
+                        print(f"[trade_log] 기록 실패: {exc}", flush=True)
+                _notify(_diff_messages(fills))
+                _notify_balance_after_fill()
+        _prev = dict(snap)
+    return POLL_INTERVAL_SEC
+
+
 def _loop() -> None:
     global _prev, _was_market_open, _session_fingerprint
     _prev = None
@@ -209,41 +246,12 @@ def _loop() -> None:
     print("[holdings] 보유 변경 감시 시작 (장 중 10초 주기)", flush=True)
 
     while not _stop_event.is_set():
-        open_now = is_market_open()
-        if _was_market_open and not open_now:
-            _on_market_closed()
-            _prev = None
-        _was_market_open = open_now
-
-        if not open_now:
-            if _stop_event.wait(timeout=_OFF_MARKET_SLEEP_SEC):
-                break
-            continue
-
-        snap = _fetch_snapshot()
-        if snap is not None:
-            fp = _current_session_fingerprint()
-            if fp != _session_fingerprint:
-                _session_fingerprint = fp
-                _prev = None
-                print(
-                    "[holdings] 로그인·계좌 변경 — 이전 잔고와 비교하지 않고 "
-                    "새 기준만 잡습니다.",
-                    flush=True,
-                )
-            if _prev is not None:
-                fills = _detect_fills(_prev, snap)
-                if fills:
-                    for fill in fills:
-                        try:
-                            record_fill_from_holdings(fill)
-                        except Exception as exc:
-                            print(f"[trade_log] 기록 실패: {exc}", flush=True)
-                    _notify(_diff_messages(fills))
-                    _notify_balance_after_fill()
-            _prev = dict(snap)
-
-        if _stop_event.wait(timeout=POLL_INTERVAL_SEC):
+        try:
+            wait = _tick()
+        except Exception as exc:
+            print(f"[holdings] 감시 중 오류 (계속): {exc!r}", flush=True)
+            wait = POLL_INTERVAL_SEC
+        if _stop_event.wait(timeout=wait):
             break
 
     print("[holdings] 보유 변경 감시 종료", flush=True)

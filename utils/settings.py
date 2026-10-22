@@ -1,18 +1,19 @@
 from pathlib import Path
 
-from utils.file_io import load_json, save_json
+from utils.file_io import bootstrap_json, load_json, save_json
 
 SETTINGS_DIR = Path(__file__).resolve().parent.parent / "config" / "data"
 DEFAULT_FILE = SETTINGS_DIR / "settings-default.json"
 SETTINGS_FILE = SETTINGS_DIR / "settings.json"
+_FALLBACK_MARKET_HOURS = {"start": "09:00", "end": "15:30"}  # 기본 설정 파일조차 한 번도 못 읽었을 때만
 
 
 def load_settings() -> dict:
-    """settings.json (없으면 기본값으로 생성). 읽기 실패·빈 파일이면 기본값."""
+    """settings.json (없으면 기본값으로 생성). 읽기 실패·드라이브 끊김이면 마지막 정상 값 → 그래도 없으면 기본값."""
     if not SETTINGS_FILE.exists():
         defaults = load_json(DEFAULT_FILE)
-        save_json(SETTINGS_FILE, defaults)
-        return defaults
+        if defaults:
+            bootstrap_json(SETTINGS_FILE, defaults)
     return load_json(SETTINGS_FILE) or load_json(DEFAULT_FILE)
 
 
@@ -21,7 +22,7 @@ def save_settings(settings: dict) -> None:
 
 
 def get_default_market_hours() -> tuple[str, str]:
-    hours = load_json(DEFAULT_FILE)["market_hours"]
+    hours = {**_FALLBACK_MARKET_HOURS, **(load_json(DEFAULT_FILE).get("market_hours") or {})}
     return hours["start"], hours["end"]
 
 

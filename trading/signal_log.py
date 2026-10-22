@@ -7,6 +7,7 @@
            auto_sell · watch_sell — 매도 판단: 매도 대상 / 매도 스킵(점수 미달·목표 달성) / 매도 보류(매매 차단), total = 매도 점수
            real_anal (watch real anal) — 대응 액션 · real_eval (watch real) — 보유 스냅샷 (account · 수익률 pnl_pct · 비중 weight)
   같은 날 같은 출처·종목·계좌·판단은 처음 기록 1건만 남긴다 (하루 여러 번 실행해도 표본이 부풀지 않게).
+  time = 기록 시각 HH:MM:SS (예전 기록은 HH:MM) — 복기 [5] 진입 지연 분석이 신호 시각으로 쓴다.
   수익률 = N거래일 뒤 종가 ÷ 기록 시점 가격 − 1 (장중 미완성 일봉은 쓰지 않음, recm_log 와 같은 방식)
 쓰기: 새 기록은 파일 끝에 추가(헤더가 현재 형식일 때), 수익률 갱신은 pandas 로 메모리에서 계산한 뒤
      최신 파일 내용에 병합해 임시 파일 replace 1회 (trading/recm_log.fill_forward_returns 공용).
@@ -95,7 +96,7 @@ def _append(new_rows: list[dict], path: Path | None = None) -> int:
 def _base_row(source: str, code: str, name: str, entry: float, total: int | None) -> dict:
     now = datetime.now()
     return {
-        "date": f"{now:%Y%m%d}", "time": f"{now:%H:%M}", "source": source, "code": code, "name": name,
+        "date": f"{now:%Y%m%d}", "time": f"{now:%H:%M:%S}", "source": source, "code": code, "name": name,
         "entry": entry, "total": "" if total is None else total, "supply": "", "chart": "", "aux": "", "action": "",
         "account": "", "note": "", "pnl_pct": "", "weight": "",
     }

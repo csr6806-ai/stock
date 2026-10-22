@@ -21,7 +21,8 @@ from trading.ai_news_analyzer import MAX_PTS as NEWS_MAX_PTS
 from trading.ai_news_analyzer import NewsScore, analyze_news, news_brief
 from trading.event_driven_analyzer import EventCatalystScore
 from trading.kiwoom_tr_manager import FlowData, fetch_flow_data
-from trading.market_analyzer import PANIC_TOTAL_CAP, MarketStatus, get_market_status, market_panel_html
+from trading import market_analyzer
+from trading.market_analyzer import MarketStatus, get_market_status, market_panel_html
 from utils.condition_names import condition_label, condition_name
 from trading.panic_review import PanicItem, review_html
 from trading.recm_scoring import DEFAULT_STRATEGY, STRATEGIES
@@ -116,8 +117,8 @@ class TotalItem:
             return "시황 보정 없음 (소속 시장 미확인)"
         br = self.score_breakdown()
         text = f"{c.regime_market} {c.regime_label} raw{c.market_adjust:+d} → {br.market_100}점×{br.w_market:.0%}"
-        if c.market_panic and self.total == PANIC_TOTAL_CAP:
-            text += f" · Panic 상한 {PANIC_TOTAL_CAP}점"
+        if c.market_panic and self.total == market_analyzer.PANIC_TOTAL_CAP:
+            text += f" · Panic 상한 {market_analyzer.PANIC_TOTAL_CAP}점"
         return text
 
     @property
@@ -294,7 +295,7 @@ def total_blocks(result: TotalResult, top_n: int = DEFAULT_TOP_N) -> list[str]:
             f"종합 = {weights_text(spaced=True)}"
             f" (시황·섹터 0~100 정규화 · 본점<{CORE_GUARD} 섹터½ Guard"
             f" · Mega{MEGA_PTS:+d}/Normal{NORMAL_PTS:+d}/Fake{FAKE_PTS:+d}"
-            f" · Panic {PANIC_TOTAL_CAP} · 매수컷 {BUY_CUTOFF}"
+            f" · Panic {market_analyzer.PANIC_TOTAL_CAP} · 매수컷 {BUY_CUTOFF}"
             + (f" · AI±{NEWS_MAX_PTS}" if result.news else "")
             + ")"
         )

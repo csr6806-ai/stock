@@ -34,37 +34,47 @@ def run_reservation_scheduler() -> None:
     print("예약 명령 스케줄러 시작")
     while not stop_event.is_set():
         now = datetime.now()
-        today = now.strftime("%Y-%m-%d")
-        current_time = now.strftime("%H:%M")
-        is_weekday = _is_weekday(now)
-        to_remove: list[int] = []
-
-        for reservation in list_reservations():
-            reservation_id = reservation["id"]
-            is_once = reservation.get("once", False)
-
-            if not is_once and not is_weekday:
-                continue
-            if reservation["time"] != current_time:
-                continue
-            if _executed_today.get(reservation_id) == today:
-                continue
-
-            _executed_today[reservation_id] = today
-            _execute_reservation(reservation)
-
-            if is_once:
-                to_remove.append(reservation_id)
-
-        for reservation_id in to_remove:
-            remove_reservation(reservation_id)
-
-        if not is_weekday:
-            _executed_today.clear()
-
+        try:
+            _run_due(now)
+        except Exception as exc:
+            print(f"[reservation] 예약 점검 중 오류 (계속): {exc!r}", flush=True)
         seconds_to_next_minute = 60 - now.second
         if stop_event.wait(timeout=max(seconds_to_next_minute, 1)):
             break
+
+
+def _run_due(now: datetime) -> None:
+    """이번 분에 실행할 예약을 실행. 예약 하나가 실패해도 나머지는 계속."""
+    today = now.strftime("%Y-%m-%d")
+    current_time = now.strftime("%H:%M")
+    is_weekday = _is_weekday(now)
+    to_remove: list[int] = []
+
+    for reservation in list_reservations():
+        reservation_id = reservation["id"]
+        is_once = reservation.get("once", False)
+
+        if not is_once and not is_weekday:
+            continue
+        if reservation["time"] != current_time:
+            continue
+        if _executed_today.get(reservation_id) == today:
+            continue
+
+        _executed_today[reservation_id] = today
+        try:
+            _execute_reservation(reservation)
+        except Exception as exc:
+            print(f"[reservation] 예약 #{reservation_id} 실행 실패: {exc!r}", flush=True)
+
+        if is_once:
+            to_remove.append(reservation_id)
+
+    for reservation_id in to_remove:
+        remove_reservation(reservation_id)
+
+    if not is_weekday:
+        _executed_today.clear()
 
 
 def start_scheduler() -> None:

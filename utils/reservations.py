@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from utils.file_io import load_json, save_json
+from utils.file_io import bootstrap_json, load_json, save_json
 
 RESERVATIONS_DIR = Path(__file__).resolve().parent.parent / "config" / "data"
 RESERVATIONS_FILE = RESERVATIONS_DIR / "reservations.json"
@@ -9,8 +9,7 @@ _DEFAULT: dict = {"next_id": 1, "items": []}
 
 
 def load_reservations() -> dict:
-    if not RESERVATIONS_FILE.exists():
-        save_json(RESERVATIONS_FILE, _DEFAULT)
+    bootstrap_json(RESERVATIONS_FILE, _DEFAULT)
     return load_json(RESERVATIONS_FILE, _DEFAULT)
 
 

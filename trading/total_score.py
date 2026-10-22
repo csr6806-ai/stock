@@ -27,7 +27,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-from trading.market_analyzer import PANIC_TOTAL_CAP, SCORE_LIMIT
+from trading import market_analyzer
 from trading.weight_config import AUX_KEYS, DEFAULT_WEIGHTS, WEIGHT_LABELS, WEIGHT_TOL, current_weights
 from trading.weight_config import WeightValidationError, validate_weights  # noqa: F401 — 기존 import 경로 유지
 
@@ -59,8 +59,7 @@ BUY_CUTOFF = 60  # 매수 컷오프 (문서·가드 설명용 · 실제 기준�
 SECTOR_GUARD_FACTOR = 0.5
 NEUTRAL_100 = 50  # 산출하지 못한 항목(유동성·재료 미분석 등)의 중립 점수
 
-# 시황·섹터 → 0~100 정규화
-_MARKET_SPAN = float(SCORE_LIMIT)  # 30
+# 시황·섹터 → 0~100 정규화 (시황 폭 = market_analyzer.SCORE_LIMIT, 호출 시점 값)
 _SECTOR_POS_SPAN = 15.0  # Mega +15
 _SECTOR_NEG_SPAN = 10.0  # Fake −10
 
@@ -155,8 +154,8 @@ class TotalScoreBreakdown:
         if self.extras:
             body += f" {self.extras_note or f'extras{self.extras:+d}'}"
         body += f" → 종합 {self.total}"
-        if self.panic and self.total == PANIC_TOTAL_CAP:
-            body += f" (Panic상한 {PANIC_TOTAL_CAP})"
+        if self.panic and self.total == _panic_cap():
+            body += f" (Panic상한 {_panic_cap()})"
         return body
 
     @property
@@ -167,9 +166,14 @@ class TotalScoreBreakdown:
         )
 
 
+def _panic_cap() -> int:
+    return market_analyzer.PANIC_TOTAL_CAP
+
+
 def market_to_100(market_score: int | float) -> int:
-    """Market Score(-30~+30) → 0~100. 중립(0) = 50."""
-    return int(max(0, min(100, round(50.0 + float(market_score) / _MARKET_SPAN * 50.0))))
+    """Market Score(-SCORE_LIMIT~+SCORE_LIMIT, 기본 ±30) → 0~100. 중립(0) = 50."""
+    span = float(market_analyzer.SCORE_LIMIT)
+    return int(max(0, min(100, round(50.0 + float(market_score) / span * 50.0))))
 
 
 def sector_to_100(score_adj: int | float = 0, kind: str = "") -> int:
@@ -256,9 +260,10 @@ def calculate_total_score(
     weighted = c100 * wc + s100 * ws + sec100 * wsec + mkt100 * wm + liq100 * wl + evt100 * we
     raw = weighted + extras
     capped = round(raw)  # 상·하한 없음
-    total = min(capped, PANIC_TOTAL_CAP) if panic else capped
-    if panic and capped > PANIC_TOTAL_CAP:
-        reasons.append(f"Panic 상한 {PANIC_TOTAL_CAP}점")
+    cap = _panic_cap()
+    total = min(capped, cap) if panic else capped
+    if panic and capped > cap:
+        reasons.append(f"Panic 상한 {cap}점")
 
     note = extras_note
     if extras and not note:

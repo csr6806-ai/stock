@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from utils.file_io import load_json, save_json
+from utils.file_io import bootstrap_json, load_json, save_json
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "config" / "data"
 ASSIGNMENTS_FILE = DATA_DIR / "jggs_assignments.json"
@@ -9,8 +9,7 @@ _DEFAULT: dict = {"items": []}
 
 
 def load_assignments() -> dict:
-    if not ASSIGNMENTS_FILE.exists():
-        save_json(ASSIGNMENTS_FILE, _DEFAULT)
+    bootstrap_json(ASSIGNMENTS_FILE, _DEFAULT)
     return load_json(ASSIGNMENTS_FILE, _DEFAULT)
 
 

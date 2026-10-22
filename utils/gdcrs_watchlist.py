@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from utils.file_io import load_json, save_json
+from utils.file_io import bootstrap_json, load_json, save_json
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "config" / "data"
 WATCHLIST_FILE = DATA_DIR / "gdcrs_watchlist.json"
@@ -9,8 +9,7 @@ _DEFAULT: dict = {"items": []}
 
 
 def load_watchlist() -> dict:
-    if not WATCHLIST_FILE.exists():
-        save_json(WATCHLIST_FILE, _DEFAULT)
+    bootstrap_json(WATCHLIST_FILE, _DEFAULT)
     return load_json(WATCHLIST_FILE, _DEFAULT)
 
 
