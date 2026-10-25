@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
+from utils.file_io import load_json, save_json
 from utils.formatters import normalize_stk_cd  # noqa: F401 — utils.stock_blacklist 경로로 import 하는 모듈 유지
 
 _DATA_DIR = Path(__file__).resolve().parent.parent / "config" / "data"
@@ -12,24 +12,15 @@ _BLACKLIST_FILE = _DATA_DIR / "stock_blacklist.json"
 
 
 def _load() -> dict:
-    if not _BLACKLIST_FILE.exists():
-        return {"codes": []}
-    try:
-        with _BLACKLIST_FILE.open(encoding="utf-8") as f:
-            data = json.load(f)
-    except (json.JSONDecodeError, OSError):
-        return {"codes": []}
-    codes = data.get("codes")
+    data = load_json(_BLACKLIST_FILE, {"codes": []})
+    codes = data.get("codes") if isinstance(data, dict) else None
     if not isinstance(codes, list):
         return {"codes": []}
     return {"codes": [normalize_stk_cd(c) for c in codes if str(c).strip()]}
 
 
 def _save(data: dict) -> None:
-    _DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with _BLACKLIST_FILE.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
+    save_json(_BLACKLIST_FILE, data)
 
 
 def list_codes() -> list[str]:

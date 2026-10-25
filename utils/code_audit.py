@@ -1,6 +1,8 @@
 """프로젝트 소스 정적 점검 — 데일리 브리핑의 [개발·운영 개선] 근거 (코드를 실행하지 않고 AST·텍스트만 읽는다).
 
   duplicate_helpers  : 같은 이름의 최상위 함수가 여러 파일에 있음 → 공통화 후보 (identical = 본문까지 같음)
+                       모듈 변수 하나를 그대로 돌려주는 상태 조회(`def is_running(): return _running`)는 모듈마다
+                       자기 상태를 읽는 것이라 제외
   hardcoded_constants: 모듈 최상위 대문자 숫자 상수가 많은 파일 → settings.json 으로 뺄 후보
   settings_keys      : config/data/settings-default.json 최상위 키 (이미 설정으로 바꿀 수 있는 것)
   broad_excepts      : 'except Exception' 개수가 많은 파일 → 오류를 삼켜 버그가 숨을 수 있는 곳
@@ -45,6 +47,13 @@ def _is_number(node: ast.AST) -> bool:
     return False
 
 
+def _is_state_getter(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """인자 없이 본문이 `return 이름` 한 줄 (모듈 전역 상태 조회) — 공통화 대상 아님."""
+    a = node.args
+    no_args = not (a.posonlyargs or a.args or a.vararg or a.kwonlyargs or a.kwarg)
+    return no_args and len(node.body) == 1 and isinstance(node.body[0], ast.Return) and isinstance(node.body[0].value, ast.Name)
+
+
 def collect_code_facts(root: Path | None = None) -> dict:
     root = root or ROOT
     funcs: dict[str, list[tuple[str, str]]] = defaultdict(list)  # 이름 → [(파일, 본문 덤프)]
@@ -64,7 +73,11 @@ def collect_code_facts(root: Path | None = None) -> dict:
         sizes.append((len(lines), rel))
         names: list[str] = []
         for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name not in _IGNORE_FUNCS:
+            if (
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name not in _IGNORE_FUNCS
+                and not _is_state_getter(node)
+            ):
                 body = ast.dump(ast.Module(body=node.body, type_ignores=[]), annotate_fields=False)
                 funcs[node.name].append((rel, body))
             elif isinstance(node, ast.Assign) and _is_number(node.value):

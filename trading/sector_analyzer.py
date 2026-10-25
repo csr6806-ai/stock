@@ -13,7 +13,6 @@ Rule Matrix (calculate_sector_score / buy_fit)
 
 from __future__ import annotations
 
-import json
 import re
 import threading
 from dataclasses import dataclass, field
@@ -21,6 +20,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
+
+from utils.file_io import load_json
 
 from api.ka10051 import fn_ka10051
 from api.ka20006 import INDS_KOSDAQ, INDS_KOSPI, fetch_index_daily
@@ -190,11 +191,7 @@ class SectorStatus:
 
 
 def _load_overrides() -> dict[str, str]:
-    try:
-        with _MAP_FILE.open(encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, json.JSONDecodeError):
-        return {}
+    data = load_json(_MAP_FILE, {})
     raw = data.get("overrides", {}) if isinstance(data, dict) else {}
     return {str(k).zfill(6): str(v).strip() for k, v in raw.items() if str(v).strip()}
 

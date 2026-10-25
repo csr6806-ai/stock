@@ -28,7 +28,8 @@ HISTORY_PATH = _ROOT / "logs" / "review" / "daily_briefing.jsonl"
 DEV_PROMPT_MAX = 3500
 
 IMPLEMENTED = """- 복기(복기 [일수], trading/trade_review.py): 체결 CSV FIFO 매수→매도 짝짓기 · 승률·손익비·Profit Factor · 진입 전략별 · 청산 사유별 · 베스트/워스트
-- 주문 근거 기록(trading/trade_journal.py → logs/journal/order_journal.csv): register_order 마다 전략·사유 + 종합 점수와 구성 6항목(수급·차트·섹터·시황·유동성·재료) 개별 칸
+- 주문 근거 기록(trading/trade_journal.py → logs/journal/order_journal.csv): register_order 마다 전략·사유 + 종합 점수와 구성 6항목(수급·차트·섹터·시황·유동성·재료) 개별 칸 · 수동 buy/sell 명령도 사유 기록
+- 근거 연결: 종목코드·같은 날·체결 후 120초까지 허용(근거가 주문 응답 뒤에 남아 체결보다 늦을 수 있음) · 연결률(stats.trades.reason_linked)은 저널 도입 이후 주문만 분모 · [청산 사유별] 승률·평균 보유 비교
 - 종목코드 조인: 체결 CSV 맨 끝 '종목코드' 열 · 복기는 코드 기준 FIFO·근거 연결 (예전 이름만 있는 행은 이름→코드 보완, 못 찾으면 Unknown)
 - 복기 [1] 전략별 성과 분석: 진입 종합 점수 구간별(80+·60~79·60 미만) 승률·수익률·손익비 + 항목별 점수와 청산 수익률 상관계수(기여도)
 - 주포 판정 고도화(trading/smart_money_tracker.py): 진성 기관(기관계 − 금융투자×0.5, 금융투자 비중 50%↑인 날) · 순매수일 VWAP 평단가(60일 → 20일 → 금액÷수량 순 대체) · 20일 모멘텀 주포 이탈·교체(20일 순매도 ≥ 60일 누적 30% → 지지선 가산 ×0.5) · 주포 점수 -25~+22
@@ -137,11 +138,12 @@ def _store_stats() -> dict:
 def collect_context(review_days: int, history_days: int) -> tuple[dict, str]:
     """(LLM 입력 dict, 리포트 하단 근거 한 줄)."""
     from trading.signal_log import load_signals
-    from trading.trade_review import review_trades, trip_stats
+    from trading.trade_review import journal_coverage, review_trades, trip_stats
 
     review = review_trades(review_days)
     s = trip_stats(review.trips)
-    linked = sum(1 for t in review.trips if t.entry_reason or t.exit_reason)
+    cov = journal_coverage(review)
+    linked = f"{cov.linked_trips}/{cov.eligible_trips}"
     trades = {
         "days": review_days,
         "mode": review.mode_tag,
@@ -150,7 +152,12 @@ def collect_context(review_days: int, history_days: int) -> tuple[dict, str]:
         "unmatched_sells": review.unmatched_sells,
         "bad_rows": review.bad_rows,
         "weekend_duplicate_rows": review.weekend_rows,
-        "reason_linked": f"{linked}/{len(review.trips)}",
+        "reason_linked": linked,  # 저널 도입 이후 주문이 있는 청산 건 기준
+        "reason_linked_detail": {
+            "entry": f"{cov.entry_linked}/{cov.entry_eligible}",
+            "exit": f"{cov.exit_linked}/{cov.exit_eligible}",
+            "pre_journal_trips": cov.pre_journal_trips,
+        },
     }
     if s:
         trades.update(
@@ -190,7 +197,8 @@ def collect_context(review_days: int, history_days: int) -> tuple[dict, str]:
     evidence = (
         f"최근 {review_days}일 청산 {len(review.trips)}건"
         + (f" · 승률 {s.win_rate:.1f}%" if s else "")
-        + f" · 근거 연결 {linked}/{len(review.trips)} · 추천 기록 {len(signals)}건(5일 확정 {signal_stats['ret5_filled']})"
+        + f" · 근거 연결 {linked}(저널 도입 이전 {cov.pre_journal_trips}건 제외)"
+        + f" · 추천 기록 {len(signals)}건(5일 확정 {signal_stats['ret5_filled']})"
     )
     return context, evidence
 

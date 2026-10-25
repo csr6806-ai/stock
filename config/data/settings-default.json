@@ -132,6 +132,8 @@
   },
   "entry_guard": {
     "enabled": true,
+    "manual_score_check": true,
+    "manual_min_score": 0,
     "start": "09:10",
     "end": "15:15",
     "bear_max_entries": 1,

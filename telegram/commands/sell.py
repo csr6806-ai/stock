@@ -28,6 +28,7 @@ def _place_sell(host_url: str, stk_cd: str, ord_qty: int) -> str:
         "sell",
         strategy=current_strategy(),
         qty=ord_qty,
+        reason=f"수동 매도 · 시장가 · {ord_qty:,}주 (텔레그램 sell)",
     )
 
     from utils.sell_cooldown import record_sell

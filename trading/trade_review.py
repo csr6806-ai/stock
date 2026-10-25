@@ -12,7 +12,10 @@
                      신호 = 주문 전 매수 기준 점수(auto buy min_score) 이상을 처음 기록한 행 → 지연 시간 · Score Drift
                      (주문 시점 점수 − 신호 점수) · 진입가 괴리(진입가 ÷ 신호 시점 가격 − 1, 추격 매수) 구간별 승률·수익률.
                      행 단위 데이터셋은 logs/review/entry_latency.csv (export_latency_dataset · Alpha Decay 학습용).
-  근거 연결       : trade_journal(주문 근거) 에서 같은 종목코드·구분의 직전 기록(같은 날)을 진입·청산 근거로 붙인다.
+  근거 연결       : trade_journal(주문 근거) 에서 같은 종목코드·구분·같은 날, 체결 시각 + JOURNAL_GRACE_SEC 이전의
+                     가장 늦은 기록을 진입·청산 근거로 붙인다 (근거는 주문 응답 뒤에 남아 체결 감지보다 몇 초 늦을 수 있음).
+                     연결 여부는 저널 행을 찾았는지로 판정 (수동 주문처럼 사유 칸이 비어도 연결) · 연결률(journal_coverage)은
+                     저널 도입(첫 기록) 이후 주문만 분모로 센다 — 도입 이전 매매는 기록이 없어 연결 대상이 아니다.
                      진입 근거의 종합 점수 구성(수급·차트·섹터·시황·유동성·재료)은 청산 건의 entry_scores 로 이어진다.
   종목코드        : 체결 CSV 의 종목코드 열 → 없으면(예전 형식) 같은 이름의 다른 체결·주문 근거에서 코드를 찾고,
                      그래도 없으면 UNKNOWN_CODE 로 두고 종목명끼리 짝짓는다 (누락 없이 복기, 근거 연결만 이름 기준).
@@ -48,6 +51,7 @@ MIN_CORR_SAMPLES = 3
 UNKNOWN_CODE = "Unknown"
 SELL_ACTIONS = ("전량 손절", "전량 익절", "비중 축소")  # 부분 매도는 '부분 매도 50%' 처럼 비율이 붙어 접두로 판별
 _TOTAL_IN_REASON = re.compile(r"종합 (\d+)점")
+JOURNAL_GRACE_SEC = 120  # 주문 근거가 체결 감지보다 늦게 기록돼도 같은 주문으로 인정하는 시간
 SMART_MONEY_MAX_CODES = 20  # 복기 1회에 주포 수급을 조회할 최대 종목 수 (최근 청산 종목 우선, 종목당 ka10059 금액·수량)
 SMART_MONEY_ROW_MARGIN = 5  # 평일 수로 어림한 필요 거래일에 더하는 여유분
 FLOW_KEEP, FLOW_DECREASE, FLOW_EXIT = "유지", "감소", "이탈"
@@ -86,6 +90,7 @@ class _Lot:
     reason: str
     scores: dict[str, float] = field(default_factory=dict)
     order_time: datetime | None = None  # 주문 근거(order_journal) 일시 — 없으면 체결 시각만 안다
+    linked: bool = False  # 주문 근거 행을 찾음 (사유 칸이 비어도 True)
 
 
 @dataclass(frozen=True)
@@ -151,6 +156,8 @@ class RoundTrip:
     smart: SmartMoneyCheck | None = None  # attach_smart_money 로 채움
     entry_order_time: datetime | None = None  # 첫 매수분의 주문 근거 일시 (order_journal)
     latency: EntryLatency | None = None  # attach_entry_latency 로 채움
+    entry_linked: bool = False  # 진입 주문 근거 행을 찾음
+    exit_linked: bool = False  # 청산 주문 근거 행을 찾음
 
     @property
     def price_drift_pct(self) -> float | None:
@@ -199,6 +206,7 @@ class TradeReview:
     unknown_codes: int = 0  # 종목코드를 확인 못 해 종목명으로 짝지은 청산 건
     smart_checked: bool = False  # attach_smart_money 실행 여부 (로그인 전 복기는 False)
     latency_min_score: int | None = None  # attach_entry_latency 의 신호 기준 점수 (None = 아직 매칭 안 함)
+    journal_since: datetime | None = None  # 이 모드 주문 근거의 첫 기록 시각 (없으면 None)
 
 
 # ---------------------------------------------------------------------------
@@ -284,6 +292,7 @@ class _JournalIndex:
     by_code: dict[tuple[str, str], list[_JournalHit]] = field(default_factory=lambda: defaultdict(list))
     by_name: dict[tuple[str, str], list[_JournalHit]] = field(default_factory=lambda: defaultdict(list))
     name_to_code: dict[str, str] = field(default_factory=dict)
+    first: datetime | None = None  # 첫 기록 시각 (연결률 분모 기준)
 
 
 def _journal_index(journal: list[dict], mode_tag: str) -> _JournalIndex:
@@ -297,6 +306,7 @@ def _journal_index(journal: list[dict], mode_tag: str) -> _JournalIndex:
         except ValueError:
             continue
         hit = _JournalHit(when, str(row.get("전략") or ""), str(row.get("사유") or ""), journal_scores(row))
+        index.first = when if index.first is None else min(index.first, when)
         side = str(row.get("구분") or "")
         code, name = _code(row.get("코드")), str(row.get("종목명") or "").strip()
         if code:
@@ -311,11 +321,12 @@ def _journal_index(journal: list[dict], mode_tag: str) -> _JournalIndex:
 
 
 def _journal_for(index: _JournalIndex, code: str, name: str, side: str, when: datetime) -> _JournalHit | None:
-    """같은 종목(코드 우선, 모르면 이름)·구분·같은 날, 체결 시각 이전의 가장 가까운 주문 근거."""
+    """같은 종목(코드 우선, 모르면 이름)·구분·같은 날, 체결 시각 + JOURNAL_GRACE_SEC 이전의 가장 늦은 주문 근거."""
     rows = index.by_code.get((code, side)) if code and code != UNKNOWN_CODE else index.by_name.get((name, side))
+    limit = when + timedelta(seconds=JOURNAL_GRACE_SEC)
     best = None
     for hit in rows or []:
-        if hit.when > when:
+        if hit.when > limit:
             break
         if hit.when.date() == when.date():
             best = hit
@@ -338,7 +349,7 @@ def build_round_trips(fills: list[Fill], journal: list[dict], mode_tag: str, sin
     codes = resolve_codes(fills, index)
     lots: dict[str, deque[_Lot]] = defaultdict(deque)
     names: dict[str, str] = {}
-    review = TradeReview(since, since, mode_tag)
+    review = TradeReview(since, since, mode_tag, journal_since=index.first)
     for f in fills:
         code = f.code or codes.get(f.name, "")
         key = code or f"{UNKNOWN_CODE}:{f.name}"
@@ -348,7 +359,7 @@ def build_round_trips(fills: list[Fill], journal: list[dict], mode_tag: str, sin
             hit = _journal_for(index, code, f.name, "buy", f.time)
             lots[key].append(
                 _Lot(f.time, f.price, f.qty, f.strategy, hit.reason if hit else "", hit.scores if hit else {},
-                     hit.when if hit else None)
+                     hit.when if hit else None, hit is not None)
             )
             continue
         remaining, matched, cost = f.qty, [], 0.0
@@ -375,7 +386,7 @@ def build_round_trips(fills: list[Fill], journal: list[dict], mode_tag: str, sin
             RoundTrip(
                 f.name, qty, first.time, cost / qty, f.time, f.price, first.strategy, f.strategy,
                 first.reason, exit_hit.reason if exit_hit else "", code, dict(first.scores),
-                entry_order_time=first.order_time,
+                entry_order_time=first.order_time, entry_linked=first.linked, exit_linked=exit_hit is not None,
             )
         )
         if code == UNKNOWN_CODE:
@@ -397,6 +408,63 @@ def review_trades(days: int, mode_tag: str | None = None, journal: list[dict] | 
     review = build_round_trips(fills, journal if journal is not None else load_journal(), mode_tag, start)
     review.end, review.bad_rows, review.weekend_rows = end, bad, weekend
     return review
+
+
+@dataclass(frozen=True)
+class JournalCoverage:
+    """주문 근거 연결률 — 분모는 저널 도입(첫 기록) 이후 주문만 (도입 전 매매는 연결할 기록이 없다)."""
+
+    entry_linked: int
+    entry_eligible: int
+    exit_linked: int
+    exit_eligible: int
+    linked_trips: int  # 진입·청산 중 하나라도 연결된 청산 건
+    eligible_trips: int  # 진입 또는 청산 주문이 저널 도입 이후인 청산 건
+    pre_journal_trips: int  # 진입·청산 모두 저널 도입 이전
+
+
+def journal_coverage(review: TradeReview) -> JournalCoverage:
+    since = review.journal_since
+    if since is None:
+        return JournalCoverage(0, 0, 0, 0, 0, 0, len(review.trips))
+    # 근거는 체결보다 최대 JOURNAL_GRACE_SEC 늦게 남으므로 그만큼 앞선 체결까지 도입 이후로 본다
+    cut = since - timedelta(seconds=JOURNAL_GRACE_SEC)
+    entries = [t for t in review.trips if t.entry_time >= cut]
+    exits = [t for t in review.trips if t.exit_time >= cut]
+    eligible = [t for t in review.trips if t.entry_time >= cut or t.exit_time >= cut]
+    return JournalCoverage(
+        entry_linked=sum(t.entry_linked for t in entries),
+        entry_eligible=len(entries),
+        exit_linked=sum(t.exit_linked for t in exits),
+        exit_eligible=len(exits),
+        linked_trips=sum(1 for t in eligible if t.entry_linked or t.exit_linked),
+        eligible_trips=len(eligible),
+        pre_journal_trips=len(review.trips) - len(eligible),
+    )
+
+
+def coverage_line(review: TradeReview) -> str:
+    """'> 근거 연결 6/6건 (진입 2/2 · 청산 6/6 · 10/19 저널 도입 이후 주문 기준) · 10/19 저널 도입 이전 청산 17건은 기록 없음'."""
+    c = journal_coverage(review)
+    if review.journal_since is None:
+        return f"> 근거 연결 -: 주문 근거 기록 없음 (logs/journal/order_journal.csv) · 청산 {c.pre_journal_trips}건"
+    since = f"{review.journal_since:%m/%d}"
+    line = (
+        f"> 근거 연결 {c.linked_trips}/{c.eligible_trips}건 (진입 {c.entry_linked}/{c.entry_eligible}"
+        f" · 청산 {c.exit_linked}/{c.exit_eligible} · {since} 저널 도입 이후 주문 기준)"
+    )
+    if c.pre_journal_trips:
+        line += f" · {since} 저널 도입 이전 청산 {c.pre_journal_trips}건은 기록 없음"
+    return line
+
+
+def exit_category_line(idx: int, name: str, trips: list[RoundTrip]) -> str:
+    """[청산 사유별] 한 줄 — 자동 청산 vs 매도 진단 승인 vs 수동 등 청산 방식별 승률·수익률·보유 기간 비교."""
+    s = trip_stats(trips)
+    return (
+        f"{idx}. {name}: {s.n}건 · 승률 {s.win_rate:.0f}% · 평균 {s.avg_pct:+.2f}% · {_won(s.total_pnl)}"
+        f" · 평균 보유 {s.avg_hold_days:.1f}일"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -854,10 +922,9 @@ def format_review_report(review: TradeReview, signals: list[dict], *, returns_no
         groups = defaultdict(list)
         for t in review.trips:
             groups[t.exit_category].append(t)
-        lines += [SEP, "[청산 사유별]"]
+        lines += [SEP, "[청산 사유별] (청산 방식별 승률·수익률·보유 기간)"]
         for idx, (name, trips) in enumerate(sorted(groups.items(), key=lambda kv: -len(kv[1])), 1):
-            s = trip_stats(trips)
-            lines.append(f"{idx}. {name}: {s.n}건 · 평균 {s.avg_pct:+.2f}% · {_won(s.total_pnl)}")
+            lines.append(exit_category_line(idx, name, trips))
         lines += smart_money_lines(review)
         smart = review.smart_checked
         ranked = sorted(review.trips, key=lambda t: t.pnl_pct, reverse=True)
@@ -870,8 +937,7 @@ def format_review_report(review: TradeReview, signals: list[dict], *, returns_no
             lines += [SEP, f"[워스트 {len(worst)}]"]
             for idx, t in enumerate(worst, 1):
                 lines += _trip_line(idx, t, smart=smart)
-        with_reason = sum(1 for t in review.trips if t.entry_reason or t.exit_reason)
-        lines.append(f"> 근거 기록 연결 {with_reason}/{len(review.trips)}건 (logs/journal/order_journal.csv · 종목코드 기준)")
+        lines.append(coverage_line(review))
     notes = []
     if review.unmatched_sells:
         notes.append(f"진입 기록 없는 매도 {review.unmatched_sells}건 제외 (최근 {ENTRY_LOOKBACK_DAYS}일 밖 매수 등)")

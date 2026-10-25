@@ -40,7 +40,7 @@ def split_orders(rest: str) -> list[str]:
 
 def run_orders(verb: str, title: str, orders: list[str], handler: Callable[[str], str]) -> str:
     """종목별 '{verb} {인자}' 를 ORDER_INTERVAL_SEC 간격으로 실행해 결과를 한 메시지로 묶는다."""
-    lines = [f"📦 {title} {len(orders)}종목 일괄 처리", ""]
+    lines = [f"[1] {title} {len(orders)}종목 일괄 처리", ""]
     for idx, args in enumerate(orders, 1):
         if idx > 1:
             time.sleep(ORDER_INTERVAL_SEC)

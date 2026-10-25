@@ -73,7 +73,7 @@ def weight_suggestion(df: pd.DataFrame, horizon: int = 10) -> str:
     sub = df.dropna(subset=[ret_col])
     ics = {a: _mean_ic(sub, a, ret_col, "date") for a in _RULE_ITEMS}
     positive = {a: v for a, v in ics.items() if v is not None and v > 0}
-    lines = [f"⚖ 가중치 제안 ({horizon}일 IC 기준, 현재는 5개 항목 동일 20%)"]
+    lines = [f"[가중치 제안] ({horizon}일 IC 기준, 현재는 5개 항목 동일 20%)"]
     if not positive:
         lines.append("  IC가 +인 항목이 없어 제안 불가 — 조건식·전략 자체를 재검토하세요.")
         return "\n".join(lines)
@@ -124,11 +124,11 @@ def run_backtest(
     df.to_csv(out_path, index=False, encoding="utf-8-sig")
 
     title = (
-        f"🧪 recm 백테스트 — {condition_label(cond_seq)} · {STRATEGIES.get(strategy, strategy)} 전략\n"
+        f"[1] recm 백테스트 — {condition_label(cond_seq)} · {STRATEGIES.get(strategy, strategy)} 전략\n"
         f"{len(stocks)}종목 · {df['date'].nunique()}시점({BT_STEP_DAYS}거래일 간격) · {len(df)}건"
         + (f" · 실패 {len(failed)}종목" if failed else "")
         + "\n※ AI·시장 보정 제외, 총점 = 규칙 5개 항목 기준 / 현재 편입 종목 대상(생존 편향)"
     )
     return "\n\n".join(
-        [summarize(df, "date", title), weight_suggestion(df), f"💾 {out_path.name}"]
+        [summarize(df, "date", title), weight_suggestion(df), f"> 결과 파일: {out_path.name}"]
     )

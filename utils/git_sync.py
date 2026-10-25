@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 REMOTE_URL = "https://github.com/csr6806-ai/stock.git"
 BRANCH = "main"
 PUSH_TIMEOUT_SEC = 180
-SUCCESS_TEXT = "✅ [Git Sync] 코드 변경 사항이 GitHub에 정상 업로드되었습니다."
+SUCCESS_TEXT = "[OK] [Git Sync] 코드 변경 사항이 GitHub에 정상 업로드되었습니다."
 NO_CHANGES_TEXT = "수정된 파일이 없습니다."
 _GIT_FALLBACKS = (r"C:\Program Files\Git\cmd\git.exe", r"C:\Program Files (x86)\Git\cmd\git.exe")
 

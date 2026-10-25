@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from utils.file_io import load_json, save_json
 from utils.formatters import normalize_stk_cd
 from utils.settings import get_sell_cooldown_hours
 
@@ -17,23 +17,12 @@ _lock = threading.Lock()
 
 
 def _load_times() -> dict[str, str]:
-    if not _TIMES_FILE.exists():
-        return {}
-    try:
-        with _TIMES_FILE.open(encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict):
-            return {str(k): str(v) for k, v in data.items()}
-    except (json.JSONDecodeError, OSError):
-        pass
-    return {}
+    data = load_json(_TIMES_FILE, {})
+    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
 
 
 def _save_times(data: dict[str, str]) -> None:
-    _TIMES_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with _TIMES_FILE.open("w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
+    save_json(_TIMES_FILE, data)
 
 
 def record_sell(stk_cd: str) -> None:

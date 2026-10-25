@@ -202,7 +202,7 @@ def _handle_clear() -> str:
     removed = watchlist.clear()
     if not removed:
         return "등록된 관심종목이 없습니다."
-    return f"🧹 관심종목 {removed}종목을 모두 삭제했습니다. (분할 매매·손절 감시 상태는 그대로)"
+    return f"[OK] 관심종목 {removed}종목을 모두 삭제했습니다. (분할 매매·손절 감시 상태는 그대로)"
 
 
 def _groups_text(host: str) -> str:
@@ -426,7 +426,7 @@ def _handle_sell(group_query: str, news: bool) -> str:
     closed = market_closed_reason()
     note = f"\n장 시간 외라 진단만 합니다 ({closed})" if closed else ""
     return _with_note(
-        f"{WATCH_BADGE}\n🔍 Watch Sell 진단 시작 — {source} {len(codes)}종목 중 보유 종목만 듀얼 트랙(익절·위험) · "
+        f"{WATCH_BADGE}\nWatch Sell 진단 시작 — {source} {len(codes)}종목 중 보유 종목만 듀얼 트랙(익절·위험) · "
         "1/5/20/60일 수급 진단 → [FULL] 70점↑·절대 손절 3/3 전량 · [2/3] 누적 · [1/3] 누적 을 y 승인 후 시장가 매도"
         + (" · news: AI 뉴스 악재 위험 가산" if news else "")
         + note,

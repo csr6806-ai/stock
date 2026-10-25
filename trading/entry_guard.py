@@ -1,21 +1,23 @@
 """공통 진입 필터 — 모든 일반 매수 경로(auto buy·watch buy·텔레그램 buy·jggs 조건검색 buy)가 주문 직전에 호출.
 
 판정 (기준값은 settings entry_guard):
-  ⏰ 시간       09:10 ≤ 현재 < 15:15
-  🌡️ 시황       소속 시장 Panic 이면 금지(패닉 추매 경로만) · Bear 면 당일 신규 진입 1종목까지
-  💧 유동성     20일 평균 거래대금 ≥ KOSPI 50억 / KOSDAQ 30억 · 당일 환산 거래대금 ≥ 20일 평균 × 0.8
-  📊 거래량     최근 1분봉 5개 거래량 ≥ 당일 5분 평균 × 1.5 (ka10080)
-  💪 체결강도   최근 체결 3틱 평균 ≥ 100 · 최저 ≥ 90 (ka10003)
-  📚 호가       스프레드 ≤ 2틱 · 매도·매수 1~5호가 잔량 금액 각각 ≥ 주문 금액 × 3 (ka10004)
-  ⚖️ VWAP       VWAP ≤ 현재가 ≤ VWAP × 1.03 (당일 분봉 누적)
-  📈 RSI(14)    눌림목 40~65 · 추세 50~72 · 공통 75 미만 (일봉)
-  〽️ MACD       눌림목 히스토그램 전일 이상 · 추세 히스토그램 > 0 (12,26,9 일봉)
-  🏃 추격 금지  당일 +8% 미만 · 시초가 갭 +4%↑ 이면 10:00 이후 시가 위에서만
-  🎯 계획 정합  현재가 ≤ 추천 진입가 × 1.02 · 목표가 > 현재가 · 손익비 ≥ 1.5 (계획 없으면 일봉으로 즉석 계산)
+  종합 점수     수동 매수만 — auto buy 와 같은 recmtotal 종합 점수(수급55·차트25·환경·재료) ≥ auto_buy.min_score
+                (manual_min_score 로 따로 지정 가능 · manual_score_check false 면 생략). 자동 경로는 이미 점수로 걸러짐
+  시간         09:10 ≤ 현재 < 15:15
+  시황         소속 시장 Panic 이면 금지(패닉 추매 경로만) · Bear 면 당일 신규 진입 1종목까지
+  유동성       20일 평균 거래대금 ≥ KOSPI 50억 / KOSDAQ 30억 · 당일 환산 거래대금 ≥ 20일 평균 × 0.8
+  거래량       최근 1분봉 5개 거래량 ≥ 당일 5분 평균 × 1.5 (ka10080)
+  체결강도     최근 체결 3틱 평균 ≥ 100 · 최저 ≥ 90 (ka10003)
+  호가         스프레드 ≤ 2틱 · 매도·매수 1~5호가 잔량 금액 각각 ≥ 주문 금액 × 3 (ka10004)
+  VWAP         VWAP ≤ 현재가 ≤ VWAP × 1.03 (당일 분봉 누적)
+  RSI(14)      눌림목 40~65 · 추세 50~72 · 공통 75 미만 (일봉)
+  MACD         눌림목 히스토그램 전일 이상 · 추세 히스토그램 > 0 (12,26,9 일봉)
+  추격 금지    당일 +8% 미만 · 시초가 갭 +4%↑ 이면 10:00 이후 시가 위에서만
+  계획 정합    현재가 ≤ 추천 진입가 × 1.02 · 목표가 > 현재가 · 손익비 ≥ 1.5 (계획 없으면 일봉으로 즉석 계산)
   (업종 분산은 trading/portfolio_risk 가 맡는다 — 섹터 Hard 기각 · Soft 배정액 축소)
-  🌅 장 초반    10:30 전 당일 신규 진입 3종목까지
-  🔁 재진입     손실 매도 후 2영업일 동안 재매수 금지
-  🧱 상한가     현재가 ≥ 상한가 × 97% 금지
+  장 초반      10:30 전 당일 신규 진입 3종목까지
+  재진입       손실 매도 후 2영업일 동안 재매수 금지
+  상한가       현재가 ≥ 상한가 × 97% 금지
 
 결과: pass(전부 통과) / block(자동 경로에서 실패 또는 조회 오류) / warn(수동 매수 — 경고 후 y/n 확인).
 조회는 됐지만 필드가 빈 항목(모의투자 체결강도·호가 등)은 '확인 불가'로 표시만 하고 통과시킨다.
@@ -25,6 +27,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -96,6 +99,38 @@ class GuardResult:
 # ---------------------------------------------------------------------------
 
 
+SCORE_CACHE_SEC = 600  # 진입 필터에서 매긴 수동 매수 종합 점수를 주문 근거 기록·y 재전송에 재사용하는 시간
+_score_cache: dict[str, tuple[float, object]] = {}
+_score_lock = threading.Lock()
+
+
+def remember_score(code: str, item, *, now: float | None = None) -> None:
+    with _score_lock:
+        _score_cache[code] = (time.time() if now is None else now, item)
+
+
+def recent_score(code: str, *, now: float | None = None):
+    """최근 SCORE_CACHE_SEC 안에 진입 필터가 매긴 종합 점수(recm_total.TotalItem). 없으면 None."""
+    with _score_lock:
+        hit = _score_cache.get(code)
+    if hit is None or (time.time() if now is None else now) - hit[0] > SCORE_CACHE_SEC:
+        return None
+    return hit[1]
+
+
+def _manual_score(host: str, code: str, name: str, markets: dict, cfg: dict) -> GuardCheck:
+    """수동 매수용 종합 점수 계산 (캐시 재사용) → GuardCheck. 계산 실패는 확인 불가."""
+    from trading.recm_total import score_stock
+    from utils.settings import get_auto_buy_settings
+
+    item = recent_score(code)
+    if item is None:
+        item = score_stock(host, code, name, regimes=markets)
+        if not isinstance(item, str):
+            remember_score(code, item)
+    return check_total_score(item, int(cfg.get("manual_min_score") or get_auto_buy_settings()["min_score"]))
+
+
 def _load_state() -> dict:
     try:
         data = json.loads(_STATE_FILE.read_text(encoding="utf-8"))
@@ -137,9 +172,22 @@ def _before(now: datetime, hhmm: str) -> bool:
     return (now.hour, now.minute) < _hm(hhmm)
 
 
+def check_total_score(item, min_score: int) -> GuardCheck:
+    """수동 매수 종합 점수 — auto buy 와 같은 recmtotal 점수가 기준(auto_buy.min_score) 이상인지.
+    item: recm_total.TotalItem 또는 채점 불가 사유 문자열 (확인 불가로 표시만, 수동 매수는 막지 않음)."""
+    if isinstance(item, str) or item is None:
+        return GuardCheck("score", "종합 점수", None, f"채점 불가 ({item or '사유 미상'}) — 점수 없이 진행 여부 확인")
+    br = item.score_breakdown()
+    parts = f"수급 {br.supply_100} · 차트 {br.chart_100} · 환경·재료 {br.aux_100}"
+    detail = f"{item.total}점 ({parts}) · 기준 {min_score}점 (auto buy 와 동일)"
+    if item.total < min_score:
+        detail += f" — {min_score - item.total}점 미달"
+    return GuardCheck("score", "종합 점수", item.total >= min_score, detail)
+
+
 def check_time(now: datetime, cfg: dict) -> GuardCheck:
     ok = not _before(now, cfg["start"]) and _before(now, cfg["end"])
-    return GuardCheck("time", "⏰ 시간", ok, f"{now:%H:%M} (허용 {cfg['start']}~{cfg['end']}, 장 초반·마감 직전 금지)")
+    return GuardCheck("time", "시간", ok, f"{now:%H:%M} (허용 {cfg['start']}~{cfg['end']}, 장 초반·마감 직전 금지)")
 
 
 def check_market(market, today_codes: list[str], code: str, cfg: dict) -> GuardCheck:
@@ -390,7 +438,7 @@ def check_entry(
     amount = max(qty, 1) * price
     no_daily = daily is None
     checks = [
-        ("time", "⏰ 시간", lambda: check_time(now, cfg)),
+        ("time", "시간", lambda: check_time(now, cfg)),
         ("market", "시황", lambda: check_market(markets.get(market_code), today_codes, code, cfg)),
         ("liquidity", "유동성", None if no_daily else lambda: check_liquidity(daily, market_code, now, cfg)),
         ("volume", "거래량", lambda: check_volume_burst(minutes, cfg)),
@@ -405,6 +453,9 @@ def check_entry(
         ("reentry", "재진입", lambda: check_reentry(code, now, cfg)),
         ("upper", "상한가", lambda: check_upper(price, upper, cfg)),
     ]
+    if source == SOURCE_MANUAL and cfg.get("manual_score_check", True):
+        # 자동 경로는 이미 종합 점수로 걸러진 후보만 오므로 수동 매수에만 계산 (종목당 약 6초)
+        checks.insert(0, ("score", "종합 점수", lambda: _manual_score(host, code, name or code, markets, cfg)))
     for key, label, fn in checks:
         if fn is None:
             result.checks.append(GuardCheck(key, label, None, "일봉 조회 실패", hard=True))

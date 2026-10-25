@@ -277,7 +277,11 @@ def _place_buy(
 
     from trading.trade_log import register_order
 
-    register_order(stk_cd, "buy", strategy=current_strategy(), qty=ord_qty)
+    reason, scores = _manual_journal(stk_cd, ord_qty, ord_uv)
+    register_order(
+        stk_cd, "buy", strategy=current_strategy(), qty=ord_qty, stk_nm=stk_nm, reason=reason, scores=scores,
+    )
+    score_note = f" · 종합 {scores['종합']}점" if scores else ""
 
     from utils.order_session import route_note
 
@@ -297,7 +301,20 @@ def _place_buy(
                 strategy=current_strategy(),
             ),
         )
-    return f"{_ACCEPTED}: 주문번호 {order_no}{route_note(result)}{stop_note}{risk_note}"
+    return f"{_ACCEPTED}: 주문번호 {order_no}{score_note}{route_note(result)}{stop_note}{risk_note}"
+
+
+def _manual_journal(stk_cd: str, ord_qty: int, ord_uv: int | None) -> tuple[str, dict]:
+    """수동 매수 주문 근거 (사유, 점수 칸). 진입 필터가 방금 매긴 종합 점수가 있으면 함께 남겨
+    복기 [전략별 성과 분석] 점수 구간에 수동 매매도 들어가게 한다."""
+    from trading.entry_guard import recent_score
+    from trading.trade_journal import score_columns
+
+    kind = f"지정가 {ord_uv:,}원" if ord_uv is not None else "시장가"
+    item = recent_score(stk_cd)
+    scores = score_columns(item.score_breakdown()) if item is not None else {}
+    total = f"종합 {item.total}점 · " if item is not None else ""
+    return f"수동 매수 · {total}{kind} · {ord_qty:,}주 (텔레그램 buy)", scores
 
 
 def _register_exit(host_url: str, stk_cd: str, stk_nm: str, qty: int, price: int, order_no: str) -> str:

@@ -165,6 +165,25 @@ class JsonStoreIntegrationTest(unittest.TestCase):
             self.assertEqual(len(reservations.list_reservations()), 1)
         self.assertEqual(reservations._DEFAULT, {"next_id": 1, "items": []})
 
+    def test_direct_json_writers_now_atomic(self) -> None:
+        """블랙리스트·매도 쿨다운·종목 목록 캐시도 file_io.save_json (임시 파일 → replace) 경유."""
+        from utils import sell_cooldown, stock_blacklist, stock_lookup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(stock_blacklist, "_BLACKLIST_FILE", root / "bl.json"):
+                stock_blacklist._save({"codes": ["A005930"]})
+                self.assertEqual(stock_blacklist._load(), {"codes": ["005930"]})
+            with mock.patch.object(sell_cooldown, "_TIMES_FILE", root / "cd.json"):
+                sell_cooldown._save_times({"005930": "2026-10-25T10:00:00"})
+                self.assertEqual(sell_cooldown._load_times(), {"005930": "2026-10-25T10:00:00"})
+            with mock.patch.object(stock_lookup, "_CACHE_FILE", root / "idx.json"):
+                stock_lookup._save_cache([{"code": "005930", "name": "삼성전자"}])
+                self.assertEqual(stock_lookup._load_cache()["entries"][0]["name"], "삼성전자")
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["bl.json", "cd.json", "idx.json"])
+            for module in (stock_blacklist, sell_cooldown, stock_lookup):
+                self.assertIs(module.save_json, file_io.save_json)
+
     def test_settings_falls_back_to_defaults_when_corrupt(self) -> None:
         from utils import settings
 

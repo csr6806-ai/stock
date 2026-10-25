@@ -2,6 +2,7 @@ import threading
 
 from utils.account import get_api_account_number
 from telegram.tel_send import send_message
+from utils.market_hours import is_market_open
 
 stop_event = threading.Event()
 _running = False
@@ -22,12 +23,6 @@ def _parse_rate(value) -> float:
     except ValueError:
         print(f"[stls] 수익률 파싱 오류: '{value}' -> 0.0으로 처리")
         return 0.0
-
-
-def _is_market_open() -> bool:
-    from utils.market_hours import is_market_open
-
-    return is_market_open()
 
 
 def _exit_reason(
@@ -61,7 +56,7 @@ def _check_and_execute() -> None:
     if not host or not session.is_logged_in():
         return
 
-    if not _is_market_open():
+    if not is_market_open():
         return
 
     tpr = get_take_profit_rate()

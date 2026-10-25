@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 
+from utils.file_io import load_json, save_json
 from utils.stock_blacklist import normalize_stk_cd
 
 _CACHE_FILE = (
@@ -40,11 +40,7 @@ def _is_code_token(raw: str) -> bool:
 def _load_cache() -> dict | None:
     if not _CACHE_FILE.is_file():
         return None
-    try:
-        with _CACHE_FILE.open(encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, json.JSONDecodeError):
-        return None
+    data = load_json(_CACHE_FILE, {})
     if not isinstance(data, dict) or "entries" not in data:
         return None
     if data.get("version") != _CACHE_VERSION:
@@ -56,11 +52,7 @@ def _load_cache() -> dict | None:
 
 
 def _save_cache(entries: list[dict]) -> None:
-    _CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"version": _CACHE_VERSION, "updated_at": time.time(), "entries": entries}
-    with _CACHE_FILE.open("w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
-        f.write("\n")
+    save_json(_CACHE_FILE, {"version": _CACHE_VERSION, "updated_at": time.time(), "entries": entries})
 
 
 def _entries_from_pages(pages: list[dict], market: str = "") -> list[dict]:

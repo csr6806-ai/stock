@@ -78,7 +78,7 @@ def _handle_status() -> str:
         else:
             lines.append(f"{st.icon} [시황] {st.kr_name} {st.state} ({st.change_pct:+.1f}%) — Panic 아님 (일반 매수 기준)")
     if panic_review.has_pending():
-        lines.append("⏳ 패닉 추매 승인 대기 중 — y 매수 / n 취소")
+        lines.append("> [대기] 패닉 추매 승인 대기 중 — y 매수 / n 취소")
     return "\n".join(lines)
 
 
@@ -124,14 +124,14 @@ def _handle_bt(args: list[str]) -> str:
             stocks = [(p.code, p.name) for p in get_portfolio(host).positions.values()][:max_stocks]
             target = "보유 종목"
         if not stocks:
-            send_message(f"🧪 패닉 추매 백테스트: {target} 대상 종목이 없습니다.")
+            send_message(f"[패닉 추매 백테스트] {target} 대상 종목이 없습니다.")
             return
         send_message(panic_review.run_panic_backtest(host, stocks, on_status=send_message))
 
     busy = start_locked("panicbt", _job)
     target = condition_label(cond_seq) if cond_seq else "보유 종목"
     return busy or (
-        f"🧪 패닉 추매 백테스트 시작 — {target} 최대 {max_stocks}종목 · 최근 1년 지수 -3% 급락일마다 판정 "
+        f"[패닉 추매 백테스트] 시작 — {target} 최대 {max_stocks}종목 · 최근 1년 지수 -3% 급락일마다 판정 "
         "→ 5·20거래일 수익률 (급락일별 시장 수급 조회 포함, 수 분 소요)"
     )
 

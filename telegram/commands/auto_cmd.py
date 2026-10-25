@@ -154,7 +154,7 @@ def _handle_frac() -> str:
         sell = f" · {badge(s.sell_step, '매도')}" if s.sell_step else ""
         lines.append(f"- {s.label} {badge(s.buy_step)}{sell} · 타겟 예산 {s.target_budget:,}원")
         lines += [
-            f"   ⏳ {'매수' if p.side == 'buy' else '매도'} {p.qty:,}주 체결 대기 (주문번호 {p.ord_no} → {p.to_step}/{MAX_STEP})"
+            f"   - [대기] {'매수' if p.side == 'buy' else '매도'} {p.qty:,}주 체결 대기 (주문번호 {p.ord_no} → {p.to_step}/{MAX_STEP})"
             for p in s.pending
         ]
     lines.append("초기화: auto frac reset {종목코드} (보유 주식은 그대로)")

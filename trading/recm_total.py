@@ -162,6 +162,26 @@ class TotalResult:
         return [i for i in self.ranked if i.news_blocked]
 
 
+def score_stock(
+    host: str,
+    code: str,
+    name: str = "",
+    *,
+    regimes: dict[str, MarketStatus] | None = None,
+    strategy: str = DEFAULT_STRATEGY,
+) -> TotalItem | str:
+    """한 종목 종합 점수 (run_total 과 같은 채점: 차트·유동성 + 수급). 채점 불가면 사유 문자열.
+    수동 매수 진입 필터(entry_guard)가 auto buy 와 같은 기준으로 점수를 매기는 데 쓴다."""
+    regimes = regimes if regimes is not None else get_market_status(host)
+    chart = evaluate_stock(host, code, name, strategy=strategy, regimes=regimes, chart_only=True, with_liquidity=True)
+    if not chart.scored:
+        return chart.excluded or chart.error or "차트 채점 제외"
+    data = fetch_flow_data(host, code, chart.name)
+    if not data.has_any:
+        return "수급 데이터 없음"
+    return TotalItem(chart, data, calculate_smart_score(data))
+
+
 def run_total(
     host: str,
     cond_seq: str,

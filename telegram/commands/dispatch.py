@@ -471,9 +471,9 @@ def dispatch_command(text: str) -> str | None:
     # help 명령
     if lower_command == "help":
         help_text = [
-            "📚 AI-Stock 사용 가능한 명령어 목록",
+            "[1] AI-Stock 사용 가능한 명령어 목록",
             "",
-            "🔐 로그인 관련:",
+            "[로그인] 관련:",
             "  login paper - 모의투자 계정으로 로그인",
             "  login real - 실전투자 계정으로 로그인",
             "  login renewal HH:MM - 토큰 갱신 시간 설정 (예: login renewal 08:50)",

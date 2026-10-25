@@ -80,7 +80,7 @@ def config_vs_token_account_message(*, mode: str | None = None) -> str | None:
     if account_number_base(configured) == account_number_base(token_acct):
         return None
     return (
-        f"⚠ config 계좌({account_number_base(configured)})와 "
+        f"[주의] config 계좌({account_number_base(configured)})와 "
         f"API 토큰 계좌(키움 {token_acct}, HTS {account_number_base(token_acct)})가 "
         "다릅니다. HTS 예수금과 다르게 나올 수 있습니다.\n"
         "키움 Open API·앱키가 HTS에서 보는 그 계좌에 연결돼 있는지 확인하거나, "

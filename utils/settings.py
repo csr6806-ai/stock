@@ -412,7 +412,7 @@ def _exit_policy_lines() -> list[str]:
     ep, eg = get_exit_policy(), get_entry_guard()
     sell = get_auto_sell_settings()
     return [
-        "🛡️ 자동 청산 (auto list · settings.json exit_policy)",
+        "[자동 청산] (auto list · settings.json exit_policy)",
         f"  보유 전 종목 자동 등록: {'켜짐' if ep.get('cover_all_holdings') else '꺼짐'}",
         f"  손절 = 평단 × (1 − ATR%×{ep.get('stop_atr_mult')}, {ep.get('stop_min_pct')}~{ep.get('stop_max_pct')}%)"
         f" · 하한선(최후 손절) −{ep.get('hard_floor_pct')}% 즉시",
@@ -427,7 +427,7 @@ def _exit_policy_lines() -> list[str]:
         f"  정기 매도 진단: {' · '.join(sell.get('schedule') or []) or '꺼짐'}"
         f" · 손실 구간 {sell.get('loss_zone_pct')}% 2/3 · 시간 손절 {sell.get('time_stop_days')}영업일",
         "",
-        "🚦 진입 필터 (settings.json entry_guard)",
+        "[진입 필터] (settings.json entry_guard)",
         f"  {'켜짐' if eg.get('enabled', True) else '꺼짐'} · {eg.get('start')}~{eg.get('end')}"
         f" · 체결강도 ≥{eg.get('min_strength')} · VWAP +{eg.get('vwap_max_premium_pct')}% 이내"
         f" · 손익비 ≥{eg.get('min_rr')} · 손실 매도 후 {eg.get('loss_reentry_days')}영업일 재진입 금지",
@@ -457,32 +457,32 @@ def format_settings() -> str:
         jggs_stex_label = "통합 (KRX+NXT)"
 
     lines = [
-        "📋 현재 설정",
+        "[1] 현재 설정",
         "",
-        "⏰ 장 운영 시간 (mkhr)",
+        "[장 운영 시간] (mkhr)",
         f"  {start} ~ {end}",
         "  · jggs·스탑로스 등 mkhr 안에서만 동작하는 기능에 적용",
         "",
-        "💰 익절·손절 (tpr / slr / start stls)",
+        "[익절·손절] (tpr / slr / start stls)",
         f"  익절: 수익률 +{format_rate(tpr)}% 도달 시 매도",
         f"  손절: 수익률 {slr_display}% 도달 시 매도",
         "  · auto list 자동 청산 종목은 제외 (이중 매도 방지)",
         "",
-        "📉 트레일링 스탑 (trst)",
+        "[트레일링 스탑] (trst)",
         f"  ATR 동적 갭(고점 수익 <10% ×1.2 · ≥10% ×1.0 · ≥20% ×0.8, 2~6%) · ATR 모르면 고점 대비 {format_rate(trst_dd)}%",
         f"  · 발동: 1차 익절선(ATR×1.5, 최소 3%) · ATR 모르면 +{format_rate(trst_min)}% · 60초 이탈 확인",
         "  · auto list 자동 청산 종목은 제외 (자동 청산이 트레일링 포함)",
         "",
         *_exit_policy_lines(),
         "",
-        "📈 골든·데드크로스 (gdcrs intv)",
+        "[골든·데드크로스] (gdcrs intv)",
         f"  단기 {gdcrs_short}분봉 / 장기 {gdcrs_long}분봉",
         "",
-        "🔍 조건검색 (jggs / cond)",
+        "[조건검색] (jggs / cond)",
         f"  거래소 구분: {jggs_stex_label}",
         "  · 변경: config/data/settings.json 의 jggs_stex_tp (K 또는 A)",
         "",
-        "⏱️ 매수 체결 대기 (time)",
+        "[매수 체결 대기] (time)",
     ]
     if buy_time_mode == "off":
         lines.append("  비활성 (time 0 cancel 또는 time 0 market)")
@@ -498,7 +498,7 @@ def format_settings() -> str:
     lines.extend(
         [
             "",
-            "🧊 매도 후 재매수 쿨다운 (cooldown)",
+            "[매도 후 재매수 쿨다운] (cooldown)",
         ],
     )
     if cooldown_h <= 0:
@@ -510,7 +510,7 @@ def format_settings() -> str:
     lines.extend(
         [
             "",
-            "📦 보유 종목 수 (mxhold)",
+            "[보유 종목 수] (mxhold)",
         ],
     )
     if max_hold <= 0:

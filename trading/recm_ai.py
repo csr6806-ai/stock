@@ -205,7 +205,7 @@ def apply_ai_scores(stocks: list[StockScore], strategy: str) -> str:
 
     model = last_model_used() or "Gemini"
     if scored == 0:
-        return f"⚠ AI 평가 실패 → AI 제외 항목으로 환산 ({errors[0] if errors else '응답 없음'})"
+        return f"[ERR] AI 평가 실패 → AI 제외 항목으로 환산 ({errors[0] if errors else '응답 없음'})"
     if scored < len(stocks):
         return f"AI 모델: {model} ({scored}/{len(stocks)}종목 평가, 미평가 종목은 AI 제외 항목으로 환산)"
     return f"AI 모델: {model}"
