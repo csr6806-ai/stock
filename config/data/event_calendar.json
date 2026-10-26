@@ -22,6 +22,26 @@
     },
     {
       "event_type": "PARTNERSHIP",
+      "title": "제33회 한일재계회의 개최",
+      "date": "2026-10-23",
+      "status": "RELEASED",
+      "source": "ai",
+      "seen": "2026-10-26",
+      "date_text": "23일",
+      "anticipated": false
+    },
+    {
+      "event_type": "MA",
+      "title": "석유공사 부실규모 정밀평가 착수",
+      "date": "2026-10-25",
+      "status": "RELEASED",
+      "source": "ai",
+      "seen": "2026-10-26",
+      "date_text": "25일",
+      "anticipated": false
+    },
+    {
+      "event_type": "PARTNERSHIP",
       "title": "산업부 산하 공공기관 국산 AI칩 우선구매 협약",
       "date": "2026-11-01",
       "status": "UPCOMING",
