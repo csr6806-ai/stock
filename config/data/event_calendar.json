@@ -1,26 +1,6 @@
 {
   "036460": [
     {
-      "event_type": "GOVERNANCE",
-      "title": "한국가스공사 국정감사",
-      "date": "2026-10-19",
-      "status": "RELEASED",
-      "source": "ai",
-      "seen": "2026-10-20",
-      "date_text": "19일",
-      "anticipated": false
-    },
-    {
-      "event_type": "INDUSTRY",
-      "title": "에너지 공기업 국정감사",
-      "date": "2026-10-19",
-      "status": "TODAY",
-      "source": "ai",
-      "seen": "2026-10-19",
-      "date_text": "19일",
-      "anticipated": false
-    },
-    {
       "event_type": "PARTNERSHIP",
       "title": "제33회 한일재계회의 개최",
       "date": "2026-10-23",
