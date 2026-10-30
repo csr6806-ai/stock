@@ -21,6 +21,16 @@
       "anticipated": false
     },
     {
+      "event_type": "GOVERNANCE",
+      "title": "임시주주총회",
+      "date": "2026-10-29",
+      "status": "RELEASED",
+      "source": "ai",
+      "seen": "2026-10-30",
+      "date_text": "10/29",
+      "anticipated": false
+    },
+    {
       "event_type": "PARTNERSHIP",
       "title": "산업부 산하 공공기관 국산 AI칩 우선구매 협약",
       "date": "2026-11-01",
