@@ -1,26 +1,6 @@
 {
   "036460": [
     {
-      "event_type": "PARTNERSHIP",
-      "title": "제33회 한일재계회의 개최",
-      "date": "2026-10-23",
-      "status": "RELEASED",
-      "source": "ai",
-      "seen": "2026-10-26",
-      "date_text": "23일",
-      "anticipated": false
-    },
-    {
-      "event_type": "MA",
-      "title": "석유공사 부실규모 정밀평가 착수",
-      "date": "2026-10-25",
-      "status": "RELEASED",
-      "source": "ai",
-      "seen": "2026-10-26",
-      "date_text": "25일",
-      "anticipated": false
-    },
-    {
       "event_type": "GOVERNANCE",
       "title": "임시주주총회",
       "date": "2026-10-29",
@@ -56,7 +36,7 @@
       "date": "2026-11-13",
       "status": "UPCOMING",
       "source": "ai",
-      "seen": "2026-10-22",
+      "seen": "2026-11-05",
       "date_text": "11월 중순 예정",
       "anticipated": false
     },
@@ -68,6 +48,16 @@
       "source": "ai",
       "seen": "2026-10-22",
       "date_text": "11월 중순",
+      "anticipated": false
+    },
+    {
+      "event_type": "LEGAL",
+      "title": "가스배관위원회 공식 출범",
+      "date": "2026-11-27",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-11-05",
+      "date_text": "27일",
       "anticipated": false
     },
     {
@@ -162,6 +152,38 @@
       "source": "ai",
       "seen": "2026-10-20",
       "date_text": "19일",
+      "anticipated": false
+    }
+  ],
+  "215200": [
+    {
+      "event_type": "EARNINGS",
+      "title": "2026년 3분기 실적 발표 기한",
+      "date": "2026-11-16",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-11-05",
+      "date_text": "11월 16일까지",
+      "anticipated": false
+    },
+    {
+      "event_type": "OTHER",
+      "title": "신규 강사 강의 공개",
+      "date": "2026-12-01",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-11-05",
+      "date_text": "12월",
+      "anticipated": false
+    },
+    {
+      "event_type": "OTHER",
+      "title": "2028 Pre N수 우선선발반 개강",
+      "date": "2026-12-06",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-11-05",
+      "date_text": "12월 6일",
       "anticipated": false
     }
   ]
