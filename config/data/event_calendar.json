@@ -1,16 +1,6 @@
 {
   "036460": [
     {
-      "event_type": "GOVERNANCE",
-      "title": "임시주주총회",
-      "date": "2026-10-29",
-      "status": "RELEASED",
-      "source": "ai",
-      "seen": "2026-10-30",
-      "date_text": "10/29",
-      "anticipated": false
-    },
-    {
       "event_type": "PARTNERSHIP",
       "title": "산업부 산하 공공기관 국산 AI칩 우선구매 협약",
       "date": "2026-11-01",
@@ -168,12 +158,12 @@
     },
     {
       "event_type": "OTHER",
-      "title": "신규 강사 강의 공개",
+      "title": "엠베스트 신규 강사 강의 공개",
       "date": "2026-12-01",
       "status": "UPCOMING",
       "source": "ai",
-      "seen": "2026-11-05",
-      "date_text": "12월",
+      "seen": "2026-11-06",
+      "date_text": "12월 중",
       "anticipated": false
     },
     {
@@ -182,7 +172,7 @@
       "date": "2026-12-06",
       "status": "UPCOMING",
       "source": "ai",
-      "seen": "2026-11-05",
+      "seen": "2026-11-06",
       "date_text": "12월 6일",
       "anticipated": false
     }
