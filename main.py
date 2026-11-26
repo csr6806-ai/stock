@@ -38,7 +38,7 @@ def supervise() -> int:
         code = subprocess.Popen(cmd, env=env).wait()
         if code != RESTART_EXIT_CODE:
             return code
-        print("\n[supervisor] restart 명령 → 프로그램을 다시 시작합니다...\n", flush=True)
+        print("\n[supervisor] 재기동 요청(종료 코드 75) → 프로그램을 다시 시작합니다...\n", flush=True)
 
 
 if __name__ == "__main__":

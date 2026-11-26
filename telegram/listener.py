@@ -107,6 +107,10 @@ def listen_and_process() -> None:
 
     record_on_startup()
 
+    from utils.dev_autoreload import start_dev_autoreload
+
+    start_dev_autoreload()
+
     url = f"https://api.telegram.org/bot{telegram_token}/getUpdates"
     offset = get_initial_offset(telegram_token)
 

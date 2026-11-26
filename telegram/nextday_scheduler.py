@@ -11,12 +11,12 @@ from utils.settings import get_nextday_pick
 
 _stop_event = threading.Event()
 _thread: threading.Thread | None = None
-_last_run_date = ""
-_last_morning_date = ""
+_last_night_key = ""
+_last_morning_key = ""
 
 
 def _loop() -> None:
-    global _last_run_date, _last_morning_date
+    global _last_night_key, _last_morning_key
     print("내일의 매수 후보 스케줄러 시작", flush=True)
     while not _stop_event.is_set():
         now = datetime.now()
@@ -27,13 +27,14 @@ def _loop() -> None:
             cfg = {"enabled": False, "morning_enabled": False}
         today = now.strftime("%Y-%m-%d")
         hhmm = now.strftime("%H:%M")
+        night_key = f"{today} {cfg['time']}"
         if (
             cfg["enabled"]
             and now.weekday() < 5
             and hhmm == cfg["time"]
-            and _last_run_date != today
+            and _last_night_key != night_key
         ):
-            _last_run_date = today
+            _last_night_key = night_key
             from telegram.commands.pick_cmd import execute_pick
             from utils.condition_names import condition_label
 
@@ -47,13 +48,14 @@ def _loop() -> None:
                 name="pick-scheduled",
                 daemon=True,
             ).start()
+        morning_key = f"{today} {cfg['morning_time']}"
         if (
             cfg["morning_enabled"]
             and now.weekday() < 5
             and hhmm == cfg["morning_time"]
-            and _last_morning_date != today
+            and _last_morning_key != morning_key
         ):
-            _last_morning_date = today
+            _last_morning_key = morning_key
             from telegram.commands.pick_cmd import execute_morning
 
             from utils.condition_names import condition_label

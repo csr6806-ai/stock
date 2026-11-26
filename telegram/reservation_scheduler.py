@@ -90,5 +90,9 @@ def start_scheduler() -> None:
     _scheduler_thread.start()
 
 
+def clear_executed_today(reservation_id: int) -> None:
+    _executed_today.pop(reservation_id, None)
+
+
 def stop_scheduler() -> None:
     stop_event.set()

@@ -36,6 +36,18 @@ def _stop_background_tasks() -> None:
         stop_login_renewal()
     except Exception:
         pass
+    try:
+        from telegram.exit_scheduler import stop_exit_scheduler
+
+        stop_exit_scheduler()
+    except Exception:
+        pass
+    try:
+        from utils.dev_autoreload import stop_dev_autoreload
+
+        stop_dev_autoreload()
+    except Exception:
+        pass
 
 
 def _shutdown(headline: str) -> None:
@@ -76,16 +88,28 @@ def power_off() -> None:
     os._exit(0)
 
 
-def restart_program() -> str:
+def restart_program(*, reason: str = "manual", detail: str = "") -> str:
     """정리 후 RESTART_EXIT_CODE 로 종료 → main.py 감독 프로세스가 새 코드로 다시 띄운다.
     감독 없이 실행 중이면 재기동할 수 없으므로 안내 문구만 돌려준다."""
     if os.environ.get(SUPERVISED_ENV) != "1":
         return "재기동 불가: main.py 로 실행한 경우에만 restart 를 지원합니다. (power off 후 직접 다시 실행해 주세요)"
-    print("재기동 명령 수신", flush=True)
-    send_message(
-        "프로그램을 종료 후 재기동합니다. (약 10~20초)\n"
-        "진행 중인 분석·승인 대기 매도는 취소되고, 자동 손절 감시는 재기동 후 자동 재개됩니다.",
-        block=True,
-    )
-    _shutdown("프로그램이 종료되었습니다. (restart → 재기동 중)")
+    if reason == "autoreload":
+        print("소스 변경 자동 재기동", flush=True)
+        extra = f"\n* 변경: {detail}" if detail else ""
+        send_message(
+            "소스 코드 변경이 감지되어 재기동합니다. (autoreload)\n"
+            "진행 중인 분석·승인 대기 매도는 취소되고, 자동 손절 감시는 재기동 후 자동 재개됩니다."
+            + extra,
+            block=True,
+        )
+        _shutdown("프로그램이 종료되었습니다. (autoreload → 재기동 중)")
+    else:
+        print("재기동 명령 수신", flush=True)
+        send_message(
+            "프로그램을 종료 후 재기동합니다. (약 10~20초)\n"
+            "진행 중인 분석·승인 대기 매도는 취소되고, 자동 손절 감시는 재기동 후 자동 재개됩니다.",
+            block=True,
+        )
+        _shutdown("프로그램이 종료되었습니다. (restart → 재기동 중)")
     os._exit(RESTART_EXIT_CODE)
+    return ""

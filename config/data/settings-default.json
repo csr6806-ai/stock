@@ -105,7 +105,17 @@
     "limit_ticks": 2,
     "panic_mode": "review"
   },
+  "login_renewal": {
+    "enabled": true,
+    "time": "08:55"
+  },
+  "dev_autoreload": {
+    "enabled": false,
+    "poll_sec": 3,
+    "settle_sec": 2
+  },
   "auto_sell": {
+    "enabled": true,
     "confirm_timeout_sec": 300,
     "schedule": ["09:15", "10:30", "13:30", "14:50"],
     "loss_zone_pct": -3.0,

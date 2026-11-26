@@ -62,7 +62,9 @@ from telegram.commands.rsv import (
     handle_rsv_list,
     handle_rsv_remove,
     handle_rsv_remove_all,
+    handle_rsv_time,
 )
+from telegram.commands.sched_cmd import handle_sched
 from telegram.commands.slr import handle_slr
 from telegram.commands.stls import handle_start_stls, handle_stop_stls
 from telegram.commands.report import handle_report
@@ -89,6 +91,14 @@ def dispatch_command(text: str) -> str | None:
         from telegram.app_shutdown import restart_program
 
         return restart_program()
+    if lower_command in ("autoreload", "devreload") or lower_command.startswith(
+        ("autoreload ", "devreload "),
+    ):
+        from telegram.commands.autoreload_cmd import handle_autoreload
+
+        parts = command.split()
+        head = parts[0].lower().lstrip("/")
+        return handle_autoreload(parts[1:] if head in ("autoreload", "devreload") else parts)
 
     if lower_command == "login paper":
         return handle_login("paper")
@@ -372,12 +382,24 @@ def dispatch_command(text: str) -> str | None:
             return "사용법: rank {1~4} (예: rank 2)"
         return handle_rank(rank_type)
 
+    if lower_command in ("sched", "schedule", "스케줄") or lower_command.startswith(
+        ("sched ", "schedule ", "스케줄 "),
+    ):
+        parts = command.split()
+        return handle_sched(parts[1:])
+
     if lower_command.startswith("rsv "):
         rest = command[4:].strip()
         lower_rest = rest.lower()
 
         if lower_rest == "list":
             return handle_rsv_list()
+
+        if lower_rest.startswith("time "):
+            time_rest = rest[5:].strip().split(None, 1)
+            if len(time_rest) != 2:
+                return "사용법: rsv time {번호} {HH:MM} (예: rsv time 1 10:30)"
+            return handle_rsv_time(time_rest[0], time_rest[1])
 
         if lower_rest.startswith("once "):
             once_rest = rest[5:].strip()
@@ -404,7 +426,10 @@ def dispatch_command(text: str) -> str | None:
         time_part = command[len("login renewal "):].strip()
         success = set_renewal_time(time_part)
         if success:
-            return f"토큰 갱신 시간이 {time_part}으로 설정되었습니다."
+            from utils.settings import get_login_renewal
+
+            t = get_login_renewal()["time"]
+            return f"토큰 갱신 시간이 {t}으로 설정되었습니다."
         else:
             return "시간 형식이 올바르지 않습니다. HH:MM 24시간 형식으로 입력하세요."
 
@@ -596,10 +621,15 @@ def dispatch_command(text: str) -> str | None:
             "  setparam {섹션.키} {값} - 임계값 즉시 변경 (예: setparam market.TREND_UP_PTS 12, 재시작 불필요) · setparam reset [섹션]",
             "  stts - 현재 설정값 확인",
             "  stts default - 모든 설정을 기본값으로 복원",
+            "  sched | sched list - 정기 스케줄 8종·rsv·mkhr 요약 조회",
+            "  sched set {대상} {HH:MM} - 시각 변경 (renewal·morning·pick·perf·briefing·gitsync·sell·real.계좌)",
+            "  sched add|del sell|real.계좌 {HH:MM} · sched on|off {대상} · sched reset [{대상}]",
+            "  rsv {HH:MM} {명령} | rsv time {번호} {HH:MM} | rsv list | rsv remove {번호|all}",
             "",
             "프로그램:",
             "  power off - 프로그램 종료",
             "  restart - 프로그램 종료 후 재기동 (수정한 코드 반영, 약 10~20초)",
+            "  autoreload | autoreload on | off - 소스 변경 시 자동 restart (main.py 감독 실행 시, 별칭 devreload)",
             "  help - 이 도움말 보기",
             "",
             "상위 종목 조회:",

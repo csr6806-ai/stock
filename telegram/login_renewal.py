@@ -1,73 +1,89 @@
 import threading
-import time
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from telegram.tel_send import send_message
 from telegram.commands.login import handle_login
-
-# 기본 갱신 시간 문자열 HH:MM, 장 시작 9:00 기준 5분전 08:55
-DEFAULT_RENEWAL_TIME = "08:55"
-
-# 로그인 갱신 시간 (변경 가능)
-renewal_time = DEFAULT_RENEWAL_TIME
+from utils.settings import get_login_renewal, set_login_renewal
 
 # 갱신 모드 (실제투자 or 모의투자), 기본은 모의투자
 renewal_mode = "paper"
 
-# 스케줄러 스레드 종료를 위한 이벤트
 stop_event = threading.Event()
+_scheduler_wakeup = threading.Event()
+_thread: threading.Thread | None = None
+_last_run_key = ""
+
+
+def wake_scheduler() -> None:
+    """설정 변경 시 대기 타이머를 다음 분 루프에서 즉시 재계산."""
+    _scheduler_wakeup.set()
 
 
 def set_renewal_time(time_str: str) -> bool:
-    global renewal_time
     try:
-        valid_time = datetime.strptime(time_str, "%H:%M")
-        renewal_time = time_str
-        return True
+        set_login_renewal(time=time_str)
     except ValueError:
         return False
+    wake_scheduler()
+    return True
 
 
-def run_renewal_scheduler():
-    print(f"로그인 토큰 갱신 스케줄러 시작 (설정 시간: {renewal_time})")
+def run_renewal_scheduler() -> None:
+    global _last_run_key
+    cfg = get_login_renewal()
+    print(f"로그인 토큰 갱신 스케줄러 시작 (설정 시간: {cfg['time']})", flush=True)
     while not stop_event.is_set():
         now = datetime.now()
-        target_time = datetime.strptime(renewal_time, "%H:%M").replace(
-            year=now.year, month=now.month, day=now.day
-        )
-
-        # 만약 target 시간이 이미 지났으면 다음 날로
-        if target_time <= now:
-            target_time += timedelta(days=1)
-
-        wait_seconds = (target_time - now).total_seconds()
-        print(f"다음 토큰 갱신까지 {int(wait_seconds)}초 대기 중...")
-        
-        # wait_seconds 초 대기
-        if stop_event.wait(timeout=wait_seconds):
+        try:
+            cfg = get_login_renewal()
+        except Exception as exc:
+            print(f"[login_renewal] 설정 읽기 실패: {exc}", flush=True)
+            cfg = {"enabled": False, "time": "08:55"}
+        today = now.strftime("%Y-%m-%d")
+        hhmm = now.strftime("%H:%M")
+        run_key = f"{today} {cfg['time']}"
+        if cfg.get("enabled", True) and hhmm == cfg["time"] and _last_run_key != run_key:
+            _last_run_key = run_key
+            print(f"[{now.strftime('%Y-%m-%d %H:%M:%S')}] 로그인 토큰 갱신 시작", flush=True)
+            result = handle_login(renewal_mode)
+            print(result, flush=True)
+            send_message(result)
+        if _scheduler_wakeup.is_set():
+            _scheduler_wakeup.clear()
+        if stop_event.wait(timeout=max(60 - now.second, 1)):
             break
 
-        # 토큰 갱신 진행
-        print(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] 로그인 토큰 갱신 시작")
-        result = handle_login(renewal_mode)
-        # 결과를 터미널과 텔레그램에 출력
-        print(result)
-        send_message(result)
 
-
-def stop_scheduler():
+def stop_scheduler() -> None:
     stop_event.set()
+    wake_scheduler()
 
 
 def reset_renewal_settings() -> None:
-    """갱신 설정을 기본값으로 복원"""
-    global renewal_time, renewal_mode
-    renewal_time = DEFAULT_RENEWAL_TIME
+    """갱신 설정을 기본값으로 복원 (settings.json + 메모리 모드)."""
+    global renewal_mode
+    from utils.settings import DEFAULT_FILE, load_json, load_settings, save_settings
+
+    defaults = load_json(DEFAULT_FILE).get("login_renewal", {"enabled": True, "time": "08:55"})
+    settings = load_settings()
+    settings["login_renewal"] = defaults
+    save_settings(settings)
     renewal_mode = "paper"
-    print(f"[DEBUG] 갱신 설정 기본값 복원: 시간={renewal_time}, 모드={renewal_mode}")
+    wake_scheduler()
+    print(
+        f"[DEBUG] 갱신 설정 기본값 복원: 시간={defaults.get('time')}, 모드={renewal_mode}",
+        flush=True,
+    )
 
 
+def start_renewal_scheduler() -> None:
+    global _thread
+    if _thread is not None and _thread.is_alive():
+        return
+    stop_event.clear()
+    _thread = threading.Thread(target=run_renewal_scheduler, name="login-renewal", daemon=True)
+    _thread.start()
 
-# 스레드 실행 함수
-scheduler_thread = threading.Thread(target=run_renewal_scheduler, daemon=True)
-scheduler_thread.start()
+
+# 하위 호환: import 시 스케줄러 자동 시작
+start_renewal_scheduler()

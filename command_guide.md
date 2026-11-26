@@ -95,8 +95,9 @@
 |------|------|
 | **보유 변경·체결 로그** | `trading/holdings_watch.py` — mkhr 중 **10초**마다 `kt00004` 보유 diff → 체결 알림 + **`r`와 동일한 잔고·보유·미체결** 텔레그램 + **`logs/YYYYMMDD.csv`** (`trading/trade_log.py`) |
 | **장 마감 정리** | mkhr **종료 전환**(장 열림→닫힘) 시 당일 CSV에 `# --- 장마감정리 ---` 블록 추가 + **텔레그램 요약** (프로그램 가동 중일 때) |
-| **토큰 갱신** | `login renewal HH:MM` — 스케줄 재로그인 |
-| **예약 실행** | `rsv` — `telegram/reservation_scheduler.py` |
+| **통합 스케줄** | `sched` / `schedule` / `스케줄` — 8종 정기 작업 시각·on/off 조회·변경 (`telegram/commands/sched_cmd.py`, 재시작 없음) |
+| **토큰 갱신** | `login renewal HH:MM` 또는 `sched set renewal HH:MM` — `settings.json` `login_renewal` |
+| **예약 실행** | `rsv` · `rsv time {번호} {HH:MM}` — `telegram/reservation_scheduler.py` |
 | **HTTP 속도 제한** | `utils/http_gate.py` — API 4req/s |
 | **자연어 변환** | `telegram/nl_command.py` — 우선 `gemini-3-flash-preview` → … → 말단 `gemini-3.5-flash-lite`, `gemini-2.5-flash-lite` (404/503 시 순차) |
 
@@ -117,6 +118,8 @@
 | `help` | 텔레그램 요약 도움말 |
 | `power off` | 백그라운드 작업 정지·키움 로그아웃·텔레그램 알림 후 프로세스 **종료** |
 | `restart` / `/restart` | 위와 같이 정리한 뒤 **자동 재기동** (수정한 코드 반영, 약 10~20초). `main.py` 감독 프로세스가 봇을 자식 프로세스로 실행하다가 종료 코드 75 를 받으면 다시 띄움 (`utils/process_control.py`). 재기동 중 보낸 메시지는 무시되며, 진행 중 분석·승인 대기 매도는 취소, 자동 손절 감시·분할 매매는 재기동 후 자동 재개. 예약(`rsv`) 불가 |
+| `autoreload` · `devreload` | 소스 자동 재기동 설정 조회 (`settings.json` `dev_autoreload`) |
+| `autoreload on` · `off` | 개발 중 **changelog 와 동일 범위**의 `.py`·`.md` 변경 감지 → 약 2초 안정 후 `restart` 와 동일 재기동. **main.py 감독 자식 프로세스에서만** 동작. 런타임 `config/data/*.json` 변경은 무시 |
 
 ---
 
@@ -572,6 +575,11 @@ Panic 시장에서 무조건 '매수 금지' 대신, 이 패닉이 반등 기회
 | `weight` | 종합 점수 **가중치** 현재 값 (수급·차트·섹터·시황·유동성·재료) |
 | `setweight flow=55 chart=25 sector=5 market=5 liquidity=5 event=5` | 가중치 **즉시 변경** (재시작 불필요, `settings.json` `total_score.weights` 저장). 일부만 입력 가능(나머지 유지). 키: `flow`(=supply·수급) `chart` `sector` `market` `liquidity` `event`(=catalyst·재료), 값은 %. **합계 100이 아니거나 알 수 없는 키면 거부** (변경 없음) |
 | `setweight reset` | 가중치 기본값(55/25/5/5/5/5) 복원 |
+| `sched` · `sched list` | 정기 스케줄 8종 + rsv 건수 + mkhr 요약 |
+| `sched set {대상} {HH:MM[,…]}` | 시각 변경 (단일: renewal·morning·pick·perf·briefing·gitsync / 복수: sell·real.계좌) |
+| `sched add\|del sell\|real.계좌 {HH:MM}` | 복수 시각 항목 추가·삭제 |
+| `sched on\|off {대상}` · `sched reset [{대상}]` | 활성화·기본값 복원 (`sched set briefing weekends on\|off`) |
+| `rsv time {번호} {HH:MM}` | 등록된 예약의 실행 시각만 수정 |
 
 **`settings.json` 주요 키** (기본값은 `settings-default.json`):
 
@@ -862,6 +870,7 @@ rsv once 15:20 sell all
 
 ```
 power off | restart (앞에 / 허용)
+autoreload | devreload | autoreload on | autoreload off
 login paper | login real | login renewal {HH:MM}
 mkhr {시작} {종료}
 tpr {값} | slr {값} | trst {하락%} {최소%}

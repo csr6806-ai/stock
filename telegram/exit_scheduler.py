@@ -125,7 +125,8 @@ def _loop() -> None:
         weekday = now.weekday() < 5
         today, hhmm = now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
         try:
-            schedule = get_auto_sell_settings()["schedule"] if weekday else []
+            sell_cfg = get_auto_sell_settings()
+            schedule = sell_cfg["schedule"] if weekday and sell_cfg.get("enabled", True) else []
             perf_time = get_recm_perf_time() if weekday else ""
             real_schedule = get_watch_real_schedule() if weekday else {}
             briefing = get_daily_briefing()

@@ -48,6 +48,18 @@ def remove_reservation(reservation_id: int) -> bool:
     return True
 
 
+def update_reservation_time(reservation_id: int, time_str: str) -> tuple[bool, str, str]:
+    """(성공 여부, 이전 시각, 새 시각). id 없거나 시각 형식 오류 시 (False, '', '')."""
+    data = load_reservations()
+    for item in data["items"]:
+        if item["id"] == reservation_id:
+            old_time = str(item.get("time", ""))
+            item["time"] = time_str
+            save_reservations(data)
+            return True, old_time, time_str
+    return False, "", ""
+
+
 def remove_all_reservations() -> int:
     data = load_reservations()
     count = len(data["items"])

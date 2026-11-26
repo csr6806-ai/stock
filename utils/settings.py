@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 from utils.file_io import bootstrap_json, load_json, save_json
@@ -292,8 +293,9 @@ def get_auto_sell_settings() -> dict:
     merged = {**defaults, **load_settings().get("auto_sell", {})}
     schedule = merged.get("schedule", [])
     return {
+        "enabled": bool(merged.get("enabled", True)),
         "confirm_timeout_sec": max(30, int(merged.get("confirm_timeout_sec", 300))),
-        "schedule": [str(t) for t in schedule] if isinstance(schedule, list) else [],
+        "schedule": _sort_unique_times(schedule) if isinstance(schedule, list) else [],
         "loss_zone_pct": float(merged.get("loss_zone_pct", -3.0)),
         "time_stop_days": max(1, int(merged.get("time_stop_days", 5))),
         "time_stop_max_return_pct": float(merged.get("time_stop_max_return_pct", 1.0)),
@@ -370,6 +372,309 @@ def get_recm_perf_time() -> str:
     """장 마감 후 recm_log 5·10·20일 수익률 자동 갱신 시각 (HH:MM, 빈 값이면 끔)."""
     defaults = load_json(DEFAULT_FILE)
     return str(load_settings().get("recm_perf_time", defaults.get("recm_perf_time", ""))).strip()
+
+
+def normalize_hhmm(raw: str) -> str | None:
+    """24시간제 HH:MM 검증·정규화 (9:5 -> 09:05). 실패 시 None."""
+    raw = str(raw or "").strip()
+    if not raw:
+        return None
+    parts = raw.split(":")
+    if len(parts) != 2:
+        return None
+    try:
+        hour, minute = int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return f"{hour:02d}:{minute:02d}"
+
+
+def parse_hhmm_list(raw: str) -> list[str] | None:
+    """쉼표·공백 구분 복수 시각 — 정규화·중복 제거·오름차순. 하나라도 잘못되면 None."""
+    tokens = [t for t in re.split(r"[\s,]+", str(raw or "").strip()) if t]
+    if not tokens:
+        return None
+    out: list[str] = []
+    for token in tokens:
+        normalized = normalize_hhmm(token)
+        if normalized is None:
+            return None
+        if normalized not in out:
+            out.append(normalized)
+    out.sort()
+    return out
+
+
+def _sort_unique_times(times: list) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in times:
+        normalized = normalize_hhmm(str(raw))
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            out.append(normalized)
+    out.sort()
+    return out
+
+
+def get_login_renewal() -> dict:
+    """키움 토큰 스케줄 갱신 {enabled, time}."""
+    defaults = load_json(DEFAULT_FILE).get("login_renewal", {"enabled": True, "time": "08:55"})
+    merged = {**defaults, **load_settings().get("login_renewal", {})}
+    time_str = normalize_hhmm(str(merged.get("time", "08:55"))) or "08:55"
+    return {"enabled": bool(merged.get("enabled", True)), "time": time_str}
+
+
+def set_login_renewal(*, enabled: bool | None = None, time: str | None = None) -> dict:
+    settings = load_settings()
+    block = {**get_login_renewal()}
+    if enabled is not None:
+        block["enabled"] = enabled
+    if time is not None:
+        normalized = normalize_hhmm(time)
+        if normalized is None:
+            raise ValueError("invalid time")
+        block["time"] = normalized
+        block["enabled"] = True
+    settings["login_renewal"] = block
+    save_settings(settings)
+    return get_login_renewal()
+
+
+def set_nextday_pick_time(which: str, time_str: str) -> dict:
+    """which = time | morning_time"""
+    normalized = normalize_hhmm(time_str)
+    if normalized is None:
+        raise ValueError("invalid time")
+    settings = load_settings()
+    pick = {**get_nextday_pick()}
+    pick[which] = normalized
+    if which == "time":
+        pick["enabled"] = True
+    else:
+        pick["morning_enabled"] = True
+    settings["nextday_pick"] = pick
+    save_settings(settings)
+    return get_nextday_pick()
+
+
+def set_auto_sell_schedule(times: list[str]) -> list[str]:
+    settings = load_settings()
+    sell = {**get_auto_sell_settings(), "schedule": times, "enabled": True}
+    settings["auto_sell"] = sell
+    save_settings(settings)
+    return get_auto_sell_settings()["schedule"]
+
+
+def set_auto_sell_enabled(enabled: bool) -> dict:
+    settings = load_settings()
+    settings["auto_sell"] = {**get_auto_sell_settings(), "enabled": enabled}
+    save_settings(settings)
+    return get_auto_sell_settings()
+
+
+def add_auto_sell_time(time_str: str) -> tuple[list[str], bool]:
+    normalized = normalize_hhmm(time_str)
+    if normalized is None:
+        raise ValueError("invalid time")
+    current = get_auto_sell_settings()["schedule"]
+    if normalized in current:
+        return current, False
+    return set_auto_sell_schedule(_sort_unique_times([*current, normalized])), True
+
+
+def del_auto_sell_time(time_str: str) -> tuple[list[str], bool]:
+    normalized = normalize_hhmm(time_str)
+    if normalized is None:
+        raise ValueError("invalid time")
+    current = get_auto_sell_settings()["schedule"]
+    if normalized not in current:
+        return current, False
+    return set_auto_sell_schedule([t for t in current if t != normalized]), True
+
+
+def get_watch_real_schedule_full() -> dict:
+    """{enabled, accounts: {계좌: [HH:MM]}}."""
+    cfg = _merged_block("watch_real_schedule")
+    accounts = cfg.get("accounts") or {}
+    cleaned = {
+        str(name): _sort_unique_times(times)
+        for name, times in accounts.items()
+        if isinstance(times, list)
+    }
+    return {"enabled": bool(cfg.get("enabled", True)), "accounts": cleaned}
+
+
+def set_watch_real_enabled(enabled: bool) -> dict:
+    settings = load_settings()
+    block = {**get_watch_real_schedule_full(), "enabled": enabled}
+    settings["watch_real_schedule"] = block
+    save_settings(settings)
+    return get_watch_real_schedule_full()
+
+
+def set_watch_real_account_times(account: str, times: list[str]) -> list[str]:
+    account = account.strip()
+    if not account:
+        raise ValueError("empty account")
+    settings = load_settings()
+    block = get_watch_real_schedule_full()
+    accounts = dict(block["accounts"])
+    accounts[account] = times
+    block = {**block, "enabled": True, "accounts": accounts}
+    settings["watch_real_schedule"] = block
+    save_settings(settings)
+    return get_watch_real_schedule_full()["accounts"].get(account, [])
+
+
+def add_watch_real_time(account: str, time_str: str) -> tuple[list[str], bool]:
+    normalized = normalize_hhmm(time_str)
+    if normalized is None:
+        raise ValueError("invalid time")
+    block = get_watch_real_schedule_full()
+    current = block["accounts"].get(account, [])
+    if normalized in current:
+        return current, False
+    updated = set_watch_real_account_times(account, _sort_unique_times([*current, normalized]))
+    return updated, True
+
+
+def del_watch_real_time(account: str, time_str: str) -> tuple[list[str], bool]:
+    normalized = normalize_hhmm(time_str)
+    if normalized is None:
+        raise ValueError("invalid time")
+    block = get_watch_real_schedule_full()
+    current = block["accounts"].get(account, [])
+    if normalized not in current:
+        return current, False
+    remaining = [t for t in current if t != normalized]
+    if remaining:
+        set_watch_real_account_times(account, remaining)
+    else:
+        settings = load_settings()
+        block = get_watch_real_schedule_full()
+        accounts = dict(block["accounts"])
+        accounts.pop(account, None)
+        settings["watch_real_schedule"] = {**block, "accounts": accounts}
+        save_settings(settings)
+    return get_watch_real_schedule_full()["accounts"].get(account, []), True
+
+
+def set_recm_perf_time(time_str: str) -> str:
+    settings = load_settings()
+    if not str(time_str).strip():
+        settings["recm_perf_time"] = ""
+    else:
+        normalized = normalize_hhmm(time_str)
+        if normalized is None:
+            raise ValueError("invalid time")
+        settings["recm_perf_time"] = normalized
+    save_settings(settings)
+    return get_recm_perf_time()
+
+
+def set_daily_briefing(*, enabled: bool | None = None, time: str | None = None, weekends: bool | None = None) -> dict:
+    settings = load_settings()
+    block = {**get_daily_briefing()}
+    if enabled is not None:
+        block["enabled"] = enabled
+    if weekends is not None:
+        block["weekends"] = weekends
+    if time is not None:
+        normalized = normalize_hhmm(time)
+        if normalized is None:
+            raise ValueError("invalid time")
+        block["time"] = normalized
+        block["enabled"] = True
+    settings["daily_briefing"] = block
+    save_settings(settings)
+    return get_daily_briefing()
+
+
+def set_git_sync(*, enabled: bool | None = None, time: str | None = None) -> dict:
+    settings = load_settings()
+    block = {**_merged_block("git_sync")}
+    if enabled is not None:
+        block["enabled"] = enabled
+    if time is not None:
+        normalized = normalize_hhmm(time)
+        if normalized is None:
+            raise ValueError("invalid time")
+        block["time"] = normalized
+        block["enabled"] = True
+    settings["git_sync"] = block
+    save_settings(settings)
+    return _merged_block("git_sync")
+
+
+_SCHEDULE_RESET_KEYS = (
+    "login_renewal",
+    "nextday_pick",
+    "auto_sell",
+    "watch_real_schedule",
+    "recm_perf_time",
+    "daily_briefing",
+    "git_sync",
+)
+
+_SCHEDULE_PARTIAL_MAP = {
+    "renewal": ["login_renewal"],
+    "morning": ["nextday_pick"],
+    "pick": ["nextday_pick"],
+    "sell": ["auto_sell"],
+    "real": ["watch_real_schedule"],
+    "perf": ["recm_perf_time"],
+    "briefing": ["daily_briefing"],
+    "gitsync": ["git_sync"],
+}
+
+
+def get_dev_autoreload() -> dict:
+    """개발용 소스 변경 자동 재기동 {enabled, poll_sec, settle_sec}. main.py 감독 실행 시에만 동작."""
+    defaults = load_json(DEFAULT_FILE).get(
+        "dev_autoreload",
+        {"enabled": False, "poll_sec": 3, "settle_sec": 2},
+    )
+    merged = {**defaults, **load_settings().get("dev_autoreload", {})}
+    poll = max(2, min(60, int(merged.get("poll_sec", 3))))
+    settle = max(1, min(30, int(merged.get("settle_sec", 2))))
+    return {
+        "enabled": bool(merged.get("enabled", False)),
+        "poll_sec": poll,
+        "settle_sec": settle,
+    }
+
+
+def set_dev_autoreload_enabled(enabled: bool) -> dict:
+    settings = load_settings()
+    block = {**get_dev_autoreload(), "enabled": enabled}
+    settings["dev_autoreload"] = block
+    save_settings(settings)
+    return get_dev_autoreload()
+
+
+def reset_schedules(target: str | None = None) -> list[str]:
+    """settings-default.json 기준 스케줄 블록 복원. target 생략 시 8종 전체. 복원된 키 목록 반환."""
+    defaults = load_json(DEFAULT_FILE)
+    settings = load_settings()
+    keys: list[str]
+    if target is None:
+        keys = list(_SCHEDULE_RESET_KEYS)
+    else:
+        mapped = _SCHEDULE_PARTIAL_MAP.get(target)
+        if mapped is None:
+            raise KeyError(target)
+        keys = mapped
+    restored: list[str] = []
+    for key in keys:
+        if key not in defaults:
+            continue
+        settings[key] = defaults[key]
+        restored.append(key)
+    save_settings(settings)
+    return restored
 
 
 def set_nextday_pick_enabled(enabled: bool, key: str = "enabled") -> dict:
@@ -518,4 +823,12 @@ def format_settings() -> str:
     else:
         lines.append(f"  서로 다른 종목 최대 {max_hold}개까지 보유")
     lines.append("  · 설정: mxhold {개수} (0=제한 없음, 신규 종목 매수에 적용)")
+    lines.extend(
+        [
+            "",
+            "[통합 스케줄] (sched · sched list)",
+            "  정기 8종 작업·예약 시각은 sched 명령으로 재시작 없이 조회·변경",
+            "  · 변경: sched set {대상} {HH:MM} · 추가/삭제: sched add|del sell|real.계좌 {HH:MM}",
+        ],
+    )
     return "\n".join(lines)
