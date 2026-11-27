@@ -1,4 +1,4 @@
-"""dev autoreload 명령·설정.  python -m unittest tests.test_dev_autoreload"""
+"""dev autoreload — quiet debounce·구문 검사.  python -m unittest tests.test_dev_autoreload"""
 
 import json
 import shutil
@@ -9,7 +9,7 @@ from unittest import mock
 
 from telegram.commands.autoreload_cmd import handle_autoreload
 from utils import settings as st
-from utils.dev_autoreload import _diff_paths
+from utils.dev_autoreload import _WatchState, _diff_paths, _tick
 
 
 class AutoreloadSettingsTest(unittest.TestCase):
@@ -47,6 +47,46 @@ class AutoreloadSettingsTest(unittest.TestCase):
             out = handle_autoreload(["on"])
             self.assertIn("감독", out)
             self.assertFalse(st.get_dev_autoreload()["enabled"])
+
+    def test_default_settle_and_syntax(self) -> None:
+        cfg = st.get_dev_autoreload()
+        self.assertGreaterEqual(cfg["settle_sec"], 8)
+        self.assertTrue(cfg["syntax_check"])
+
+
+class DebounceTest(unittest.TestCase):
+    def test_no_restart_while_files_still_changing(self) -> None:
+        base = {"a.py": 1.0, "b.py": 2.0}
+        state = _WatchState()
+        state, action, _ = _tick(state, base, {"a.py": 1.5, "b.py": 2.0}, now=0.0, settle_sec=8, syntax_check=False)
+        self.assertEqual(action, "wait")
+        state, action, _ = _tick(state, base, {"a.py": 1.5, "b.py": 2.0}, now=5.0, settle_sec=8, syntax_check=False)
+        self.assertEqual(action, "wait")
+        state, action, _ = _tick(
+            state, base, {"a.py": 1.6, "b.py": 2.0}, now=6.0, settle_sec=8, syntax_check=False
+        )
+        self.assertEqual(action, "wait")
+        state, action, _ = _tick(state, base, {"a.py": 1.6, "b.py": 2.0}, now=14.1, settle_sec=8, syntax_check=False)
+        self.assertEqual(action, "restart")
+
+    def test_idle_when_no_drift(self) -> None:
+        base = {"a.py": 1.0}
+        state = _WatchState()
+        state, action, changed = _tick(state, base, base, now=0.0, settle_sec=8, syntax_check=False)
+        self.assertEqual(action, "idle")
+        self.assertEqual(changed, [])
+
+    def test_syntax_hold_blocks_restart(self) -> None:
+        base = {"a.py": 1.0}
+        cur = {"a.py": 2.0}
+        state = _WatchState()
+        bad = lambda _: (False, "bad")
+        state, _, _ = _tick(state, base, cur, now=0.0, settle_sec=1, syntax_check=True, syntax_checker=bad)
+        state, action, _ = _tick(state, base, cur, now=10.0, settle_sec=1, syntax_check=True, syntax_checker=bad)
+        self.assertEqual(action, "syntax_hold")
+        ok = lambda _: (True, "")
+        _, action2, _ = _tick(state, base, cur, now=10.0, settle_sec=1, syntax_check=True, syntax_checker=ok)
+        self.assertEqual(action2, "restart")
 
 
 class AutoreloadSnapshotTest(unittest.TestCase):

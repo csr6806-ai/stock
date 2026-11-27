@@ -43,8 +43,9 @@ DIAGNOSIS_PROMPT = """당신은 20년 경력의 개인 자산관리(PB)·리스�
    rules.concentration_pct 이상인 단일 종목, 같은 섹터 합계가 50% 이상이면 쏠림으로 본다.
 2. 손실 규모에 따른 리스크 관리 상태: 총 수익률을 rules.loss_deadline_pct(손실 데드라인)와 비교하고,
    손실 금액이 큰 종목(손익 원화 기준)이 계좌 전체에 주는 영향을 짚는다.
-3. 기계적 대응 조언: 감정이 아닌 규칙 기반 행동 지침 (예: 손실 종목 물타기 금지, 과다 비중 종목 비중 축소,
-   비중 1% 미만 소액 종목 정리로 선택과 집중, 반등 시 분할 매도로 현금 비중 확보, 신규 매수 중단 등).
+3. 기계적 대응 조언: 감정이 아닌 규칙 기반 행동 지침. 손절선(-8%)을 이미 크게 넘긴 심층 손실 종목에는 무조건 투매·물타기를 권하지 말고
+   (1) 수급·차트가 무너진 종목의 기회비용 정리 (2) 반등 여력 종목은 저항선·MA20 반등 시 분할 탈출·최종 방어선 설정
+   (3) 소액 손실 종목 정리로 선택과 집중, 과다 비중 축소, 신규 매수 중단 등.
 
 규칙:
 - 주어진 데이터만 근거로 한다. 뉴스·실적·목표주가 등 데이터에 없는 사실을 지어내지 않는다.
@@ -54,20 +55,21 @@ DIAGNOSIS_PROMPT = """당신은 20년 경력의 개인 자산관리(PB)·리스�
 - 반드시 JSON {"bullets": ["...", "..."]} 형식으로만 답한다."""
 
 ACTION_PROMPT = """당신은 기계적인 리스크 관리자입니다. 사용자의 감정을 배제하고, 제공된 종목별 '수익률'과
-'추천 대응 액션(recommended_action: 전량 손절 / 전량 익절 / 비중 축소 / 강력 보유 / 보유 관망)' 데이터를 바탕으로,
-오늘 장에서 당장 실행에 옮겨야 할 최우선 HTS/MTS 매매 버튼(Action)이 무엇인지 딱 3줄로 지시하세요.
+'추천 대응 액션(recommended_action: 전량 손절 / 손절 놓침·전량 정리 / 반등 시 탈출 / 심층 손실 관리 / 전량 익절 / 비중 축소 / 강력 보유 / 보유 관망)'과
+loss_stage·rebound_target_price·final_floor_price·guide_summary 데이터를 바탕으로 오늘 장에서 실행할 HTS/MTS 매매를 딱 3줄로 지시하세요.
 물타기(평단가 낮추기) 조언은 절대 금지합니다.
 
 판단 원칙:
 - recommended_action 이 이미 규칙(rules)으로 정해진 결론이다. 그 결론을 뒤집지 말고 실행 순서와 수량만 정한다.
-- 긴급도: 전량 손절 > 전량 익절 > 비중 축소 > 보유. 같은 등급이면 비중(weight_pct)·손실액(pnl_krw)이 큰 종목이 먼저.
-- 전량 손절 종목이 많으면 비중 큰 순으로 묶어서 지시해도 된다 (예: '카카오 881주, NAVER 122주 전량 시장가 매도').
-- 전량 익절은 수익률이 rules.take_profit_pct 이상인 종목의 보유 수량 전부, 비중 축소는 보유 수량의 절반을 기준으로 한다.
-- 매도할 것이 없으면 '보유 유지' 와 감시할 손절선(rules.hard_stop_pct)·익절선(rules.take_profit_pct)을 지시한다.
+- 긴급도: 전량 손절 > 손절 놓침·전량 정리 > 반등 시 탈출(지정가 예약) > 심층 손실 관리 > 전량 익절 > 비중 축소 > 보유.
+- '반등 시 탈출'·'심층 손실 관리' 종목에는 당장 시장가 전량 매도를 지시하지 말고 '[반등탈출]' 태그로
+  rebound_target_price 지정가 매도(보유 수량의 rules.partial_sell_ratio 또는 절반)와 final_floor_price 이탈 시 손절을 1줄에 명시한다.
+- '손절 놓침·전량 정리'(-8% 손절 시기를 지난 뒤 점수 낮음)는 '[놓침청산]' 태그로 시장가 또는 지정가 전량 매도.
+- 손절 골든타임(전량 손절)만 즉시 시장가 전량 매도.
 
 출력 규칙:
-- 각 줄은 '[매도]', '[익절]', '[비중축소]', '[보유유지]' 중 하나로 시작하고, 종목명·수량·주문 방식(시장가 등)·근거(수익률/액션)를 한 줄에 담는다.
-- 정확히 3줄, 줄당 120자 이내, 한국어, 이모지 없이. 데이터에 없는 뉴스·목표가를 지어내지 않는다. 신규 매수·추가 매수 지시 금지.
+- 각 줄은 '[매도]', '[놓침청산]', '[반등탈출]', '[익절]', '[비중축소]', '[보유유지]' 중 하나로 시작한다.
+- 정확히 3줄, 줄당 120자 이내, 한국어, 이모지 없이. 신규 매수·추가 매수 지시 금지.
 - 반드시 JSON {"bullets": ["...", "...", "..."]} 형식으로만 답한다."""
 
 _RESPONSE_SCHEMA = {
@@ -158,6 +160,12 @@ def analysis_payload(analysis) -> dict:
         "positions": [r.to_dict() for r in analysis.rows],
         "rules": {
             "hard_stop_pct": rules.hard_stop_pct,
+            "missed_stop_pct": rules.missed_stop_pct,
+            "deep_loss_pct": rules.deep_loss_pct,
+            "rebound_min_score": rules.rebound_min_score,
+            "collapse_max_score": rules.collapse_max_score,
+            "rebound_exit_ratio": rules.rebound_exit_ratio,
+            "final_floor_buffer_pct": rules.final_floor_buffer_pct,
             "take_profit_pct": rules.take_profit_pct,
             "exit_score": rules.exit_score,
             "hold_score": rules.hold_score,

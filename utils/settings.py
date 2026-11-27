@@ -632,18 +632,19 @@ _SCHEDULE_PARTIAL_MAP = {
 
 
 def get_dev_autoreload() -> dict:
-    """개발용 소스 변경 자동 재기동 {enabled, poll_sec, settle_sec}. main.py 감독 실행 시에만 동작."""
+    """개발용 소스 변경 자동 재기동 {enabled, poll_sec, settle_sec, syntax_check}. main.py 감독 실행 시에만 동작."""
     defaults = load_json(DEFAULT_FILE).get(
         "dev_autoreload",
-        {"enabled": False, "poll_sec": 3, "settle_sec": 2},
+        {"enabled": False, "poll_sec": 3, "settle_sec": 8, "syntax_check": True},
     )
     merged = {**defaults, **load_settings().get("dev_autoreload", {})}
     poll = max(2, min(60, int(merged.get("poll_sec", 3))))
-    settle = max(1, min(30, int(merged.get("settle_sec", 2))))
+    settle = max(3, min(120, int(merged.get("settle_sec", 8))))
     return {
         "enabled": bool(merged.get("enabled", False)),
         "poll_sec": poll,
         "settle_sec": settle,
+        "syntax_check": bool(merged.get("syntax_check", True)),
     }
 
 

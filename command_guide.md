@@ -115,11 +115,12 @@
 
 | 명령 | 설명 |
 |------|------|
-| `help` | 텔레그램 요약 도움말 |
+| `help` | 텔레그램 전체 명령 요약 |
+| `help {명령}` | 해당 명령만 사용법 (예: `help sched`, `help watch`, `help recmchart 수급`) |
 | `power off` | 백그라운드 작업 정지·키움 로그아웃·텔레그램 알림 후 프로세스 **종료** |
 | `restart` / `/restart` | 위와 같이 정리한 뒤 **자동 재기동** (수정한 코드 반영, 약 10~20초). `main.py` 감독 프로세스가 봇을 자식 프로세스로 실행하다가 종료 코드 75 를 받으면 다시 띄움 (`utils/process_control.py`). 재기동 중 보낸 메시지는 무시되며, 진행 중 분석·승인 대기 매도는 취소, 자동 손절 감시·분할 매매는 재기동 후 자동 재개. 예약(`rsv`) 불가 |
 | `autoreload` · `devreload` | 소스 자동 재기동 설정 조회 (`settings.json` `dev_autoreload`) |
-| `autoreload on` · `off` | 개발 중 **changelog 와 동일 범위**의 `.py`·`.md` 변경 감지 → 약 2초 안정 후 `restart` 와 동일 재기동. **main.py 감독 자식 프로세스에서만** 동작. 런타임 `config/data/*.json` 변경은 무시 |
+| `autoreload on` · `off` | changelog 와 동일 범위 감시. **마지막 저장 후 settle(기본 8초) 동안 추가 mtime 변경 없을 때만** 재기동(Cursor 다파일 순차 저장 시 타이머 리셋). 변경 `.py` **구문 검사** 통과 후 restart. main.py 감독 자식에서만 동작 |
 
 ---
 
@@ -477,7 +478,7 @@ Panic 시장에서 무조건 '매수 금지' 대신, 이 패닉이 반등 기회
 | `watch import {그룹명}` | 영웅문 관심그룹 종목(ka01301)을 로컬 관심종목에 합침 — 이미 있는 종목은 건너뜀 (예: `watch import 지수`) |
 | `watch real` | 등록된 **타사 계좌**(한투 등 수동 잔고) 목록 (`config/data/external_accounts.json`, 키움 메인 계좌와 분리) |
 | `watch real {계좌} [noai]` | **계좌 정보** — 키움 현재가로 실시간 수익률·계좌 종합 (총 매입·평가·손익, 종목별 **비중**, 비중 높은 순) + 맨 아래 **AI 계좌 종합 점검**(쏠림·손실 리스크·기계적 조언, 최대 4줄 · 기준 `portfolio_advisor.loss_deadline_pct`·`concentration_pct`). 임시 메시지를 먼저 보내고 완료되면 그 메시지를 결과로 수정. `noai` 는 AI 생략. 주문 없음 (예: `watch real 한투`) |
-| `watch real anal {계좌}` | **계좌 분석** — 보유 종목 전부 recmtotal 종합 점수(수급·차트·환경·재료) 채점 → **수익률 우선 대응 액션**: 수익률 ≤ -8% 전량 손절(점수 무관) · ≥ +20% 전량 익절(점수 무관) · 수익 & 점수≥70 강력 보유 · 손실 & 점수<60 비중 축소 · 그 외 보유 관망 (임계값 `settings.json` `position_action`) → **AI 매매 실행 지시 3줄**(기계적 리스크 관리자, 물타기 금지). 종목당 약 6초. 주문 없음 (예: `watch real anal 삼증`) |
+| `watch real anal {계좌}` | **계좌 분석** — recmtotal 채점 후 수익률 우선 대응: **-8%~-15% 골든타임 전량 손절** · **-15% 이하 손절 놓침**은 점수 60↑ 반등 시 탈출(목표가·방어선) / 45↓ **손절 놓침·전량 정리** · **-30%↓** 심층 관리·정리 (`position_action`) → AI 매매 지시 3줄(반등탈출·놓침청산 구분, 물타기 금지) |
 | `watch real {계좌} add {종목명\|코드} {수량} {평단}` | 매수분 추가 — 같은 종목은 수량 합산·**평단 가중평균** 병합, 없던 계좌는 새로 생성 (예: `watch real 한투 add 삼성전자 182 55722`) |
 | `watch real {계좌} del {종목}` · `list` · `clear` | 종목 삭제 · 등록 잔고 확인 · 계좌 삭제 |
 

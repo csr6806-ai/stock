@@ -45,10 +45,11 @@ class DecisionMatrixTest(unittest.TestCase):
     def kind(self, ret, score):
         return act.determine_position_action(ret, score, RULES).kind
 
-    def test_hard_stop_ignores_score(self) -> None:
+    def test_golden_stop_and_missed_zone(self) -> None:
         self.assertEqual(self.kind(-8.0, 99), act.FULL_STOP)
-        self.assertEqual(self.kind(-16.07, 45), act.FULL_STOP)
         self.assertEqual(self.kind(-9.0, None), act.FULL_STOP)
+        self.assertEqual(self.kind(-16.07, 45), act.REBOUND_EXIT)
+        self.assertEqual(self.kind(-16.07, 35), act.MISSED_STOP_EXIT)
         self.assertEqual(self.kind(-7.9, 99), act.HOLD)
 
     def test_full_take_profit_ignores_score(self) -> None:
@@ -98,19 +99,19 @@ class AnalyzeTest(unittest.TestCase):
         self.assertIsNone(sw.call_args.kwargs["log_source"])
         self.assertTrue(sw.call_args.kwargs["include_all"])
         self.assertEqual([r.position.holding.name for r in out.rows], ["카카오", "삼천당제약"])
-        self.assertEqual(out.rows[0].action.kind, act.FULL_STOP)
+        self.assertEqual(out.rows[0].action.kind, act.REBOUND_EXIT)
         self.assertEqual(out.rows[1].total_score, None)
         self.assertEqual(out.rows[1].score_note, "수급 데이터 없음")
         self.assertEqual(out.rows[1].action.kind, act.HOLD)
-        self.assertEqual(out.rows[0].to_dict()["recommended_action"], "전량 손절")
+        self.assertEqual(out.rows[0].to_dict()["recommended_action"], "반등 시 탈출")
 
 
 class PayloadTest(unittest.TestCase):
     def test_payload_has_actions_and_rules(self) -> None:
         data = pa.analysis_payload(_analysis())
-        self.assertEqual([p["recommended_action"] for p in data["positions"]], ["전량 손절", "강력 보유"])
+        self.assertEqual([p["recommended_action"] for p in data["positions"]], ["반등 시 탈출", "강력 보유"])
         self.assertEqual(data["positions"][0]["total_score"], 45)
-        self.assertEqual(data["summary"]["action_counts"]["전량 손절"], 1)
+        self.assertEqual(data["summary"]["action_counts"]["반등 시 탈출"], 1)
         self.assertEqual((data["rules"]["hard_stop_pct"], data["rules"]["take_profit_pct"]), (-8.0, 20.0))
         json.dumps(data, ensure_ascii=False)
 
@@ -189,8 +190,8 @@ class ReportTest(unittest.TestCase):
     def test_analysis_report(self) -> None:
         text = format_external_analysis_report(_analysis(pa.AdvisorResult(["[매도] 카카오 881주 전량"], model="m")))
         self.assertIn("[1] [한투] 계좌 분석 · 포지션 대응 (수익률 우선)", text)
-        self.assertIn("* 대응 요약: 전량 손절 1 · 전량 익절 0 · 비중 축소 0 · 강력 보유 1 · 보유 관망 0", text)
-        self.assertIn("1. 카카오 [전량 손절]\n - 수익률: -16.07% (비중:", text)
+        self.assertIn("반등 시 탈출 1", text)
+        self.assertIn("1. 카카오 [반등 시 탈출]\n - 수익률: -16.07% (비중:", text)
         self.assertIn(" - 종합스코어: 45점 (수급 45 · 차트 45 · 환경·재료 50)", text)
         self.assertIn("2. 삼천당제약 [강력 보유]", text)
         self.assertIn("[AI 매매 실행 지시]\n- [매도] 카카오 881주 전량\n> AI 참고 의견 (m)", text)
@@ -237,7 +238,7 @@ class CommandFlowTest(unittest.TestCase):
         self.assertIn("[AI 계좌 종합 점검 결과]\n- 편중 리스크: 카카오", info)
         self.assertNotIn("[AI 매매 실행 지시]", info)
         self.assertNotIn("[AI 계좌 종합 점검 결과]", report)
-        self.assertIn("[전량 손절]", report)
+        self.assertIn("[반등 시 탈출]", report)
         self.assertIn("- [매도] 카카오", report)
 
 

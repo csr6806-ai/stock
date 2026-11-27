@@ -28,8 +28,10 @@ def handle_autoreload(args: list[str]) -> str:
             _SEP,
             f"* 상태: [{'ON' if on else 'OFF'}]",
             f"* 감독 프로세스: {'연결됨 (main.py)' if sup else '없음 — 자동 재기동 불가'}",
-            f"* 감시 주기: {cfg['poll_sec']}초 · 안정 대기: {cfg['settle_sec']}초",
+            f"* 감시 주기: {cfg['poll_sec']}초 · 안정 대기: {cfg['settle_sec']}초 (이 시간 동안 추가 저장 없을 때만 재기동)",
+            f"* 구문 검사: [{'ON' if cfg.get('syntax_check', True) else 'OFF'}] (변경 .py 파싱 실패 시 재기동 보류)",
             "* 추적: changelog 와 동일 (.py·.md·.mdc, config/data 런타임 JSON 제외)",
+            "* Cursor/에이전트 다파일 순차 저장 시 타이머가 저장마다 리셋되어 중간 재기동을 피합니다.",
             "> autoreload on | off",
         ]
         return "\n".join(lines)
@@ -48,7 +50,7 @@ def handle_autoreload(args: list[str]) -> str:
                 _SEP,
                 "[1] autoreload [ON]",
                 _SEP,
-                "* 소스 저장 후 약 2초 뒤 자동 restart (수정 코드 반영)",
+                f"* 마지막 저장 후 {get_dev_autoreload()['settle_sec']}초간 변경 없을 때 restart (구문 오류 시 보류)",
                 "> autoreload off 로 끄기",
             ],
         )

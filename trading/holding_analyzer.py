@@ -203,6 +203,33 @@ def _summary_block(a: HoldingsAnalysis) -> str:
     return "\n".join(lines)
 
 
+def _loss_guide_lines(r: HoldingResult) -> list[str]:
+    bp = r.position.return_bp
+    if bp is None:
+        return []
+    from trading.position_action import ActionRules, build_missed_stop_guide, determine_position_action
+
+    rules = ActionRules.from_settings()
+    return_pct = bp / 100.0
+    if return_pct > rules.hard_stop_pct:
+        return []
+    score = r.total if r.score else None
+    action = determine_position_action(return_pct, score, rules)
+    guide = build_missed_stop_guide(
+        return_pct=return_pct,
+        price=float(r.position.price),
+        avg_price=float(r.position.avg_price),
+        weight_pct=r.weight_bp / 100.0,
+        total_score=score,
+        rules=rules,
+        action_kind=action.kind,
+    )
+    lines = ["[손절 대응 가이드]", f"* {action.label} — {action.reason}"]
+    lines.extend(f"* {line}" for line in guide.guide_lines)
+    lines.append(f"> {guide.position_note} · 물타기 금지")
+    return lines
+
+
 def _stock_block(idx: int, r: HoldingResult, panic: PanicItem | None = None) -> str:
     panic_lines = [esc(line) for line in stock_lines(panic.buy)] if panic else []
     if r.score is None or r.data is None:
@@ -224,6 +251,12 @@ def _stock_block(idx: int, r: HoldingResult, panic: PanicItem | None = None) -> 
         tag = news_icon(r.news)
         prefix = f"{tag} " if tag else ""
         lines.append(f"{prefix}{esc(news_line(r.news))}")
+    guide_lines = _loss_guide_lines(r)
+    if guide_lines:
+        from trading.report_format import SEP
+
+        lines.append(SEP)
+        lines.extend(guide_lines)
     lines += panic_lines
     return "\n".join(lines + ([rest] if rest else []))
 

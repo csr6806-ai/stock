@@ -404,8 +404,20 @@ def format_external_account_report(pf, diagnosis=None) -> str:
             lines += [f"{idx}. {h.name or h.code} [현재가 조회 실패: {p.error or '시세 없음'}]", holding]
             continue
         day = f" (당일 {p.change_pct:+.2f}%)" if p.change_pct is not None else ""
+        loss_tag = ""
+        try:
+            from trading.position_action import ActionRules
+
+            rules = ActionRules.from_settings()
+            if p.return_pct <= rules.hard_stop_pct:
+                if p.return_pct > rules.missed_stop_pct:
+                    loss_tag = " - 손절 골든타임"
+                else:
+                    loss_tag = " - 손절 놓침 구간 — watch real anal 로 탈출가·청산가 확인"
+        except Exception:
+            pass
         lines += [
-            f"{idx}. {h.name or h.code} [비중: {pf.weight_pct(p):.2f}%]",
+            f"{idx}. {h.name or h.code} [비중: {pf.weight_pct(p):.2f}%]{loss_tag}",
             f"{holding} / 현재가: {p.price:,}원{day}",
             f" - 손익: {round(p.pnl):,}원 / 수익률: {p.return_pct:.4f}% / 평가 {round(p.value):,}원",
         ]
@@ -440,12 +452,18 @@ def format_external_analysis_report(analysis) -> str:
     lines += [SEP, "[종목별 대응] (비중 높은 순)"]
     for idx, r in enumerate(analysis.rows, 1):
         p = r.position
-        lines += [
+        block = [
             f"{idx}. {p.holding.name or p.holding.code} {r.action.tag}",
             f" - 수익률: {p.return_pct:+.2f}% (비중: {r.weight_pct:.2f}%) / 손익: {round(p.pnl):,}원",
             f" - 종합스코어: {r.score_text()}",
-            f" > {r.action.reason}",
         ]
+        g = r.missed_guide
+        if g is not None and g.stage != "손절 골든타임":
+            for line in g.guide_lines:
+                block.append(f" - {line}")
+            block.append(f" - 대응 지침: {g.position_note}")
+        block.append(f" > {r.action.reason}")
+        lines += block
     diagnosis = analysis.diagnosis
     if diagnosis is not None:
         lines += [SEP, "[AI 매매 실행 지시]"]

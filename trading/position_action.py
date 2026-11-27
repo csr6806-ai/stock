@@ -1,14 +1,11 @@
 """타사 계좌 포지션 대응 (watch real anal {계좌}) — 실시간 수익률 최우선 + 종합 점수(Total Score) 보조 → 기계적 액션.
 
   판단 순서 (위에서 먼저 걸리는 규칙 적용, 임계값은 settings position_action):
-    1. 수익률 ≤ hard_stop_pct(-8%)          → 전량 손절   (점수와 무관 · 계좌 붕괴 방지)
-    2. 수익률 ≥ take_profit_pct(+20%)       → 전량 익절   (점수와 무관 · 목표 수익 확정)
-    3. 수익률 > 0 & 점수 ≥ hold_score(70)   → 강력 보유   (Let Profit Run)
-    4. 수익률 ≤ 0 & 점수 < exit_score(60)   → 비중 축소   (손실 최소화)
-    5. 그 외                                → 보유 관망
+    1. 수익률 ≥ take_profit_pct(+20%)       → 전량 익절   (점수와 무관)
+    2. 수익률 > hard_stop_pct(-8%)          → 수익·손실 + 점수 기반 보유/축소/강력보유
+    3. 손절 골든타임 (-15% < 수익률 ≤ -8%)   → 전량 손절
+    4. 손절 놓침(-15%↓) / 심층 침체(≤ -30%)  → 점수·구간별 반등 탈출 / 전량 정리 / 심층 관리
   종합 점수는 watch analyze 와 같은 recmtotal 채점 (수급 55 · 차트 25 · 섹터·시황·유동성·재료 각 5%, 0~100).
-  점수를 못 구한 종목(ETF 수급 없음 등)은 1·2번(손절선·익절선)만 적용하고 나머지는 보유 관망으로 둔다.
-  PARTIAL_TAKE(부분 매도)는 예전 규칙의 기록·라벨 호환용으로만 남아 있다.
 """
 
 from __future__ import annotations
@@ -22,12 +19,35 @@ PARTIAL_TAKE = "partial_take"
 STRONG_HOLD = "strong_hold"
 REDUCE = "reduce"
 HOLD = "hold"
-ACTION_ORDER = (FULL_STOP, FULL_TAKE, REDUCE, STRONG_HOLD, HOLD)  # 요약·AI 전달 시 긴급도 순
+MISSED_STOP_EXIT = "missed_stop_exit"
+REBOUND_EXIT = "rebound_exit"
+DEEP_LOSS_HOLD = "deep_loss_hold"
+
+STAGE_GOLDEN_STOP = "손절 골든타임"
+STAGE_MISSED_STOP = "손절 놓침 구간"
+STAGE_DEEP_LOSS = "심층 침체 구간"
+
+ACTION_ORDER = (
+    FULL_STOP,
+    MISSED_STOP_EXIT,
+    REBOUND_EXIT,
+    DEEP_LOSS_HOLD,
+    FULL_TAKE,
+    REDUCE,
+    STRONG_HOLD,
+    HOLD,
+)
 
 
 @dataclass(frozen=True)
 class ActionRules:
     hard_stop_pct: float = -8.0
+    missed_stop_pct: float = -15.0
+    deep_loss_pct: float = -30.0
+    rebound_min_score: int = 60
+    collapse_max_score: int = 45
+    rebound_exit_ratio: float = 0.5
+    final_floor_buffer_pct: float = 5.0
     take_profit_pct: float = 20.0
     exit_score: int = 60
     hold_score: int = 70
@@ -41,6 +61,12 @@ class ActionRules:
         base = cls()
         return cls(
             hard_stop_pct=float(cfg.get("hard_stop_pct", base.hard_stop_pct)),
+            missed_stop_pct=float(cfg.get("missed_stop_pct", base.missed_stop_pct)),
+            deep_loss_pct=float(cfg.get("deep_loss_pct", base.deep_loss_pct)),
+            rebound_min_score=int(cfg.get("rebound_min_score", base.rebound_min_score)),
+            collapse_max_score=int(cfg.get("collapse_max_score", base.collapse_max_score)),
+            rebound_exit_ratio=float(cfg.get("rebound_exit_ratio", base.rebound_exit_ratio)),
+            final_floor_buffer_pct=float(cfg.get("final_floor_buffer_pct", base.final_floor_buffer_pct)),
             take_profit_pct=float(cfg.get("take_profit_pct", base.take_profit_pct)),
             exit_score=int(cfg.get("exit_score", base.exit_score)),
             hold_score=int(cfg.get("hold_score", base.hold_score)),
@@ -48,6 +74,7 @@ class ActionRules:
         )
 
     def labels(self) -> dict[str, str]:
+        ratio = f"{self.rebound_exit_ratio:.0%}"
         return {
             FULL_STOP: "전량 손절",
             FULL_TAKE: "전량 익절",
@@ -55,13 +82,17 @@ class ActionRules:
             STRONG_HOLD: "강력 보유",
             REDUCE: "비중 축소",
             HOLD: "보유 관망",
+            MISSED_STOP_EXIT: "손절 놓침·전량 정리",
+            REBOUND_EXIT: "반등 시 탈출",
+            DEEP_LOSS_HOLD: "심층 손실 관리",
         }
 
     def text(self) -> str:
         return (
-            f"손절 수익률≤{self.hard_stop_pct:+g}% (점수 무관) · "
-            f"익절 수익률≥{self.take_profit_pct:+g}% -> 전량 익절 (점수 무관) · "
-            f"수익 & 점수≥{self.hold_score} -> 강력 보유 · 손실 & 점수<{self.exit_score} -> 비중 축소"
+            f"골든타임 손절 {self.missed_stop_pct:+g}%~{self.hard_stop_pct:+g}% -> 전량 손절 · "
+            f"{self.missed_stop_pct:+g}% 이하 손절 놓침 -> 점수 {self.rebound_min_score}↑ 반등 시 탈출 / "
+            f"{self.collapse_max_score} 미만 전량 정리 (물타기 금지) · "
+            f"익절 {self.take_profit_pct:+g}%↑ · 수익&점수≥{self.hold_score} 보유 · 손실&점수<{self.exit_score} 축소"
         )
 
 
@@ -76,19 +107,170 @@ class PositionAction:
         return f"[{self.label}]"
 
 
+@dataclass(frozen=True)
+class MissedStopGuide:
+    stage: str
+    rebound_target_price: int
+    rebound_target_pct: float
+    expected_return_at_target: float | None
+    final_floor_price: int
+    position_note: str
+    guide_lines: tuple[str, ...]
+
+    def summary(self) -> str:
+        return " · ".join(self.guide_lines[:3])
+
+
+def loss_stage(return_pct: float, rules: ActionRules) -> str:
+    if return_pct > rules.hard_stop_pct:
+        return ""
+    if return_pct > rules.missed_stop_pct:
+        return STAGE_GOLDEN_STOP
+    if return_pct > rules.deep_loss_pct:
+        return STAGE_MISSED_STOP
+    return STAGE_DEEP_LOSS
+
+
+def build_missed_stop_guide(
+    *,
+    return_pct: float,
+    price: float,
+    avg_price: float,
+    weight_pct: float,
+    total_score: int | None,
+    rules: ActionRules,
+    chart: dict | None = None,
+    leader_avg_price: float | None = None,
+    action_kind: str | None = None,
+) -> MissedStopGuide:
+    """손절선 이하 보유 종목용 탈출 가격·비중 조언 (순수 함수)."""
+    stage = loss_stage(return_pct, rules)
+    plan = (chart or {}).get("plan") or {}
+    metrics = (chart or {}).get("metrics") or {}
+
+    rebound = _pick_rebound_target(price, avg_price, plan, metrics)
+    rebound_pct = (rebound / price - 1.0) * 100.0 if price > 0 else 0.0
+    expected: float | None = None
+    if avg_price > 0:
+        expected = (rebound / avg_price - 1.0) * 100.0
+
+    support = plan.get("support") or plan.get("stop")
+    support_floor = float(support) * 0.98 if support else 0.0
+    buffer_floor = price * (1.0 - rules.final_floor_buffer_pct / 100.0)
+    final_floor = int(round(max(support_floor, buffer_floor)))
+
+    if weight_pct < 5.0:
+        position_note = (
+            f"비중 {weight_pct:.1f}% 소액 — 심리 안정·계좌 단순화를 위해 물타기 없이 정리 검토"
+        )
+    elif weight_pct >= 15.0:
+        position_note = (
+            f"비중 {weight_pct:.1f}% 과다 — 물타기 금지, 반등 목표가 도달 시 "
+            f"{rules.rebound_exit_ratio:.0%} 우선 축소"
+        )
+    else:
+        position_note = "물타기 금지 — 반등 분할 또는 최종 방어선 이탈 시 전량 정리"
+
+    lines: list[str] = []
+    if stage == STAGE_GOLDEN_STOP:
+        lines.append(f"손실 단계: {stage} — 심층 손실({rules.missed_stop_pct:+g}% 이하) 전 원금 보존을 위해 즉시 전량 손절")
+    elif stage == STAGE_MISSED_STOP:
+        lines.append(
+            f"손실 단계: {stage} ({rules.hard_stop_pct:+g}% 손절 못 함 · {rules.missed_stop_pct:+g}% 이하)"
+            + (" — 현재가 투매 자제" if action_kind == REBOUND_EXIT else "")
+        )
+    else:
+        lines.append(f"손실 단계: {stage} ({rules.deep_loss_pct:+g}% 이하)")
+    if stage != STAGE_GOLDEN_STOP:
+        lines.append(
+            f"반등 탈출가: {rebound:,}원 ({rebound_pct:+.1f}% 반등 시"
+            + (f" · 예상 수익률 {expected:+.1f}%)" if expected is not None else ")")
+        )
+        lines.append(f"최종 방어선: {final_floor:,}원 (-{rules.final_floor_buffer_pct:.0f}% 이탈 시 무조건 전량 손절)")
+        if leader_avg_price and leader_avg_price > 0:
+            lines.append(f"주포 추정 평단 {leader_avg_price:,.0f}원 참고 — 물타기·평단 낮추기 금지")
+
+    return MissedStopGuide(
+        stage=stage,
+        rebound_target_price=rebound,
+        rebound_target_pct=round(rebound_pct, 2),
+        expected_return_at_target=round(expected, 2) if expected is not None else None,
+        final_floor_price=final_floor,
+        position_note=position_note,
+        guide_lines=tuple(lines[:4]),
+    )
+
+
+def _pick_rebound_target(price: float, avg_price: float, plan: dict, metrics: dict) -> int:
+    candidates: list[float] = []
+    for key in ("target", "resistance"):
+        val = plan.get(key)
+        if val:
+            candidates.append(float(val))
+    ma20 = metrics.get("ma20")
+    if ma20:
+        candidates.append(float(ma20))
+    if candidates:
+        rebound = max(candidates)
+    else:
+        rebound = price * 1.07
+    if avg_price > 0 and rebound > avg_price:
+        rebound = avg_price
+    return max(int(round(rebound)), int(round(price)) + 1)
+
+
+def _loss_zone_action(
+    return_pct: float, total_score: int | None, rules: ActionRules
+) -> tuple[str, str]:
+    """(kind, reason_suffix) for return_pct <= hard_stop_pct and past golden window."""
+    ret = f"수익률 {return_pct:+.2f}%"
+    score_txt = f"점수 {total_score}" if total_score is not None else "점수 산출 실패"
+
+    if return_pct > rules.deep_loss_pct:
+        if total_score is None:
+            return MISSED_STOP_EXIT, f"{ret} · {score_txt} — 데이터 부재, 방치 금지 정리"
+        if total_score >= rules.rebound_min_score:
+            return REBOUND_EXIT, f"{ret} (손절 골든타임 경과) & {score_txt} ≥ {rules.rebound_min_score} -> 반등 목표가 분할 청산"
+        if total_score >= rules.collapse_max_score:
+            return REBOUND_EXIT, f"{ret} & {score_txt} ({rules.collapse_max_score}~{rules.rebound_min_score - 1}) -> 단기 반등 시 비중 축소"
+        return MISSED_STOP_EXIT, f"{ret} & {score_txt} < {rules.collapse_max_score} -> 추세 붕괴·정리 권장"
+
+    deep_threshold = rules.rebound_min_score + 5
+    if total_score is not None and total_score >= deep_threshold:
+        return DEEP_LOSS_HOLD, (
+            f"{ret} (심층 침체) & {score_txt} ≥ {deep_threshold} -> 극단 낙폭·수급 회복, 단계적 축소"
+        )
+    return MISSED_STOP_EXIT, f"{ret} (심층 침체) & {score_txt if total_score is not None else '점수 없음'} -> 기회비용 회수 정리"
+
+
 def determine_position_action(
     return_pct: float, total_score: int | None, rules: ActionRules | None = None
 ) -> PositionAction:
-    """실시간 수익률(%) + 종합 점수(0~100, 없으면 None) → 대응 액션. 수익률 규칙이 점수보다 먼저다."""
+    """실시간 수익률(%) + 종합 점수(0~100, 없으면 None) → 대응 액션."""
     r = rules or ActionRules()
     label = r.labels()
     ret = f"수익률 {return_pct:+.2f}%"
-    if return_pct <= r.hard_stop_pct:
-        return PositionAction(FULL_STOP, label[FULL_STOP], f"{ret} ≤ 손절선 {r.hard_stop_pct:+g}% -> 점수와 무관하게 전량 손절")
+
     if return_pct >= r.take_profit_pct:
-        return PositionAction(FULL_TAKE, label[FULL_TAKE], f"{ret} ≥ 익절선 {r.take_profit_pct:+g}% -> 점수와 무관하게 전량 익절")
+        return PositionAction(
+            FULL_TAKE,
+            label[FULL_TAKE],
+            f"{ret} ≥ 익절선 {r.take_profit_pct:+g}% -> 점수와 무관하게 전량 익절",
+        )
+
+    if return_pct <= r.hard_stop_pct:
+        if return_pct > r.missed_stop_pct:
+            return PositionAction(
+                FULL_STOP,
+                label[FULL_STOP],
+                f"{ret} ≤ 손절선 {r.hard_stop_pct:+g}% (손절 골든타임 이내) -> 심층 하락 전 전량 손절",
+            )
+        kind, suffix = _loss_zone_action(return_pct, total_score, r)
+        return PositionAction(kind, label[kind], suffix)
+
     if total_score is None:
         return PositionAction(HOLD, label[HOLD], f"{ret} · 종합 점수 산출 실패 -> 손절선·익절선만 감시")
+
     score = f"점수 {total_score}"
     if return_pct > 0 and total_score >= r.hold_score:
         return PositionAction(STRONG_HOLD, label[STRONG_HOLD], f"수익 중 & {score} ≥ {r.hold_score} -> 추세 끝까지 보유")
@@ -97,8 +279,30 @@ def determine_position_action(
     if return_pct > 0:
         note = f"수익 중 · {score} (강력 보유 {r.hold_score} 미만) -> 보유하며 익절선 {r.take_profit_pct:+g}%·점수 이탈 감시"
     else:
-        note = f"손실 구간이나 {score} ≥ {r.exit_score} -> 손절선 {r.hard_stop_pct:+g}% 이탈 시 전량 손절"
+        note = f"손실 구간이나 {score} ≥ {r.exit_score} -> 손절선 {r.hard_stop_pct:+g}% 이탈 시 대응 규칙 적용"
     return PositionAction(HOLD, label[HOLD], note)
+
+
+def chart_context_from_item(item) -> dict | None:
+    if item is None:
+        return None
+    chart = item.chart
+    plan = getattr(chart, "plan", None) or {}
+    metrics = getattr(chart, "metrics", None) or {}
+    return {"plan": dict(plan), "metrics": dict(metrics)}
+
+
+def leader_avg_from_item(item) -> float | None:
+    data = getattr(item, "data", None) if item is not None else None
+    if data is None:
+        return None
+    avg = getattr(data, "leader_avg_price", None)
+    if avg is None and hasattr(data, "flow"):
+        avg = getattr(data.flow, "leader_avg", None) if data.flow else None
+    try:
+        return float(avg) if avg else None
+    except (TypeError, ValueError):
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -113,6 +317,7 @@ class PositionAnalysis:
     action: PositionAction
     item: object | None = None  # trading.recm_total.TotalItem (채점 성공 시)
     score_note: str = ""  # 채점 실패 사유
+    missed_guide: MissedStopGuide | None = None
 
     @property
     def total_score(self) -> int | None:
@@ -128,7 +333,7 @@ class PositionAnalysis:
         """포트폴리오 항목 dict — recommended_action 포함 (AI 전달·외부 사용)."""
         p = self.position
         h = p.holding
-        return {
+        out = {
             "name": h.name or h.code,
             "qty": h.qty,
             "avg_price": round(h.avg_price),
@@ -140,13 +345,26 @@ class PositionAnalysis:
             "recommended_action": self.action.label,
             "action_reason": self.action.reason,
         }
+        g = self.missed_guide
+        if g is not None:
+            out.update(
+                {
+                    "loss_stage": g.stage,
+                    "rebound_target_price": g.rebound_target_price,
+                    "rebound_target_pct": g.rebound_target_pct,
+                    "final_floor_price": g.final_floor_price,
+                    "guide_summary": g.summary(),
+                    "position_note": g.position_note,
+                }
+            )
+        return out
 
 
 @dataclass
 class AccountAnalysis:
     portfolio: object  # trading.external_account.ExternalPortfolio
     rules: ActionRules
-    rows: list[PositionAnalysis] = field(default_factory=list)  # 비중 높은 순 (현재가 실패 종목 제외)
+    rows: list[PositionAnalysis] = field(default_factory=list)
     diagnosis: object | None = None  # trading.portfolio_advisor.AdvisorResult
 
     def count(self, kind: str) -> int:
@@ -185,9 +403,30 @@ def analyze_external_account(
     out = AccountAnalysis(pf, rules)
     for p in pf.evaluated:
         item = by_code.get(p.holding.code)
-        action = determine_position_action(p.return_pct, item.total if item else None, rules)
+        score = item.total if item else None
+        action = determine_position_action(p.return_pct, score, rules)
+        guide = None
+        if p.return_pct <= rules.hard_stop_pct:
+            guide = build_missed_stop_guide(
+                return_pct=p.return_pct,
+                price=float(p.price),
+                avg_price=float(p.holding.avg_price),
+                weight_pct=pf.weight_pct(p),
+                total_score=score,
+                rules=rules,
+                chart=chart_context_from_item(item),
+                leader_avg_price=leader_avg_from_item(item),
+                action_kind=action.kind,
+            )
         out.rows.append(
-            PositionAnalysis(p, pf.weight_pct(p), action, item, "" if item else notes.get(p.holding.code, "채점 결과 없음"))
+            PositionAnalysis(
+                p,
+                pf.weight_pct(p),
+                action,
+                item,
+                "" if item else notes.get(p.holding.code, "채점 결과 없음"),
+                guide,
+            )
         )
     from trading.signal_log import record_position_actions
 
