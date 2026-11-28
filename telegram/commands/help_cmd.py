@@ -84,7 +84,7 @@ FULL_HELP_LINES: list[str] = [
     "  [그룹명] 을 붙이면 로컬 관심종목 대신 영웅문 관심그룹을 실시간 조회 (예: watch recm 지수 news)",
     "  watch real [계좌] [noai] - 타사 계좌(한투·삼증 등) 계좌 정보: 실시간 수익률·비중 + AI 계좌 종합 점검(쏠림·손실 리스크·기계적 조언) (예: watch real 한투, noai 는 AI 생략, 주문 없음) · 장중 자동: 한투 10·12·14시 / 삼증 11·13·15시",
     "  watch real anal {계좌} - 계좌 분석: 종목별 종합 점수 + 수익률 우선 대응 액션(-8% 전량 손절·+20% 전량 익절·강력 보유·비중 축소) + AI 매매 실행 지시 3줄",
-    "  watch real {계좌} add {종목명|코드} {수량} {평단} | del {종목} | list | clear - 잔고 등록(같은 종목 평단 가중평균 병합)·삭제·확인",
+    "  watch real {계좌} add {종목} {수량} {평단} | set {종목} {수량} {평단} | qty {종목} {수량} | del {종목} | list | clear - 잔고 add·정정(set/qty)·삭제",
     "",
     "미국 주식 (us · 국내 watch 와 분리 · Phase 1~2 조회·추천):",
     "  us watch add {티커} [ND|NY|NA] - 로컬 등록 (예: us watch add NVDA)",

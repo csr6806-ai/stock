@@ -5,10 +5,11 @@
         (daily_briefing.weekends=false 면 평일만) · 수동은 '점검' 명령
   입력: 실행 시점에 실제 데이터로 채운 현황 — 복기 통계(최근 N일 청산·승률·근거 연결률), 추천 성과 기록 현황,
         데이터 파일별 행 수·크기, 이미 구현된 기능 목록, 최근 제안 이력(같은 주제 반복 방지),
+        프로그램 변경 이력(utils/changelog.py → logs/changes/changelog.jsonl, 최근 N일 · 미기록 파일 변경),
         소스 정적 점검(utils/code_audit.py — 중복 함수·하드코딩 상수·광범위 except·TODO·큰 파일·설정 키)
   AI  : Gemini (utils.gemini.post_gemini_async, 모델 fallback · 한도 초과 SKIP) — CTO·수석 퀀트 역할, JSON 스키마 응답
   출력: 텔레그램 2개 메시지 (브리핑 본문 · 개발 프롬프트) — Design Language(이모지 없음) 평문
-  이력: logs/review/daily_briefing.jsonl (날짜·복기 주제·개선 유형·해결책·모델)
+  이력: logs/review/daily_briefing.jsonl (전체 JSON — 복기·다면 검토·개선·dev_prompt·근거·모델)
 """
 
 from __future__ import annotations
@@ -40,7 +41,14 @@ IMPLEMENTED = """- 복기(복기 [일수], trading/trade_review.py): 체결 CSV 
 - 종합 점수 = 수급55·차트25·섹터5·시황5·유동성5·재료5 (trading/total_score.py, setweight 로 무중단 변경 · trading/weight_config.py)
 - 타사 계좌(watch real / watch real anal): 수익률 우선 대응 액션(trading/position_action.py) + AI 매매 지시(trading/portfolio_advisor.py)
 - 안전장치(trading/safety_guard.py) · 포트폴리오 리스크(trading/portfolio_risk.py) · 승인 전 AI 전문가 검토(trading/expert_review.py)
-- 체결 CSV 장마감·log sync 는 ka10076 기준 재작성(.bak 보관), 주말에는 동기화하지 않음"""
+- 체결 CSV 장마감·log sync 는 ka10076 기준 재작성(.bak 보관), 주말에는 동기화하지 않음
+- 추천 채점 파라미터: config/data/scoring_params.json + 텔레그램 params 명령(trading/recm_scoring.py 상수 외부화)
+- 진입 유동성·페이스(entry_guard, settings.json): 개인투자 프로필(억 단위·burst·book_depth 등) 적용
+- watch real set/qty: 타사 계좌 보유 수량·평단 수동 보정(config/data/external_accounts.json)
+- 복기 [3] 스킵·놓친 상승/하락 TOP · [5] 진입 지연(체결까지 초) 분석
+- 데일리 브리핑 이력 logs/review/daily_briefing.jsonl v2(다면 검토·dev_prompt 전부 저장)
+- 프로그램 변경 이력: utils/changelog.py · 텔레그램 변경이력 · 시작 시 미기록 소스 자동 감지
+- 손절 대응: 손절 놓침·전량 정리 구간([놓침청산], trading/position_action.py)"""
 
 ARCHITECTURE = """- 저장소: 전부 CSV/JSON 파일 (DB 없음). 체결 logs/YYYYMMDD_{paper|real}.csv(일별 파일, 종목코드 없이 종목명만) ·
   주문 근거 logs/journal/order_journal.csv · 추천 성과 logs/review/signal_log.csv · recm 성과 logs/recm/recm_log.csv ·
@@ -54,11 +62,13 @@ IMPROVE_TYPES = ("버그", "개발 효율", "공통화", "설정값 분리")
 
 SYSTEM_PROMPT = """당신은 ai-stock 프로젝트(키움 REST 자동매매 + 텔레그램 봇, Python)의 CTO 이자 15년 차 수석 퀀트 트레이더입니다.
 지금은 오전 브리핑 시간입니다 (주말에는 장이 없으니 지난 주 매매를 돌아보는 관점으로). 사용자 메시지의 JSON(구현 현황 · 아키텍처 · 실제 데이터 통계 ·
-소스 정적 점검 code_facts · 최근 제안 이력)을 근거로 오늘 1가지 [매매 복기 고도화] 과제와 1가지 [개발·운영 개선] 과제를 도출하고,
-바로 개발에 쓸 프롬프트를 작성하세요.
+소스 정적 점검 code_facts · 최근 제안 이력 · 프로그램 변경 이력 recent_code_changes · 미기록 변경 pending_code_changes)을 근거로
+오늘 1가지 [매매 복기 고도화] 과제와 1가지 [개발·운영 개선] 과제를 도출하고, 바로 개발에 쓸 프롬프트를 작성하세요.
 
 규칙:
 - implemented 에 이미 있는 기능을 다시 제안하지 말고, 그 위에 쌓는 다음 단계를 제안한다.
+- recent_code_changes 의 title·summary·details·files 에 이미 반영된 개발 과제는 improve·dev_prompt 에서 다시 구현하지 말고, 후속·검증·확장만 제안한다.
+- pending_code_changes 가 있으면 dev_prompt 에 '먼저 변경이력 기록 확인'보다 구체적 후속 과제를 제안한다 (단순 반복 금지).
 - recent_proposals 의 주제와 겹치지 않게 한다 (같은 문제면 다른 각도·다음 단계로).
 - stats 의 숫자(승률·근거 연결률·기록 건수·제외 행 수 등)를 근거로 왜 오늘 이 과제가 가장 시급한지 짚는다. 데이터에 없는 사실을 지어내지 않는다.
 - stats.trades.records_since 이전 매매에는 근거·성과 기록이 없는 것이 정상이다 (도입 직후 근거 연결 0건·추천 기록 0건은 결함이 아니다).
@@ -135,7 +145,13 @@ def _store_stats() -> dict:
     return stores
 
 
-def collect_context(review_days: int, history_days: int) -> tuple[dict, str]:
+def collect_context(
+    review_days: int,
+    history_days: int,
+    *,
+    changelog_days: int = 30,
+    changelog_max: int = 15,
+) -> tuple[dict, str]:
     """(LLM 입력 dict, 리포트 하단 근거 한 줄)."""
     from trading.signal_log import load_signals
     from trading.trade_review import journal_coverage, review_trades, trip_stats
@@ -184,8 +200,11 @@ def collect_context(review_days: int, history_days: int) -> tuple[dict, str]:
     for r in signals:
         by_source[r.get("source", "")] = by_source.get(r.get("source", ""), 0) + 1
     signal_stats = {"rows": len(signals), "by_source": by_source, "ret5_filled": sum(1 for r in signals if r.get("ret5"))}
+    from utils import changelog
     from utils.code_audit import collect_code_facts
 
+    recent_code_changes = changelog.briefing_entries(days=changelog_days, max_entries=changelog_max)
+    pending_code_changes = changelog.pending_changes_summary()
     context = {
         "today": f"{date.today():%Y-%m-%d (%a)}",
         "implemented": IMPLEMENTED,
@@ -193,13 +212,20 @@ def collect_context(review_days: int, history_days: int) -> tuple[dict, str]:
         "stats": {"trades": trades, "signals": signal_stats, "stores": _store_stats()},
         "code_facts": collect_code_facts(),
         "recent_proposals": recent_history(history_days),
+        "recent_code_changes": recent_code_changes,
+        "pending_code_changes": pending_code_changes,
     }
     evidence = (
         f"최근 {review_days}일 청산 {len(review.trips)}건"
         + (f" · 승률 {s.win_rate:.1f}%" if s else "")
         + f" · 근거 연결 {linked}(저널 도입 이전 {cov.pre_journal_trips}건 제외)"
         + f" · 추천 기록 {len(signals)}건(5일 확정 {signal_stats['ret5_filled']})"
+        + f" · 개발 반영 이력 {len(recent_code_changes)}건"
+        + (f"(미기록 변경 {pending_code_changes['count']}파일)" if pending_code_changes.get("count") else "")
     )
+    if recent_code_changes:
+        tail = recent_code_changes[-3:]
+        evidence += " · 최근 #" + " · #".join(f"{r['id']} {r['title'][:24]}" for r in tail)
     return context, evidence
 
 
@@ -223,14 +249,19 @@ def recent_history(days: int) -> list[dict]:
     return out[-days:]
 
 
+_HISTORY_FIELDS = tuple(_RESPONSE_SCHEMA["required"])
+
+
 def _save_history(b: Briefing) -> None:
     HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    now = datetime.now()
     row = {
-        "date": f"{date.today():%Y-%m-%d}",
-        "review_topic": b.data.get("review_topic", ""),
-        "improve_type": b.data.get("improve_type", ""),
-        "improve_solution": b.data.get("improve_solution", "")[:200],
+        "version": 2,
+        "date": f"{now:%Y-%m-%d}",
+        "generated_at": now.isoformat(timespec="seconds"),
         "model": b.model,
+        "evidence": b.evidence,
+        **{k: str(b.data.get(k) or "").strip() for k in _HISTORY_FIELDS},
     }
     with HISTORY_PATH.open("a", encoding="utf-8") as f:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -275,12 +306,18 @@ def generate_briefing(cfg: dict | None = None) -> Briefing:
     total = max(float(cfg.get("total_timeout_sec", 240)), per_model)
     thinking = str(cfg.get("thinking_level") or "")
     try:
-        context, evidence = collect_context(int(cfg.get("review_days", 30)), int(cfg.get("history_days", 14)))
+        context, evidence = collect_context(
+            int(cfg.get("review_days", 30)),
+            int(cfg.get("history_days", 14)),
+            changelog_days=int(cfg.get("changelog_days", 30)),
+            changelog_max=int(cfg.get("changelog_max_entries", 15)),
+        )
     except Exception as exc:
         return Briefing(skipped=f"현황 수집 실패 ({exc})")
     facts = context["code_facts"]
     print(
-        f"{LOG} 시작 — 입력 JSON {len(json.dumps(context, ensure_ascii=False)):,}자 · 최근 제안 {len(context['recent_proposals'])}건"
+        f"{LOG} 시작 — 입력 JSON {len(json.dumps(context, ensure_ascii=False)):,}자"
+        f" · 최근 제안 {len(context['recent_proposals'])}건 · 변경 이력 {len(context['recent_code_changes'])}건"
         f" · 소스 점검 {facts['scanned_files']}파일(중복 함수 {len(facts['duplicate_helpers'])} · 하드코딩 상수 파일 {len(facts['hardcoded_constants'])})"
         f" · 모델 순서 {' → '.join(GEMINI_MODEL_CANDIDATES)} · 모델당 {per_model:g}초 · 전체 {total:g}초 · 추론 {thinking or '기본'}",
         flush=True,

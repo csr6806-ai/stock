@@ -76,6 +76,20 @@ def merge_lots(lots: list[Lot] | list[Holding]) -> list[Holding]:
     return list(merged.values())
 
 
+def parse_qty_line(line: str) -> tuple[str, int]:
+    """'삼성전자 182' / '005930 100' → (종목명 또는 코드, 수량)."""
+    text = line.split("#", 1)[0].replace("|", " ").replace("\t", " ").strip()
+    if not text:
+        raise ValueError("종목과 수량을 입력하세요")
+    tokens = text.split()
+    if len(tokens) < 2 or not _NUM.match(tokens[-1]):
+        raise ValueError(f"형식 오류 '{line.strip()}' — '종목명 수량' (예: 삼성전자 182)")
+    qty = float(tokens[-1].replace(",", ""))
+    if qty <= 0 or qty != int(qty):
+        raise ValueError(f"수량은 양의 정수여야 합니다: '{line.strip()}'")
+    return " ".join(tokens[:-1]), int(qty)
+
+
 def parse_lot_line(line: str) -> Lot | None:
     """'삼성전자 182 55,722' / '005930 182 55722' / '삼성전자|182|55722' → Lot. 빈 줄·주석(#)은 None.
     끝의 두 숫자가 수량·평단, 그 앞 전체가 종목명(공백 포함 가능) 또는 코드. 형식 오류는 ValueError."""
@@ -204,6 +218,38 @@ class ExternalAccountManager:
             if found:
                 self._write(account, [h for h in rows if h.code != code], None)
             return found
+
+    def update_holding(
+        self,
+        account: str,
+        code: str,
+        *,
+        qty: int | None = None,
+        avg_price: float | None = None,
+        name: str | None = None,
+    ) -> Holding | None:
+        """보유 종목 수량·평단을 덮어쓴다(add 병합 아님). qty≤0 이면 삭제. 없는 종목이면 None."""
+        code = normalize_stk_cd(code)
+        with _lock:
+            rows = self.holdings(account)
+            found = next((h for h in rows if h.code == code), None)
+            if found is None:
+                return None
+            new_qty = int(qty) if qty is not None else found.qty
+            if new_qty <= 0:
+                self._write(account, [h for h in rows if h.code != code], None)
+                return found
+            new_avg = float(avg_price) if avg_price is not None else found.avg_price
+            if new_avg <= 0:
+                raise ValueError("평단은 양수여야 합니다")
+            updated = Holding(
+                code,
+                name if name else found.name,
+                new_qty,
+                new_avg,
+            )
+            self._write(account, [updated if h.code == code else h for h in rows], None)
+            return updated
 
     def delete_account(self, account: str) -> bool:
         with _lock:

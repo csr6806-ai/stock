@@ -70,6 +70,23 @@ class RecordTest(_Project):
         self.assertIn("> 코드 diff: 변경이력 diff 3", detail)
 
 
+class BriefingTest(_Project):
+    def test_briefing_entries_and_pending(self) -> None:
+        self.record()
+        (self.root / "trading" / "a.py").write_text("A = 1\nB = 9\n", encoding="utf-8")
+        self.record("브리핑용", summary="요약", details=["d1"], kind=cl.KIND_MANUAL)
+        entries = cl.briefing_entries(days=30, max_entries=5, base=self.base)
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[-1]["title"], "브리핑용")
+        self.assertIn("trading/a.py", entries[-1]["files"])
+        pending = cl.pending_changes_summary(root=self.root, base=self.base)
+        self.assertEqual(pending, {"count": 0, "paths": []})
+        (self.root / "trading" / "a.py").write_text("A = 1\nB = 10\n", encoding="utf-8")
+        pending = cl.pending_changes_summary(root=self.root, base=self.base)
+        self.assertEqual(pending["count"], 1)
+        self.assertEqual(pending["paths"], ["trading/a.py"])
+
+
 class CommandTest(_Project):
     def test_list_detail_diff(self) -> None:
         from telegram.commands import changelog_cmd

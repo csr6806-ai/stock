@@ -1,7 +1,7 @@
 """유동성·체결 품질 점수(0~100) — 종합 점수의 '유동성' 대분류 (가중치 settings total_score.weights.liquidity).
 
 항목 (각 0~100, 확보된 항목만 가중 평균 · 하나도 없으면 중립 50):
-  거래대금 규모 40%  20일 평균 거래대금 vs 시장 기준(entry_guard KOSPI 50억 / KOSDAQ 30억, 미국 $20M)
+  거래대금 규모 40%  20일 평균 거래대금 vs 시장 기준(settings entry_guard, 기본 개인형 15억/5억, 미국 $20M)
                      기준 = 50점 · 기준×10 = 100점 · 기준÷10 = 0점 (로그 비례)
   당일 페이스   20%  당일 환산 거래대금 ÷ 20일 평균 — 1배 50점 · 2배 75 · 4배 100 · 0.5배 25 (log2 비례)
   체결강도     20%  최근 체결 평균 — 100 = 50점 · 140↑ = 100 · 60↓ = 0 (장중·ka10003)
@@ -166,7 +166,8 @@ def market_floor_mil(market_code: str) -> float:
 
     cfg = get_entry_guard()
     key = "min_avg_value_kosdaq_mil" if str(market_code) == "10" else "min_avg_value_kospi_mil"
-    return float(cfg.get(key, 5000))
+    fallback = 500.0 if str(market_code) == "10" else 1500.0
+    return float(cfg.get(key, fallback))
 
 
 def fetch_liquidity(host: str, code: str, daily: pd.DataFrame, market_code: str) -> LiquidityScore:

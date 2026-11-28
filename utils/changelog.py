@@ -24,7 +24,7 @@ import shutil
 import sys
 import threading
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -181,6 +181,46 @@ def load_entries(base: Path | None = None) -> list[Entry]:
 
 def get_entry(entry_id: int, base: Path | None = None) -> Entry | None:
     return next((e for e in load_entries(base) if e.id == entry_id), None)
+
+
+def briefing_entries(*, days: int = 30, max_entries: int = 15, base: Path | None = None) -> list[dict]:
+    """데일리 브리핑 LLM 입력용 — 최근 변경 이력 요약(신규→과거 순, 패치 본문 제외)."""
+    base = base or BASE_DIR
+    if days < 1 or max_entries < 1:
+        return []
+    since = datetime.now() - timedelta(days=days)
+    out: list[dict] = []
+    for e in reversed(load_entries(base)):
+        try:
+            at = datetime.fromisoformat(e.at)
+        except ValueError:
+            continue
+        if at < since:
+            continue
+        out.append({
+            "id": e.id,
+            "at": e.at[:16],
+            "kind": e.kind,
+            "title": e.title,
+            "summary": (e.summary or "")[:400],
+            "details": list(e.details[:6]),
+            "files": [f.path for f in e.files[:20]],
+        })
+        if len(out) >= max_entries:
+            break
+    out.reverse()
+    return out
+
+
+def pending_changes_summary(*, root: Path | None = None, base: Path | None = None) -> dict:
+    """마지막 changelog 기록 이후 감지된 파일 변경(기록하지 않음) — 브리핑에서 미반영 작업 참고."""
+    try:
+        changes, _, _ = scan(root=root, base=base or BASE_DIR)
+    except OSError:
+        changes = []
+    if not changes:
+        return {"count": 0, "paths": []}
+    return {"count": len(changes), "paths": [c.path for c in changes[:30]]}
 
 
 def _append(entry: Entry, base: Path) -> None:

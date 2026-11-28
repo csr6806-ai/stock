@@ -734,9 +734,16 @@ def _exit_policy_lines() -> list[str]:
         f" · 손실 구간 {sell.get('loss_zone_pct')}% 2/3 · 시간 손절 {sell.get('time_stop_days')}영업일",
         "",
         "[진입 필터] (settings.json entry_guard)",
-        f"  {'켜짐' if eg.get('enabled', True) else '꺼짐'} · {eg.get('start')}~{eg.get('end')}"
-        f" · 체결강도 ≥{eg.get('min_strength')} · VWAP +{eg.get('vwap_max_premium_pct')}% 이내"
-        f" · 손익비 ≥{eg.get('min_rr')} · 손실 매도 후 {eg.get('loss_reentry_days')}영업일 재진입 금지",
+        f"  {'켜짐' if eg.get('enabled', True) else '꺼짐'}"
+        f" · profile {eg.get('profile', 'personal')}"
+        f" · 20일 거래대금 코스피 ≥{float(eg.get('min_avg_value_kospi_mil', 1500)) / 100:g}억"
+        f" / 코스닥 ≥{float(eg.get('min_avg_value_kosdaq_mil', 500)) / 100:g}억"
+        f" · 채점 제외 <{float(eg.get('min_exclude_avg_value_mil', 500)) / 100:g}억",
+        f"  {eg.get('start')}~{eg.get('end')}"
+        f" · 당일 페이스 ≥{eg.get('min_value_pace')} · 거래량 burst ≥{eg.get('volume_burst_ratio')}배"
+        f" · 호가 잔량 ≥ 주문×{eg.get('book_depth_mult')} · 체결강도 ≥{eg.get('min_strength')}"
+        f" · VWAP +{eg.get('vwap_max_premium_pct')}% 이내 · 손익비 ≥{eg.get('min_rr')}"
+        f" · 손실 매도 후 {eg.get('loss_reentry_days')}영업일 재진입 금지",
         "  · 자동 매수는 차단, 텔레그램 수동 buy 는 경고 후 y/n",
     ]
 

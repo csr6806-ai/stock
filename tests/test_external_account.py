@@ -46,6 +46,16 @@ class _TmpStore(unittest.TestCase):
 
 
 class StoreTest(_TmpStore):
+    def test_update_holding(self) -> None:
+        self.store.replace("한투", [ea.Lot("카카오", 500, 48000, "035720")])
+        updated = self.store.update_holding("한투", "035720", qty=400)
+        self.assertEqual(updated.qty, 400)
+        self.assertEqual(updated.avg_price, 48000)
+        updated = self.store.update_holding("한투", "035720", qty=300, avg_price=51000)
+        self.assertEqual((updated.qty, updated.avg_price), (300, 51000))
+        self.store.update_holding("한투", "035720", qty=0)
+        self.assertEqual(self.store.holdings("한투"), [])
+
     def test_replace_add_remove(self) -> None:
         self.store.replace("한투", [ea.Lot("카카오", 500, 48000, "035720")], broker="한국투자증권")
         self.store.add("한투", [ea.Lot("카카오", 381, 52000, "035720"), ea.Lot("삼성전자", 182, 55722, "005930")])
@@ -125,6 +135,17 @@ class CommandTest(_TmpStore):
         self._p3.stop()
         self._p2.stop()
         super().tearDown()
+
+    def test_set_and_qty(self) -> None:
+        from telegram.commands.watch_cmd import handle_watch
+
+        handle_watch("watch real 한투 add 카카오 500 48000")
+        msg = handle_watch("watch real 한투 set 카카오 400 49000")
+        self.assertIn("수량 500 → 400", msg)
+        self.assertIn("48,000 → 49,000", msg)
+        msg = handle_watch("watch real 한투 qty 카카오 350")
+        self.assertIn("수량 400 → 350", msg)
+        self.assertIn("평단 49,000 유지", msg)
 
     def test_add_merges_and_routes(self) -> None:
         from telegram.commands.watch_cmd import handle_watch

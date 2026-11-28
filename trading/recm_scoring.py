@@ -36,7 +36,14 @@ SPIKE_WINDOW_DAYS = 10
 SPIKE_RATIO = 3.0
 UP_VOLUME_SHARE_MIN = 40.0
 OVERHEAT_GAP_PCT = (15.0, 25.0)
-MIN_AVG_TRADE_VALUE_MIL = 1_000
+MIN_AVG_TRADE_VALUE_MIL = 500  # 하위 호환·백테스트; 런타임 제외선은 entry_guard.min_exclude_avg_value_mil
+
+
+def min_avg_trade_exclude_mil() -> float:
+    """채점 전 유동성 제외 — 20일 평균 거래대금 하한 (백만원). settings entry_guard 와 동기."""
+    from utils.settings import get_entry_guard
+
+    return float(get_entry_guard().get("min_exclude_avg_value_mil", MIN_AVG_TRADE_VALUE_MIL))
 EXCLUDE_AUDIT = frozenset({"관리종목", "거래정지", "투자경고", "투자위험"})
 EXCLUDE_WARNING = {"2": "정리매매", "4": "투자위험", "5": "투자경고"}
 # 차트(눌림목 분석)
@@ -145,10 +152,11 @@ def exclusion_reason(daily: pd.DataFrame, meta: dict, name: str) -> str:
         if intraday_volume_factor(str(daily["date"].iloc[-1])) < 1.0:
             values = values.iloc[:-1]
         avg = float(values.tail(20).mean() or 0)
-        if avg < MIN_AVG_TRADE_VALUE_MIL:
+        floor = min_avg_trade_exclude_mil()
+        if avg < floor:
             return (
                 f"유동성 부족 (20일 평균 거래대금 {avg / 100:,.1f}억 < "
-                f"{MIN_AVG_TRADE_VALUE_MIL / 100:,.0f}억)"
+                f"{floor / 100:,.0f}억)"
             )
     return ""
 

@@ -206,9 +206,9 @@
 
 **AI 시스템 점검 브리핑**을 즉시 생성 (주말 포함 매일 `settings.json` `daily_briefing.time`, 기본 **10:00** 자동 · `daily_briefing.weekends: false` 면 평일만). (`telegram/daily_reviewer.py`)
 
-- 실행할 때마다 실제 데이터로 현황을 채움: 최근 30일 복기 통계(청산·승률·근거 연결률·제외 행) · 추천 성과 기록 건수 · 데이터 파일별 행 수 · 이미 구현된 기능 · 최근 14일 제안 이력(반복 방지) · **소스 정적 점검**(`utils/code_audit.py`: 여러 파일의 같은 함수 · 하드코딩 상수 · 광범위 except · TODO · 큰 파일 · 이미 있는 설정 키)
+- 실행할 때마다 실제 데이터로 현황을 채움: 최근 30일 복기 통계(청산·승률·근거 연결률·제외 행) · 추천 성과 기록 건수 · 데이터 파일별 행 수 · 이미 구현된 기능 · 최근 14일 제안 이력(반복 방지) · **프로그램 변경 이력**(`utils/changelog.py` → `logs/changes/changelog.jsonl`, `daily_briefing.changelog_days`·`changelog_max_entries`, 미기록 스냅샷 변경 경로) · **소스 정적 점검**(`utils/code_audit.py`: 여러 파일의 같은 함수 · 하드코딩 상수 · 광범위 except · TODO · 큰 파일 · 이미 있는 설정 키)
 - Gemini(CTO·수석 퀀트 역할)가 **매매 복기 고도화 1건**(개발자·트레이더·AI 전문가 관점) + **개발·운영 개선 1건**(버그 · 개발 효율 · 공통화 · 설정값 분리 중 1가지, 대상 파일·함수·상수 명시) + **Cursor 용 개발 프롬프트**를 작성 → 텔레그램 2개 메시지(본문 · 프롬프트)
-- 이력: `logs/review/daily_briefing.jsonl` · 끄기: `daily_briefing.enabled: false`
+- 이력: `logs/review/daily_briefing.jsonl` (성공 시 **전문** — `developer`·`trader`·`ai_expert`·개선 4필드·`dev_prompt`·`evidence`·`generated_at`, `version: 2`) · 끄기: `daily_briefing.enabled: false`
 
 #### `gitpush` (GitHub 동기화)
 
@@ -383,7 +383,7 @@ rank 4 cmd 10 gdcrs add () 100000
 | `auto frac reset {종목코드}` | 종목 분할 상태 초기화 (보유 주식은 유지, 다음 auto buy 는 1차 진입부터) |
 
 - **자동 청산 정책 (`trading/exit_policy.py`, `settings.json` `exit_policy`):** 손절 = max(매매 계획 손절가, 평단 × (1 − clamp(ATR%×1.5, 3~6%))) · **하한선(최후 손절) −8%** 즉시 시장가 (`hard_floor_pct`) · 1차 익절 평단 + max(ATR%×1.5, 3%) 에서 1/3 매도 후 손절을 본전+0.3% 로 · **2차(최종) 익절 평단 +20%** 1/3 (`final_take_pct`, 0 이면 예전처럼 추천 목표가 또는 평단 + ATR×3) · 이미 감시 중인 종목도 재시작 때 하한선·2차 익절가를 새 기준으로 갱신(손절가·1차 익절·단계는 유지) · 나머지는 고점 대비 clamp(k×ATR%, 2~6%) 트레일링 (k = 고점 수익 <10% 1.2 · ≥10% 1.0 · ≥20% 0.8) · 손절·트레일링 이탈은 **60초 지속** 시에만 매도 · **09:10 전에는 하한선만** 작동. `stls`·`trst` 는 자동 청산 종목을 건너뜀 (이중 매도 방지)
-- **진입 필터 (`trading/entry_guard.py`, `settings.json` `entry_guard`):** auto buy · watch buy · jggs · 텔레그램 `buy` 공통. 09:10~15:15 · 시황(Bear 신규 1건) · 유동성(20일 평균 거래대금 코스피 50억/코스닥 30억, 당일 페이스 0.8) · 최근 5분 거래량 1.5배 · 체결강도(ka10003) ≥100 (90 미만 차단) · 호가(ka10004) 스프레드 2틱·매도잔량 3배 · VWAP +3% 이내 · RSI·MACD · 등락률 8%·갭 4%(10시 전) · 매매 계획 +2%·손익비 1.5 · 업종 2종목/30% · 10:30 전 3건 · 상한가 97% · **손실 매도 후 2영업일 재진입 금지**. 자동 경로는 **차단**, 텔레그램 수동 `buy` 는 **경고 후 `y`/`n`** (2분). 모의투자 등에서 체결강도·호가가 비어 있으면 *확인 불가*로 통과
+- **진입 필터 (`trading/entry_guard.py`, `settings.json` `entry_guard`, 기본 `profile: personal`):** auto buy · watch buy · jggs · 텔레그램 `buy` 공통. 09:10~15:15 · 시황(Bear 신규 1건) · 유동성(20일 평균 거래대금 코스피 **15억**/코스닥 **5억**, 당일 페이스 **0.5**배, 추천 채점 제외 **5억** 미만) · 최근 5분 거래량 **1.2**배 · 체결강도(ka10003) ≥100 (90 미만 차단) · 호가(ka10004) 스프레드 2틱·잔량 **주문×1.5배** · VWAP +3% 이내 · RSI·MACD · 등락률 8%·갭 4%(10시 전) · 매매 계획 +2%·손익비 1.5 · 업종 2종목/30% · 10:30 전 3건 · 상한가 97% · **손실 매도 후 2영업일 재진입 금지**. 자동 경로는 **차단**, 텔레그램 수동 `buy` 는 **경고 후 `y`/`n`** (2분). 모의투자 등에서 체결강도·호가가 비어 있으면 *확인 불가*로 통과
   - **수동 `buy` 종합 점수:** auto buy 와 같은 recmtotal 종합 점수(수급55·차트25·환경·재료)를 매겨 `auto_buy.min_score`(기본 60) 미만이면 경고 → `y` 승인 (종목당 약 6초 추가, `entry_guard.manual_score_check` false 로 끔 · `manual_min_score` 로 기준 따로 지정, 0 = auto buy 기준). 점수는 접수 메시지와 주문 근거(복기 점수 구간 분석)에 함께 남음
 - **정기 매도 진단:** 평일 `auto_sell.schedule` (기본 09:15·10:30·13:30·14:50) 에 `auto sell` 자동 실행 → 대상이 있으면 y/n 승인 대기. 손실 구간(수익률 ≤ −3% · 위험 ≥ 50점) 누적 2/3 · 시간 손절(5영업일 보유·수익률 < +1%·종가 < MA20) 손실이면 2/3, 본전권이면 1/3. 16:10 `recm_log` 5·10·20일 수익률 자동 갱신
 - **거부·취소 조건:** 금액이 숫자가 아니거나 1만 원 미만 · 주말 · `mkhr` 장 시간 외 · **D+2 추정예수금(kt00001 `d2_entra`) < 투자금액** (명령 시점 + 주문 직전 두 번 확인)
@@ -480,6 +480,8 @@ Panic 시장에서 무조건 '매수 금지' 대신, 이 패닉이 반등 기회
 | `watch real {계좌} [noai]` | **계좌 정보** — 키움 현재가로 실시간 수익률·계좌 종합 (총 매입·평가·손익, 종목별 **비중**, 비중 높은 순) + 맨 아래 **AI 계좌 종합 점검**(쏠림·손실 리스크·기계적 조언, 최대 4줄 · 기준 `portfolio_advisor.loss_deadline_pct`·`concentration_pct`). 임시 메시지를 먼저 보내고 완료되면 그 메시지를 결과로 수정. `noai` 는 AI 생략. 주문 없음 (예: `watch real 한투`) |
 | `watch real anal {계좌}` | **계좌 분석** — recmtotal 채점 후 수익률 우선 대응: **-8%~-15% 골든타임 전량 손절** · **-15% 이하 손절 놓침**은 점수 60↑ 반등 시 탈출(목표가·방어선) / 45↓ **손절 놓침·전량 정리** · **-30%↓** 심층 관리·정리 (`position_action`) → AI 매매 지시 3줄(반등탈출·놓침청산 구분, 물타기 금지) |
 | `watch real {계좌} add {종목명\|코드} {수량} {평단}` | 매수분 추가 — 같은 종목은 수량 합산·**평단 가중평균** 병합, 없던 계좌는 새로 생성 (예: `watch real 한투 add 삼성전자 182 55722`) |
+| `watch real {계좌} set {종목} {수량} {평단}` | 보유 **수량·평단 덮어쓰기** (병합 없음) · 수량 `0` 이면 삭제 (`set`·`edit`·`mod` 동일) |
+| `watch real {계좌} qty {종목} {수량}` | **수량만** 수정 (평단 유지) · 수량 `0` 이면 삭제 |
 | `watch real {계좌} del {종목}` · `list` · `clear` | 종목 삭제 · 등록 잔고 확인 · 계좌 삭제 |
 
 - **장중 정기 점검(자동):** 평일 장 시간에 `watch real {계좌}` 를 자동 실행해 텔레그램으로 보냄 — 기본 **한투 10:00·12:00·14:00 · 삼증 11:00·13:00·15:00**. 로그인 전·장 시간 외면 그 회차는 건너뜀. 시각·계좌 변경은 `settings.json` `watch_real_schedule` (`{"enabled": true, "accounts": {"한투": ["10:00", …], "삼증": […]}}`, `enabled: false` 면 끔). 스케줄러: `telegram/exit_scheduler.py`
@@ -894,7 +896,7 @@ srch {코드}
 buy ... | sell | sell all | sell {코드} [수량]
 auto buy {금액} [seq] [news] | auto sell [코드] [news] | auto list | auto del {코드}      (앞에 / 허용)
 panic | panic mode {block|review|approve} | panic perf | panic bt [seq] [종목수]      (앞에 / 허용)
-watch add|del {종목}[, …] | watch list [그룹] | watch clear | watch recm|analyze [그룹] [news] | watch buy {금액} [그룹] [news] | watch sell [그룹] [news] | watch groups | watch group {그룹} | watch import {그룹} | watch real [계좌] [add {종목} {수량} {평단}|del {종목}|list|clear] | watch real anal {계좌}      (앞에 / 허용)
+watch add|del {종목}[, …] | watch list [그룹] | watch clear | watch recm|analyze [그룹] [news] | watch buy {금액} [그룹] [news] | watch sell [그룹] [news] | watch groups | watch group {그룹} | watch import {그룹} | watch real [계좌] [add|set|qty|del|list|clear …] | watch real anal {계좌}      (앞에 / 허용)
 us watch add|del|list [그룹]|clear|groups|group|import|quote|recm [그룹] [news]|analyze [그룹] [news]      (미국 · 국내 watch recm 동일 총점 공식)
 report | r
 log | log {일수}

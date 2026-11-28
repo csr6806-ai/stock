@@ -77,7 +77,13 @@ class FormatTest(unittest.TestCase):
 class HistoryTest(unittest.TestCase):
     def test_save_and_recent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(dr, "HISTORY_PATH", Path(tmp) / "h.jsonl"):
-            dr._save_history(dr.Briefing(DATA, model="m"))
+            dr._save_history(dr.Briefing(DATA, model="m", evidence="근거 요약"))
+            row = json.loads(dr.HISTORY_PATH.read_text(encoding="utf-8").strip())
+            self.assertEqual(row["version"], 2)
+            self.assertEqual(row["developer"], DATA["developer"])
+            self.assertEqual(row["trader"], DATA["trader"])
+            self.assertEqual(row["dev_prompt"], DATA["dev_prompt"])
+            self.assertEqual(row["evidence"], "근거 요약")
             rows = dr.recent_history(14)
         self.assertEqual(rows[0]["review_topic"], DATA["review_topic"])
         self.assertEqual((rows[0]["improve_type"], rows[0]["improve_solution"]), ("공통화", DATA["improve_solution"]))
@@ -118,11 +124,14 @@ class ContextTest(unittest.TestCase):
         facts = context["code_facts"]
         self.assertGreater(facts["scanned_files"], 50)
         self.assertIn("exit_policy", facts["settings_keys"])
+        self.assertIn("recent_code_changes", context)
+        self.assertIn("pending_code_changes", context)
+        self.assertIn("개발 반영 이력", evidence)
         json.dumps(context, ensure_ascii=False)
 
     def test_prompt_and_schema_are_dev_ops(self) -> None:
         self.assertEqual(dr._RESPONSE_SCHEMA["properties"]["improve_type"]["enum"], list(dr.IMPROVE_TYPES))
-        for phrase in ("버그", "공통화", "설정값 분리", "code_facts", "settings_keys"):
+        for phrase in ("버그", "공통화", "설정값 분리", "code_facts", "settings_keys", "recent_code_changes", "pending_code_changes"):
             self.assertIn(phrase, dr.SYSTEM_PROMPT)
         self.assertNotIn("arch_problem", dr.SYSTEM_PROMPT)
 

@@ -7,6 +7,8 @@
   두 명령 모두 임시 메시지를 먼저 보내고 계산이 끝나면 그 메시지를 결과로 수정한다
   watch real {계좌} list                       등록 잔고 (수량·평단, 시세 조회 없음)
   watch real {계좌} add {종목명|코드} {수량} {평단}   매수분 추가 (같은 종목은 수량 합산·평단 가중평균, 없던 계좌는 새로 생성)
+  watch real {계좌} set {종목명|코드} {수량} {평단}  보유 수량·평단 덮어쓰기 (add 와 달리 병합 안 함, 수량 0 이면 삭제)
+  watch real {계좌} qty {종목명|코드} {수량}      보유 수량만 수정 (평단 유지)
   watch real {계좌} del {종목명|코드}           종목 삭제
   watch real {계좌} clear                      계좌 삭제
 여러 종목은 줄바꿈으로 여러 줄 보내면 줄마다 순차 실행된다.
@@ -40,9 +42,11 @@ USAGE = (
     "  watch real anal {계좌} — 계좌 분석: 종합 점수 + 수익률 우선 대응 액션 + AI 매매 지시 (예: watch real anal 한투)\n"
     "  watch real {계좌} list — 등록 잔고\n"
     "  watch real {계좌} add {종목명|코드} {수량} {평단} — 매수분 추가 (예: watch real 한투 add 삼성전자 182 55722)\n"
+    "  watch real {계좌} set {종목명|코드} {수량} {평단} — 수량·평단 덮어쓰기 (예: watch real 한투 set 카카오 500 48000)\n"
+    "  watch real {계좌} qty {종목명|코드} {수량} — 수량만 수정·평단 유지 (예: watch real 한투 qty 카카오 400)\n"
     "  watch real {계좌} del {종목명|코드} — 종목 삭제\n"
     "  watch real {계좌} clear — 계좌 삭제\n"
-    "> 같은 종목을 다시 add 하면 수량 합산 · 평단 가중평균"
+    "> add 는 병합 · set/qty 는 기존 종목 정정 (set 수량 0 = del)"
 )
 
 
@@ -77,6 +81,10 @@ def handle_watch_real(rest: str) -> str:
             return _list_text(account_query)
         if sub == "add" and args:
             return _add(account_query, " ".join(args))
+        if sub in ("set", "edit", "mod", "fix") and args:
+            return _set_holding(account_query, " ".join(args))
+        if sub in ("qty", "수량", "count") and args:
+            return _set_qty(account_query, " ".join(args))
         if sub in ("del", "delete", "remove", "rm") and args:
             return _remove(account_query, " ".join(args))
         if sub == "clear" and not args:
@@ -220,20 +228,88 @@ def _add(account_query: str, text: str) -> str:
     return f"{head}\n - 신규 종목 · 계좌 {len(manager.holdings(account))}종목"
 
 
-def _remove(account_query: str, query: str) -> str:
-    try:
-        account = _account_or_err(account_query)
-    except ExternalAccountError as exc:
-        return f"[ERR] {exc}"
+def _find_holding(account: str, query: str):
     rows = manager.holdings(account)
     q = query.strip()
     target = next((h for h in rows if q in (h.code, h.name)), None)
     if target is None:
         found = _resolve(q)
-        target = next((h for h in rows if not isinstance(found, str) and h.code == found[0]), None)
+        if not isinstance(found, str):
+            target = next((h for h in rows if h.code == found[0]), None)
+    return target
+
+
+def _set_holding(account_query: str, text: str) -> str:
+    try:
+        account = _account_or_err(account_query)
+    except ExternalAccountError as exc:
+        return f"[ERR] {exc}"
+    try:
+        lot = parse_lot_line(text)
+    except ValueError as exc:
+        return f"[ERR] {exc}"
+    if lot is None:
+        return USAGE
+    found = _resolve(lot.code or lot.name)
+    if isinstance(found, str):
+        return found
+    lot.code, lot.name = found
+    before = _find_holding(account, lot.code)
+    if before is None:
+        return f"[ERR] [{account}] 계좌에 없는 종목입니다 — 신규는 add 를 쓰세요: {_resolve_label(lot)}"
+    if lot.qty <= 0:
+        manager.remove(account, lot.code)
+        return f"[OK] [{account}] {before.name} ({lot.code}) 수량 0 → 삭제 · 남은 {len(manager.holdings(account))}종목"
+    after = manager.update_holding(account, lot.code, qty=lot.qty, avg_price=lot.avg_price, name=lot.name)
+    assert after is not None
+    return (
+        f"[OK] [{account}] {after.name} ({after.code}) 보유 정정\n"
+        f" - 수량 {before.qty:,} → {after.qty:,} | 평단 {round(before.avg_price):,} → {round(after.avg_price):,}"
+    )
+
+
+def _set_qty(account_query: str, text: str) -> str:
+    from trading.external_account import parse_qty_line
+
+    try:
+        account = _account_or_err(account_query)
+    except ExternalAccountError as exc:
+        return f"[ERR] {exc}"
+    try:
+        who, qty = parse_qty_line(text)
+    except ValueError as exc:
+        return f"[ERR] {exc}"
+    found = _resolve(who)
+    if isinstance(found, str):
+        return found
+    code, name = found
+    before = _find_holding(account, code)
+    if before is None:
+        return f"[ERR] [{account}] 계좌에 없는 종목입니다: {who}"
+    if qty <= 0:
+        manager.remove(account, code)
+        return f"[OK] [{account}] {before.name} ({code}) 수량 0 → 삭제 · 남은 {len(manager.holdings(account))}종목"
+    after = manager.update_holding(account, code, qty=qty, name=name or before.name)
+    assert after is not None
+    return (
+        f"[OK] [{account}] {after.name} ({after.code}) 수량 수정 (평단 {round(after.avg_price):,} 유지)\n"
+        f" - 수량 {before.qty:,} → {after.qty:,}"
+    )
+
+
+def _resolve_label(lot: Lot) -> str:
+    return f"{lot.name or lot.code} ({lot.code})" if lot.code else (lot.name or "?")
+
+
+def _remove(account_query: str, query: str) -> str:
+    try:
+        account = _account_or_err(account_query)
+    except ExternalAccountError as exc:
+        return f"[ERR] {exc}"
+    target = _find_holding(account, query)
     if target is None or manager.remove(account, target.code) is None:
         return f"[ERR] [{account}] 계좌에 없는 종목입니다: {query}"
-    return f"[OK] [{account}] {target.name} ({target.code}) 삭제 · 남은 {len(rows) - 1}종목"
+    return f"[OK] [{account}] {target.name} ({target.code}) 삭제 · 남은 {len(manager.holdings(account))}종목"
 
 
 def _clear(account_query: str) -> str:
