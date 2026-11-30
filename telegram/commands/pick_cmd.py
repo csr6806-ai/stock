@@ -16,8 +16,8 @@ from telegram.commands.analyze_cmd import analysis_lock
 from telegram.tel_send import send_html_blocks, send_message
 from trading.morning_pick import morning_blocks, run_morning
 from trading.nextday_pick import MAX_STOCKS, MarketClosedError, pick_blocks, run_pick
-from utils import session
 from utils.condition_names import condition_label
+from utils.helpers import login_host as _login_host
 from utils.settings import get_nextday_pick, set_nextday_pick_enabled
 
 USAGE = (
@@ -26,11 +26,6 @@ USAGE = (
     "  pick am — 오전 매수 후보(지금 시세로 새로 선정) 지금 실행 · pick am on | off — 평일 오전 자동 켜기/끄기"
 )
 _LOCK_WAIT_SEC = 600
-
-
-def _login_host() -> str | None:
-    host = session.get_host_url()
-    return host if session.get_token() and host else None
 
 
 def execute_pick(cond_seq: str, top_n: int, *, scheduled: bool = False) -> None:

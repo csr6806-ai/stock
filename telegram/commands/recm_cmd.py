@@ -26,8 +26,8 @@ from trading.stock_recommender import (
     recommend,
     report_sections,
 )
-from utils import session
 from utils.condition_names import condition_label
+from utils.helpers import login_host as _login_host
 
 _MAX_STOCKS_LIMIT = 100
 _BT_DEFAULT_STOCKS = 20
@@ -76,11 +76,6 @@ def _parse_args(args: list[str], default_max: int, limit: int) -> tuple[int, str
             return f"알 수 없는 인자: {arg}\n{_USAGE}"
         strategy = parsed
     return max_stocks, strategy
-
-
-def _login_host() -> str | None:
-    host = session.get_host_url()
-    return host if session.get_token() and host else None
 
 
 def handle_recm_help(topic: str | None = None) -> str:
@@ -225,6 +220,13 @@ def handle_recmtotal(args: list[str]) -> str:
     if not args or not args[0].isdigit():
         return TOTAL_USAGE
     cond_seq = args[0]
+    try:
+        from api.condition_catalog import normalize_cond_seq, refresh_condition_catalog
+
+        refresh_condition_catalog()
+        cond_seq = normalize_cond_seq(cond_seq)
+    except Exception as exc:
+        return f"조건식 목록 갱신 실패: {exc}"
     parsed = _parse_args(args[1:], recm_total.DEFAULT_MAX_STOCKS, recm_total.MAX_STOCKS_LIMIT)
     if isinstance(parsed, str):
         return parsed.replace(_USAGE, TOTAL_USAGE)

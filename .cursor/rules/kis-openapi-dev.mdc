@@ -1,0 +1,36 @@
+---
+description: 한투(KIS) Open API 구현·질의 시 kis_docs 명세 참조 (키움 api/ 무수정)
+alwaysApply: false
+globs: kis/**,telegram/commands/kis_cmd.py,utils/kis_docs.py,scripts/kis_docs_convert.py
+---
+
+# 한국투자증권 Open API 개발 규칙
+
+## 명세 위치 (엑셀 → 마크다운)
+
+- **원본**: 프로젝트 루트 `한국투자증권_오픈API_전체문서_*.xlsx` (수동 갱신)
+- **재변환**: `python scripts/kis_docs_convert.py`
+- **목록**: `kis_docs/manifest.json` (API ID · URL · 실전/모의 TR_ID)
+- **상세**: `kis_docs/apis/{API명}.md` (Request/Response 표)
+- **코드 매핑**: `kis_docs/implemented.json` (Phase별 구현 대상)
+- **조회 유틸**: `utils/kis_docs.py` (`find_by_sheet`, `doc_path_for_sheet`)
+
+## 구현 원칙
+
+- 키움 `api/`, `utils/session.py`, `telegram/commands/login.py` **수정 금지** (Zero regression).
+- 한투 REST/WebSocket은 **`kis/`** 패키지와 **`telegram/commands/kis_cmd.py`** (`kis …` 접두사)만 사용.
+- TR_ID·URL·필수 헤더는 **반드시** `kis_docs/apis/*.md` 와 일치시킨다. 추측으로 파라미터 추가하지 않는다.
+- 실전 TR(`TTTC…`, `FHKST…`) ↔ 모의 TR(`VTTC…`) 분기는 `kis/kis_client.resolve_tr_id` 또는 manifest의 `tr_real`/`tr_paper`.
+
+## TR 질의 답변 (사용자가 “한투 API 뭐 쓰지?”만 물을 때)
+
+키움 TR 규칙과 동일하게:
+
+1. **API 명 + API ID + 짧은 설명**만 제공.
+2. Request/Response 상세 스펙은 답변 본문에 넣지 않는다.
+3. 마지막에 상세는 `kis_docs/apis/{API명}.md` 또는 `kis_docs/manifest.json` 을 보라고 안내.
+
+## 계좌 파라미터
+
+- `CANO` 8자리 + `ACNT_PRDT_CD` 2자리 (`config/config.py`의 `kis_*_cano`, `kis_*_acnt_prdt_cd`).
+- App Key 신청 시 등록된 계좌와 불일치 시 `INVALID_CHECK_ACNO` (토큰은 성공할 수 있음).

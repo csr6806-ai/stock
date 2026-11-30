@@ -14,7 +14,7 @@ from telegram.tel_send import send_html_blocks, send_message
 from trading.ai_news_analyzer import analyze_news
 from trading.kiwoom_tr_manager import FlowData, fetch_flow_data
 from trading.smart_score import SmartScore, calculate_smart_score, pool_blocks, report_blocks
-from utils import session
+from utils.helpers import login_host as _login_host
 from utils.stock_blacklist import normalize_stk_cd
 from utils.stock_lookup import lookup_stock_name, resolve_stk_cd
 
@@ -30,11 +30,6 @@ USAGE = (
 )
 
 analysis_lock = threading.Lock()
-
-
-def _login_host() -> str | None:
-    host = session.get_host_url()
-    return host if session.get_token() and host else None
 
 
 def _start_background(target: Callable[..., None], *args) -> str:

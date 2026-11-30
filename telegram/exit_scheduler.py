@@ -86,9 +86,30 @@ def _run_signal_perf(host: str) -> None:
 
 
 def _run_watch_real(account: str, hhmm: str) -> None:
-    """타사 계좌 정기 점검 — watch real {계좌} 와 같은 리포트(실시간 수익률·비중 + AI 계좌 종합 점검)를 텔레그램으로."""
+    """타사 계좌 정기 점검 — watch real / kis watch real (한투·삼증 + KIS 세션)."""
     from telegram.commands.watch_real_cmd import handle_watch_real
     from utils.market_hours import is_market_open
+
+    use_kis = account in ("한투", "삼증")
+    if use_kis:
+        try:
+            from kis.kis_session import is_logged_in as kis_logged_in
+
+            use_kis = kis_logged_in()
+        except Exception:
+            use_kis = False
+
+    if use_kis:
+        if not is_market_open():
+            print(f"[exit_scheduler] {hhmm} 타사 계좌({account}) KIS 점검 건너뜀 (장 시간 아님)", flush=True)
+            return
+        from telegram.commands.kis_watch_real_cmd import handle_kis_watch_real
+
+        print(f"[exit_scheduler] {hhmm} 타사 계좌 정기 점검: kis watch real {account}", flush=True)
+        reply = handle_kis_watch_real(account)
+        if reply:
+            send_message(f"[정기 계좌 점검 {hhmm} · KIS · {account}] {reply}")
+        return
 
     if not _logged_in_host() or not is_market_open():
         print(f"[exit_scheduler] {hhmm} 타사 계좌 정기 점검({account}) 건너뜀 (로그인·장 시간 아님)", flush=True)

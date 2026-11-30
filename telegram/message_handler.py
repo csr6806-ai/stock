@@ -5,6 +5,7 @@ from __future__ import annotations
 from telegram.commands.dispatch import dispatch_message
 from telegram.commands.buy import handle_buy_confirmation
 from telegram.commands.panic_cmd import handle_panic_confirmation
+from telegram.commands.kis_sell_cmd import handle_kis_sell_confirmation
 from telegram.commands.sell_cmd import handle_sell_confirmation
 from telegram.confirm_select import parse_selection, pick
 from telegram.nl_command import (
@@ -21,6 +22,8 @@ from telegram.tel_send import send_message
 def handle_incoming_text(text: str) -> None:
     pending = get_pending_commands()
     if handle_panic_confirmation(text):
+        return
+    if handle_kis_sell_confirmation(text, other_pending=pending is not None):
         return
     if handle_buy_confirmation(text):
         return

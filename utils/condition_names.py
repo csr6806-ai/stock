@@ -38,6 +38,21 @@ def _save_file(names: dict[str, str]) -> None:
         print(f"[condition_names] 저장 실패: {exc}", flush=True)
 
 
+def _store_names_unlocked(names: dict[str, str]) -> None:
+    global _cache, _expires_at
+    _cache = dict(names)
+    _expires_at = time.monotonic() + CACHE_TTL_SEC
+    _save_file(names)
+
+
+def apply_fetched(names: dict[str, str]) -> None:
+    """ka10171 직후 캐시·파일 즉시 반영 (recmtotal 등 조건 조회와 이름 불일치 방지)."""
+    if not names:
+        return
+    with _lock:
+        _store_names_unlocked(names)
+
+
 def _fetch() -> dict[str, str]:
     from utils import session
 
@@ -64,8 +79,7 @@ def condition_names(*, refresh: bool = False) -> dict[str, str]:
     names = _fetch()
     with _lock:
         if names:
-            _cache, _expires_at = names, time.monotonic() + CACHE_TTL_SEC
-            _save_file(names)
+            _store_names_unlocked(names)
         else:
             _cache = _cache or _load_file()
             _expires_at = time.monotonic() + RETRY_SEC

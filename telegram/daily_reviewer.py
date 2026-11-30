@@ -48,6 +48,7 @@ IMPLEMENTED = """- 복기(복기 [일수], trading/trade_review.py): 체결 CSV 
 - 복기 [3] 스킵·놓친 상승/하락 TOP · [5] 진입 지연(체결까지 초) 분석
 - 데일리 브리핑 이력 logs/review/daily_briefing.jsonl v2(다면 검토·dev_prompt 전부 저장)
 - 프로그램 변경 이력: utils/changelog.py · 텔레그램 변경이력 · 시작 시 미기록 소스 자동 감지
+- 텔레그램 공통: utils/helpers.py login_host · format_ratio_pct (명령 모듈 중복 제거)
 - 손절 대응: 손절 놓침·전량 정리 구간([놓침청산], trading/position_action.py)"""
 
 ARCHITECTURE = """- 저장소: 전부 CSV/JSON 파일 (DB 없음). 체결 logs/YYYYMMDD_{paper|real}.csv(일별 파일, 종목코드 없이 종목명만) ·

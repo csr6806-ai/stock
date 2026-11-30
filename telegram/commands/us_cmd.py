@@ -28,7 +28,7 @@ from overseas.watchlist import MAX_ITEMS, STEX_LABELS, UsItem, manager as watchl
 from telegram.commands.news_flag import pop_news_flag
 from telegram.commands.recm_cmd import start_locked
 from telegram.tel_send import send_html_blocks, send_message
-from utils import session
+from utils.helpers import login_host as _host
 from utils.settings import get_us_watch_settings
 
 _LOCAL_SOURCE = "로컬 미국 관심종목"
@@ -51,11 +51,6 @@ USAGE = (
     "[그룹명] 을 붙이면 로컬 대신 영웅문 미국 관심그룹을 실시간 조회 (예: us watch recm Tech)\n"
     "※ 수급은 미국 투자자 TR 부재로 OBV·상대강도·거래량 대체 · us buy/sell 은 Phase 3"
 )
-
-
-def _host() -> str | None:
-    host = session.get_host_url()
-    return host if host and session.get_token() else None
 
 
 def handle_us(command: str) -> str:

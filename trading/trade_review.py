@@ -48,6 +48,7 @@ TOP_N = 3
 SCORE_BUCKETS = ((70, 101, "70점 이상"), (60, 70, "60~69점"), (0, 60, "60점 미만"))
 TRIP_SCORE_BUCKETS = ((80, 101, "80+"), (60, 80, "60~79"), (0, 60, "60 미만"))
 MIN_CORR_SAMPLES = 3
+CORR_HINT_MIN_SAMPLES = 10  # 이 미만이면 리포트에 참고용 경고
 UNKNOWN_CODE = "Unknown"
 SELL_ACTIONS = ("전량 손절", "전량 익절", "비중 축소")  # 부분 매도는 '부분 매도 50%' 처럼 비율이 붙어 접두로 판별
 _TOTAL_IN_REASON = re.compile(r"종합 (\d+)점")
@@ -736,6 +737,16 @@ def correlation(xs: list[float], ys: list[float]) -> float | None:
         return None
 
 
+def correlation_strength_label(corr: float) -> str:
+    """상관계수 크기·부호를 짧은 한국어 라벨로."""
+    strength = abs(corr)
+    if strength >= 0.7:
+        return "강한 양의 상관" if corr > 0 else "강한 음의 상관"
+    if strength >= 0.4:
+        return "중간 양의 상관" if corr > 0 else "중간 음의 상관"
+    return "낮은 상관"
+
+
 @dataclass
 class ScoreAnalysis:
     scored: list[RoundTrip]  # 진입 종합 점수가 연결된 청산
@@ -774,10 +785,17 @@ def format_score_analysis(review: TradeReview) -> list[str]:
         payoff = f"{s.payoff:.2f}" if s.payoff is not None else "-"
         lines.append(f"* 종합점수 {label} : 승률 {s.win_rate:.0f}% / 수익률 {s.avg_pct:+.2f}% (n={s.n} · 손익비 {payoff})")
     samples = max((n for _, n in a.contributions.values()), default=0)
-    for item, (corr, _) in a.contributions.items():
-        lines.append(f"* {item} 점수 기여도 : {corr:+.2f}" if corr is not None else f"* {item} 점수 기여도 : -")
+    lines += [*section_title(1, "항목별 수익 상관계수")]
+    if samples < CORR_HINT_MIN_SAMPLES:
+        lines.append(f"* 데이터 부족 (n={samples}) — 아래 상관계수는 참고용으로만 활용")
+    for item, (corr, n) in a.contributions.items():
+        if corr is not None:
+            lines.append(f"- {item}: {corr:+.2f} ({correlation_strength_label(corr)} · n={n})")
+        else:
+            lines.append(f"- {item}: - (n={n} · {MIN_CORR_SAMPLES}건 미만이거나 점수가 모두 같음)")
     lines.append(
-        f"> 기여도 = 진입 시점 항목 점수와 청산 수익률의 상관계수 (-1~+1 · n={samples} · {MIN_CORR_SAMPLES}건 미만이거나 점수가 모두 같으면 -)"
+        f"> 피어슨 상관계수 (-1~+1) · 전체 표본 n={samples} · "
+        f"{MIN_CORR_SAMPLES}건 미만·분산 0 이면 계산 생략(-)"
     )
     lines += [
         SEP,

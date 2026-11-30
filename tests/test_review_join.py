@@ -159,8 +159,10 @@ class ScoreAnalysisTest(unittest.TestCase):
         text = "\n".join(tr.format_score_analysis(review))
         self.assertIn("[1] 전략별 성과 분석", text)
         self.assertIn("* 종합점수 80+ : 승률 67% / 수익률 +2.00%", text)
-        self.assertIn("* 수급 점수 기여도 : +", text)
-        self.assertIn("* 차트 점수 기여도 : -", text)
+        self.assertIn("[1] 항목별 수익 상관계수", text)
+        self.assertIn("- 수급: +", text)
+        self.assertIn("- 차트: -", text)
+        self.assertIn("참고용으로만 활용", text)
         self.assertIn("====================\n> 데이터 근거: logs/journal/order_journal.csv 기반", text)
 
     def test_report_without_scores(self) -> None:

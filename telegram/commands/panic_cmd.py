@@ -22,8 +22,8 @@ from trading.auto_buy import AutoBuyError
 from trading.expert_review import review_orders
 from trading.market_analyzer import get_market_status
 from trading.portfolio_manager import get_portfolio
-from utils import session
 from utils.condition_names import condition_label
+from utils.helpers import login_host as _host
 from utils.settings import PANIC_MODES, get_auto_sell_settings, get_panic_mode, set_panic_mode
 
 BT_DEFAULT_STOCKS = 20
@@ -41,11 +41,6 @@ USAGE = (
     "  panic perf — 기록된 패닉 추매 판정의 1·5·20거래일 수익률 (판정별)\n"
     f"  panic bt [조건식번호] [종목수] — 과거 지수 -3% 급락일 판정 백테스트 (생략 시 보유 종목, 기본 {BT_DEFAULT_STOCKS}종목)"
 )
-
-
-def _host() -> str | None:
-    host = session.get_host_url()
-    return host if host and session.get_token() else None
 
 
 def handle_panic(command: str) -> str:

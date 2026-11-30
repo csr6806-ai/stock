@@ -1,0 +1,106 @@
+{
+  "phase": 4,
+  "note": "kis/ 코드와 공식 엑셀 시트명 매핑. 상세 파라미터는 apis/*.md",
+  "apis": [
+    {
+      "role": "oauth_token",
+      "sheet": "접근토큰발급(P)",
+      "api_id": "인증-001",
+      "method": "POST",
+      "path": "/oauth2/tokenP",
+      "module": "kis/kis_client.py"
+    },
+    {
+      "role": "oauth_revoke",
+      "sheet": "접근토큰폐기(P)",
+      "api_id": "인증-002",
+      "method": "POST",
+      "path": "/oauth2/revokeP",
+      "module": "kis/kis_client.py"
+    },
+    {
+      "role": "balance",
+      "sheet": "주식잔고조회",
+      "api_id": "v1_국내주식-006",
+      "tr_real": "TTTC8434R",
+      "tr_paper": "VTTC8434R",
+      "method": "GET",
+      "path": "/uapi/domestic-stock/v1/trading/inquire-balance",
+      "module": "kis/kis_account.py"
+    },
+    {
+      "role": "price",
+      "sheet": "주식현재가 시세",
+      "api_id": "v1_국내주식-008",
+      "tr_real": "FHKST01010100",
+      "tr_paper": "FHKST01010100",
+      "phase": 2,
+      "module": "kis/kis_quote.py"
+    },
+    {
+      "role": "daily_chart",
+      "sheet": "국내주식기간별시세(일/주/월/년)",
+      "tr_real": "FHKST03010100",
+      "path": "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice",
+      "phase": 2,
+      "module": "kis/kis_quote.py"
+    },
+    {
+      "role": "investor",
+      "sheet": "주식현재가 투자자",
+      "api_id": "v1_국내주식-067",
+      "tr_real": "FHKST01010900",
+      "tr_paper": "FHKST01010900",
+      "path": "/uapi/domestic-stock/v1/quotations/inquire-investor",
+      "phase": 2,
+      "module": "kis/kis_quote.py"
+    },
+    {
+      "role": "order_cash",
+      "sheet": "주식주문(현금)",
+      "api_id": "v1_국내주식-001",
+      "tr_real": "TTTC0012U / TTTC0011U",
+      "tr_paper": "VTTC0012U / VTTC0011U",
+      "method": "POST",
+      "path": "/uapi/domestic-stock/v1/trading/order-cash",
+      "phase": 3,
+      "module": "kis/kis_order.py"
+    },
+    {
+      "role": "hashkey",
+      "note": "POST /uapi/hashkey (엑셀 시트 없음 · 주문 전 필수)",
+      "module": "kis/kis_client.py"
+    },
+    {
+      "role": "psbl_buy",
+      "sheet": "매수가능조회",
+      "tr_real": "TTTC8908R",
+      "tr_paper": "VTTC8908R",
+      "phase": 3,
+      "module": "kis/kis_order.py"
+    },
+    {
+      "role": "ws_approval",
+      "sheet": "실시간 (웹소켓) 접속키 발급",
+      "api_id": "실시간-000",
+      "method": "POST",
+      "path": "/oauth2/Approval",
+      "phase": 4,
+      "module": "kis/kis_websocket.py"
+    },
+    {
+      "role": "ws_exec_krx",
+      "sheet": "국내주식 실시간체결가 (KRX)",
+      "tr_real": "H0STCNT0",
+      "tr_paper": "H0STCNT0",
+      "phase": 4,
+      "module": "kis/kis_websocket.py"
+    },
+    {
+      "role": "anal",
+      "note": "kis anal · kis live 텔레그램",
+      "phase": 4,
+      "module": "kis/kis_anal.py"
+    }
+  ]
+}

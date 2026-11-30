@@ -5,7 +5,8 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from api.ka10171 import fn_ka10171
+from api.condition_catalog import normalize_cond_seq, refresh_condition_catalog
+from api.ka10174 import fn_ka10174_clear
 from realtime.condition_search_stream import extract_code_from_cnsr_row, normalize_stk_cd
 from realtime.dostk_websocket import request_after_login
 from utils.session import get_socket_url, get_token
@@ -13,6 +14,19 @@ from utils.settings import get_jggs_stex_tp
 
 _PAGE_SLEEP_SEC = 0.3
 _MAX_PAGES = 20
+
+
+def _cnsrreq_match(seq: str):
+    want = normalize_cond_seq(seq)
+
+    def _ok(resp: dict[str, Any]) -> bool:
+        if "return_code" not in resp:
+            return False
+        if str(resp.get("seq", want)).strip() != want:
+            return False
+        return True
+
+    return _ok
 
 
 def fn_ka10172(
@@ -27,7 +41,7 @@ def fn_ka10172(
     if not token or not socket_base:
         raise RuntimeError("로그인이 필요합니다.")
 
-    seq = str(cond_seq)
+    seq = normalize_cond_seq(cond_seq)
     return request_after_login(
         socket_base,
         token,
@@ -40,13 +54,23 @@ def fn_ka10172(
             "next_key": next_key,
         },
         expect_trnm="CNSRREQ",
-        match=lambda resp: "return_code" in resp and str(resp.get("seq", seq)).strip() == seq,
+        match=_cnsrreq_match(seq),
     )
 
 
 def fetch_condition_stocks(cond_seq: str) -> list[tuple[str, str]]:
-    """조건식 검색 결과 [(6자리 코드, 종목명)]. 조건검색은 ka10171(목록조회)이 선행돼야 한다."""
-    fn_ka10171()
+    """조건식 검색 결과 [(6자리 코드, 종목명)]. CNSRLST 갱신 후 일반(0) 조회."""
+    catalog = refresh_condition_catalog()
+    seq = normalize_cond_seq(cond_seq)
+    if catalog and seq not in catalog:
+        sample = ", ".join(f"{k}" for k in sorted(catalog, key=lambda x: int(x) if x.isdigit() else 0)[:12])
+        raise RuntimeError(
+            f"조건식 {seq}번이 HTS 목록에 없습니다. `cond` 로 번호를 확인하세요. (등록: {sample}…)"
+        )
+    try:
+        fn_ka10174_clear(seq)
+    except Exception as exc:
+        print(f"[ka10172] CNSRCLR {seq} (구독 해제 시도): {exc}", flush=True)
     time.sleep(_PAGE_SLEEP_SEC)
 
     results: list[tuple[str, str]] = []

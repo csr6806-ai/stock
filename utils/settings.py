@@ -223,7 +223,7 @@ def get_nextday_pick() -> dict:
     return {
         "enabled": bool(merged.get("enabled", True)),
         "time": str(merged.get("time", "21:00")),
-        "cond_seq": str(merged.get("cond_seq", "1")),
+        "cond_seq": str(merged.get("cond_seq", "0")),
         "top_n": max(1, int(merged.get("top_n", 3))),
         "morning_enabled": bool(merged.get("morning_enabled", True)),
         "morning_time": str(merged.get("morning_time", "09:30")),
@@ -235,7 +235,7 @@ def get_auto_buy_settings() -> dict:
     defaults = load_json(DEFAULT_FILE).get("auto_buy", {})
     merged = {**defaults, **load_settings().get("auto_buy", {})}
     return {
-        "cond_seq": str(merged.get("cond_seq", "1")),
+        "cond_seq": str(merged.get("cond_seq", "0")),
         "min_score": int(merged.get("min_score", 60)),
         "max_stocks": max(1, int(merged.get("max_stocks", 30))),
         "limit_ticks": max(0, int(merged.get("limit_ticks", 2))),
@@ -351,6 +351,11 @@ def get_event_driven() -> dict:
 def get_daily_briefing() -> dict:
     """매일 오전 AI 시스템 점검 브리핑 (telegram/daily_reviewer.py) — 시각·주말 포함(weekends)·복기 기간·제안 이력 기간·Gemini 제한."""
     return _merged_block("daily_briefing")
+
+
+def get_kis() -> dict:
+    """한국투자증권 OpenAPI (kis/ 패키지) — Rate limit·토큰 캐시 경로 등."""
+    return _merged_block("kis")
 
 
 def get_git_sync_time() -> str:

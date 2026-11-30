@@ -72,6 +72,18 @@ class RoundTripTest(unittest.TestCase):
         self.assertIsNone(tr.trip_stats([]))
 
 
+class CorrelationTest(unittest.TestCase):
+    def test_strength_labels(self) -> None:
+        self.assertEqual(tr.correlation_strength_label(0.82), "강한 양의 상관")
+        self.assertEqual(tr.correlation_strength_label(-0.75), "강한 음의 상관")
+        self.assertEqual(tr.correlation_strength_label(0.15), "낮은 상관")
+        self.assertEqual(tr.correlation_strength_label(0.5), "중간 양의 상관")
+
+    def test_correlation_pearson(self) -> None:
+        self.assertAlmostEqual(tr.correlation([1, 2, 3], [2, 4, 6]), 1.0)
+        self.assertIsNone(tr.correlation([1, 2], [1, 2]))
+
+
 class LoadFillsTest(unittest.TestCase):
     def test_reads_mode_csv_and_skips_comments_and_zero_price(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(trade_log_paths, "_LOG_DIR", Path(tmp)):

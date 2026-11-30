@@ -15,6 +15,8 @@ import threading
 import time
 from pathlib import Path
 
+from utils.helpers import format_ratio_pct as _pct
+
 _DATA_DIR = Path(__file__).resolve().parent.parent / "config" / "data"
 SETTINGS_FILE = _DATA_DIR / "settings.json"
 DEFAULT_FILE = _DATA_DIR / "settings-default.json"
@@ -42,11 +44,6 @@ _RECHECK_SEC = 1.0
 
 class WeightValidationError(ValueError):
     """가중치 검증 실패 — 메시지는 사용자에게 그대로 보여 줄 수 있는 문장."""
-
-
-def _pct(value: float) -> str:
-    pct = value * 100
-    return f"{pct:.0f}%" if abs(pct - round(pct)) < 1e-6 else f"{pct:.2f}%"
 
 
 def validate_weights(weights: dict) -> dict[str, float]:

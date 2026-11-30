@@ -106,6 +106,15 @@ def dispatch_command(text: str) -> str | None:
         return handle_login("real")
 
     auto_command = lower_command.lstrip("/")
+    if auto_command == "kis" or auto_command.startswith("kis "):
+        from telegram.commands.kis_cmd import handle_kis
+
+        return handle_kis(command)
+    if auto_command.startswith("한투"):
+        from telegram.commands.kis_cmd import handle_kis
+
+        rest = command.strip()[2:].strip()
+        return handle_kis("kis " + rest if rest else "kis")
     if auto_command == "auto" or auto_command.startswith("auto "):
         return handle_auto(command)
     if auto_command == "watch" or auto_command.startswith("watch "):

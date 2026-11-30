@@ -23,7 +23,7 @@
   "nextday_pick": {
     "enabled": true,
     "time": "21:00",
-    "cond_seq": "1",
+    "cond_seq": "0",
     "top_n": 3,
     "morning_enabled": true,
     "morning_time": "09:30"
@@ -105,7 +105,7 @@
     "concentration_pct": 20
   },
   "auto_buy": {
-    "cond_seq": "1",
+    "cond_seq": "0",
     "min_score": 60,
     "max_stocks": 30,
     "limit_ticks": 2,
@@ -207,5 +207,17 @@
   "us_watchlist": {
     "min_score": 60,
     "top_n": 3
+  },
+  "kis": {
+    "enabled": false,
+    "default_mode": "paper",
+    "real_rps": 15.0,
+    "paper_rps": 1.8,
+    "token_cache_path": "config/data/kis_token_cache.json",
+    "token_reissue_buffer_sec": 3600,
+    "min_token_issue_interval_sec": 65,
+    "ws_tick_timeout_sec": 8,
+    "anal_max_holdings": 10,
+    "recmtotal_max": 15
   }
 }

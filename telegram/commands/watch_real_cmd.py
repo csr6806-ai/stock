@@ -32,7 +32,7 @@ from trading.portfolio_advisor import diagnose_account, diagnose_portfolio
 from trading.position_action import analyze_external_account
 from trading.report_format import format_external_account_report, format_external_analysis_report
 from trading.signal_log import record_external_snapshot
-from utils import session
+from utils.helpers import login_host as _host
 from utils.stock_lookup import find_code_in_index, lookup_stock_name, resolve_stk_cd_query
 
 USAGE = (
@@ -48,11 +48,6 @@ USAGE = (
     "  watch real {계좌} clear — 계좌 삭제\n"
     "> add 는 병합 · set/qty 는 기존 종목 정정 (set 수량 0 = del)"
 )
-
-
-def _host() -> str | None:
-    host = session.get_host_url()
-    return host if host and session.get_token() else None
 
 
 def _resolve(query: str) -> tuple[str, str] | str:

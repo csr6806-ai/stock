@@ -132,6 +132,70 @@
 | `login real` | 실전 로그인 |
 | `login renewal HH:MM` | 매일 토큰 갱신 시각 (예: `login renewal 08:50`) |
 
+#### `kis` (한국투자증권 OpenAPI — 키움과 **별도 세션**)
+
+| 명령 | 설명 |
+|------|------|
+| `kis login paper` / `kis login real` | 한투 OAuth 토큰 발급·`config/data/kis_token_cache.json` 캐시 복원 + 잔고(`TTTC8434R`) 검증 리포트 (**Phase 1**) |
+| `kis status` / `kis logout` | 세션·만료 시각 · 토큰 폐기·캐시 삭제 |
+| `kis r` | 잔고·보유 종목 (주식잔고조회 연속조회) |
+| `kis price {코드}` | 현재가 (Phase 2 연동 테스트) |
+| `kis flow {코드}` | 일봉·투자자 → `FlowData` + `smart_score` (Phase 2 연동 테스트) |
+| `kis buy {코드} {수량} [지정가]` | 현금 매수 (hashkey · 시장가 기본) |
+| `kis sell` / `kis sell {코드}` | 보유 진단 후 **y/n** 확인·선택 매도 (키움 sell 동일) |
+| `kis sell {코드} {수량\|all} [지정가]` | 즉시 현금 매도 (보유 수량 검증) |
+| `kis anal` | 보유 종목(상위 N) REST 수급·smart_score 요약 |
+| `kis anal {코드}` | 단일 종목 분석 + WebSocket 1틱(가능 시) |
+| `kis live {코드}` | WebSocket 실시간 체결 1건 (H0STCNT0, 장중) |
+
+**키움 명령 미러**: `kis` 뒤에 **키움과 동일한 명령**을 붙이면 한투 API·공통 설정으로 처리합니다.
+
+| `kis …` (키움 동일) | 한투 동작 |
+|---|---|
+| `login paper` / `login real` / `logout` / `status`·`stts` | 한투 세션 |
+| `r` / `report` | 잔고 리포트 |
+| `srch` / `buy` / `sell` | 시세·주문 (종목명은 로컬 캐시) |
+| `anal` / `analyze` / `analyze_pool` | 수급 분석 |
+| `cond` / `recmtotal {seq}` / `recmchart {seq}` | 조건검색·추천 (**실전 조건**은 `kis_hts_id` · 모의는 `kis watch`) |
+| `watch add/del/list/recm/analyze/buy/sell` | 로컬 관심종목 + 한투 일봉 채점·자동매수 |
+| `watch real` / `watch real anal {한투\|삼증}` | 타사 잔고 — **한투 API 시세**·KIS 종합점수 (`external_accounts.json` 공유) |
+| `auto buy {금액} [조건seq]` / `auto sell [코드]` | 조건(실전) 또는 watch 목록(모의) 매수 · 진단 매도 |
+| `help` · `blacklist` · `sched` · `rsv` · `weight` … | 키움과 **동일 핸들러** (계좌 무관) |
+| `us` · `jggs` · `rank` … | **미지원** (키움 전용 안내) |
+
+스모크: `python scripts/kis_mirror_smoke.py`
+
+**실전 주문**: `settings.json` 의 `kis.enabled` 가 `true` 일 때만 (`kis login real` 세션). 모의는 `paper` 로그인 후 바로 사용.
+
+**Phase 3 모의 주문 테스트** (장중·호출 간격 1초+)
+
+1. `kis login paper`
+2. `kis buy 005930 1` — 시장가 1주 (메시지·주문번호 확인)
+3. `kis r` — 보유 반영 여부 (체결 시점에 따라 지연)
+4. `kis sell 005930 1` 또는 `kis sell 005930 all`
+5. 실패 시 `msg1`·HTS 모의 주문 화면과 대조
+
+**Phase 3 전 실제(모의) 테스트 순서** (모의는 초당 약 2건 — 호출 사이 1초 이상 여유)
+
+1. `kis login paper` — 토큰·잔고 요약 OK
+2. `kis r` — 보유 종목·예수금 리포트 확인
+3. `kis price 005930` — 시세 TR 확인
+4. `kis flow 005930` — investor·prices 건수·smart_score 숫자 확인 (오류 칸에 price/chart/investor 실패 사유)
+5. (선택) HTS 모의계좌와 `kis r` 잔고·수량 대조
+6. 장중 평일에 반복 — 모의 Rate limit(429) 여부 확인 후 Phase 3
+
+**Phase 4 웹소켓·분석 테스트** (평일 장중 권장)
+
+1. `kis login paper`
+2. `kis live 005930` — WS 체결 1틱 (8초 내 가격·거래량)
+3. `kis anal 005930` — REST 수급 점수 + 가능하면 WS 가격 한 줄
+4. `kis anal` — 보유 종목 요약 (종목 많으면 `kis.anal_max_holdings` 만큼만)
+5. `kis status` — WS 접속키 세션 캐시 여부 확인
+
+- 설정: `config/config.py` 한투 전용 키·CANO·ACNT_PRDT_CD · `settings.json` `kis` 블록 (`paper_rps` 기본 1.8, `real_rps` 15)
+- 코드: `kis/` 패키지 · `telegram/commands/kis_cmd.py` · `dispatch.py` 는 `kis` 접두사만 분기
+- **API 명세**: 프로젝트 루트 한투 Open API 엑셀 → `python scripts/kis_docs_convert.py` → `kis_docs/manifest.json` · `kis_docs/apis/*.md`
+
 ---
 
 ### 2.3 조회
@@ -337,7 +401,7 @@ rank 4 cmd 10 gdcrs add () 100000
 | `pick am` | **오전 매수 후보** 지금 실행 — 조건검색 종목을 지금 시세·당일 수급으로 새로 채점 |
 | `pick am on` / `pick am off` | 평일 오전 매수 후보 자동 실행 켜기/끄기 |
 
-- **자동 실행**: 평일 **21:00** — 장(애프터마켓 포함) 마감 후 확정 수급 기준 (`settings.json` 의 `nextday_pick`: `enabled`·`time`·`cond_seq`·`top_n`, 기본 `true`·`21:00`·`1`·`3`). 첫 종목에 오늘 시세가 없으면 휴장일로 보고 건너뜀. 로그인 상태여야 함
+- **자동 실행**: 평일 **21:00** — 장(애프터마켓 포함) 마감 후 확정 수급 기준 (`settings.json` 의 `nextday_pick`: `enabled`·`time`·`cond_seq`·`top_n`, 기본 `true`·`21:00`·`0`·`3`). 첫 종목에 오늘 시세가 없으면 휴장일로 보고 건너뜀. 로그인 상태여야 함
 - 조건검색(ka10171·ka10172) → 종목별 analyze (종목당 TR 7회·약 5초, **최대 40종목**, 초과분 제외 표기)
 - 순위: **주포 지지선 가점(+) 종목 우선** → 종합 점수 → 주포 지지선 점수. 상위 N개는 🥇🥈🥉 상세(주포·평단가·현재가와의 거리·긍정 2·위험 1·이탈선 체크포인트), 그 외 7종목은 한 줄 요약
 - `analyze`·`analyze_pool` 과 동시에 돌지 않음 (자동 실행은 진행 중 분석이 끝날 때까지 최대 10분 대기)
@@ -375,7 +439,7 @@ rank 4 cmd 10 gdcrs add () 100000
 
 | 패턴 | 동작 |
 |------|------|
-| `auto buy {투자금액} [조건식번호] [news]` | 조건식(생략 시 `settings.json` `auto_buy.cond_seq`, 기본 1) recmtotal 채점 → **총점 60점 이상**(`auto_buy.min_score`) 종목만 매수. 예: `/auto buy 1000000` · `auto buy 1000000 news` (AI 뉴스 ±30 · 치명적 악재 매수 차단) |
+| `auto buy {투자금액} [조건식번호] [news]` | 조건식 생략 시 `auto_buy.cond_seq`(기본 **0**, jggs와 동일) → recmtotal 채점 · **총점 60점↑** 매수. 예: `auto buy 1000000` · `auto buy 1000000 0` · `auto buy 1000000 news` |
 | `auto sell [종목코드\|종목명] [news]` | 보유 종목(생략 시 전체) 매도 종합 점수 진단 → 🔴 **70점 이상** 3/3 전량 · 🟠 **60~69점** 누적 2/3 · 🟡 **50~59점** 누적 1/3 (아래 *3분할 매매* — 1차 매도 직전 보유 기준 누적 목표, 이미 판 수량은 빼고 차이만 매도, 목표 달성 시 추가 매도 없음, 최소 1주) 승인 요청 → `y`/`yes` 입력 시 시장가 매도 (`n` 취소). `news` = AI 뉴스 악재 점수만큼 위험 트랙 가산 |
 | `auto list` | 자동 청산 종목 (수량·평단·손절가·1/2차 익절가·단계·체결 대기/보유). **보유 전 종목이 1분마다 자동 등록**(`exit_policy.cover_all_holdings`, 블랙리스트 제외) |
 | `auto del {종목코드}` | 감시만 해제 (보유 주식은 유지). 보유 중이면 1분 안에 다시 등록되므로 영구 제외는 `blacklist add` |
@@ -875,6 +939,7 @@ rsv once 15:20 sell all
 power off | restart (앞에 / 허용)
 autoreload | devreload | autoreload on | autoreload off
 login paper | login real | login renewal {HH:MM}
+kis login paper | kis login real | kis status | kis logout | kis r | kis price | kis flow | kis anal | kis live | kis buy | kis sell
 mkhr {시작} {종료}
 tpr {값} | slr {값} | trst {하락%} {최소%}
 gdcrs list | clear | intv {단} {장} | add {코드} {금액} | remove {번호}

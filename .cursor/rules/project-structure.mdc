@@ -13,6 +13,8 @@ alwaysApply: true
 |---------|------|
 | `(최상위)` | `main.py` 등 프로그램 시작점·전체 생명주기 |
 | `api/` | 키움 REST API 호출 모듈 (TR별 분리) |
+| `kis/` | 한국투자증권 Open API (키움과 완전 분리) |
+| `kis_docs/` | 한투 Open API 명세 (`manifest.json` · `apis/*.md`, 엑셀 변환본) |
 | `realtime/` | 웹소켓 실시간 데이터 수신·처리 |
 | `telegram/` | 텔레그램 메시지 수신·전송·명령 처리 |
 | `telegram/commands/` | 사용자 명령어별 처리 모듈 |
@@ -25,7 +27,8 @@ alwaysApply: true
 
 ## 코드 배치 원칙
 
-- **API 호출**: `api/`에 TR 단위 모듈로 추가. `example/`은 참고용 예제만 유지.
+- **API 호출**: 키움은 `api/`에 TR 단위. **한투는 `kis/`** 만 (키움 모듈 import·수정 금지). `example/`은 참고용만.
+- **한투 명세**: 구현 전 `kis_docs/apis/{API명}.md` · 갱신 시 `python scripts/kis_docs_convert.py`
 - **실시간 데이터**: `realtime/`에만 웹소켓 로직 배치.
 - **텔레그램 전송**: `telegram/tel_send.py` 재사용. 새 명령어는 `telegram/commands/`에 추가.
 - **매매 로직**: `trading/`에 전략별 모듈로 분리. API 호출은 `api/` 모듈을 import.

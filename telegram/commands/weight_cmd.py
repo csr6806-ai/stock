@@ -14,6 +14,8 @@ from __future__ import annotations
 import math
 import re
 
+from utils.helpers import format_ratio_pct as _pct
+
 from trading.weight_config import (
     AUX_KEYS,
     DEFAULT_WEIGHTS,
@@ -38,11 +40,6 @@ USAGE = (
     "  · 기본값 복원: setweight reset · 현재 값 보기: weight"
 )
 _SEP = "===================="
-
-
-def _pct(value: float) -> str:
-    pct = value * 100
-    return f"{pct:.0f}%" if abs(pct - round(pct)) < 1e-6 else f"{pct:.2f}%"
 
 
 def parse_weight_args(args: str) -> dict[str, float]:

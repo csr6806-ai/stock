@@ -45,7 +45,7 @@ from trading.watchlist_manager import (
     quote_items,
     verify_stock,
 )
-from utils import session
+from utils.helpers import login_host as _host
 from utils.settings import get_watch_settings
 from utils.stock_lookup import resolve_stk_cd_query
 
@@ -69,11 +69,6 @@ _SYNC_LIST_MAX = 8  # 이보다 많으면 현재가 조회를 백그라운드로
 _SKIPPED_SHOW = 5
 _GROUP_NAMES_SHOW = 10
 _LOCAL_SOURCE = "관심종목"
-
-
-def _host() -> str | None:
-    host = session.get_host_url()
-    return host if host and session.get_token() else None
 
 
 def _split_queries(rest: str) -> list[str]:
