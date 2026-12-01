@@ -27,8 +27,8 @@ MIN_BUDGET = 10_000
 
 USAGE = (
     "사용법:\n"
-    "  auto buy {투자금액} [조건식번호] [news] — recmtotal 총점 60점 이상 종목을 점수 순위대로 3분할 매수(1회 1/3, 3/3 완료 시 차단) + 자동 손절 등록\n"
-    "    예: auto buy 1000000 · /auto buy 1,000,000 1 · auto buy 1000000 news\n"
+    "  auto buy {투자금액} [조건식번호] [news] — recmtotal 총점 60점 이상 종목을 점수 순위대로 3분할 매수\n"
+    "    예: auto buy 1000000 · auto buy 1000000 0,1,2 (복수 조건 합집합) · auto buy 1000000 news\n"
     "  auto sell [종목코드|종목명] [news] — 매도 종합 점수 진단, 70점 이상은 y 승인 후 시장가 매도 (생략 시 전체)\n"
     "  news — AI 뉴스·공시 반영 (buy: 총점 ±30·치명적 악재 차단 / sell: 악재 점수만큼 위험 가산)\n"
     "  auto list — 자동 손절 감시 종목\n"
@@ -69,9 +69,14 @@ def _handle_buy(args: list[str], news: bool = False) -> str:
     if budget < MIN_BUDGET:
         return f"투자금액은 {MIN_BUDGET:,}원 이상으로 입력하세요."
     cfg = get_auto_buy_settings()
-    cond_seq = args[1] if len(args) == 2 else cfg["cond_seq"]
-    if not cond_seq.isdigit():
-        return f"조건식번호는 숫자로 입력하세요. (입력: {cond_seq})"
+    cond_raw = args[1] if len(args) == 2 else cfg["cond_seq"]
+    try:
+        from api.condition_catalog import condition_labels, parse_cond_seq_list
+
+        cond_seqs = parse_cond_seq_list(cond_raw)
+    except ValueError as exc:
+        return f"{exc}\n{USAGE}"
+    cond_seq = ",".join(cond_seqs)
 
     host = session.get_host_url()
     if not host or not session.get_token():
@@ -99,7 +104,8 @@ def _handle_buy(args: list[str], news: bool = False) -> str:
     if busy:
         return busy
     return (
-        f"Auto Buy 시작 — {condition_label(cond_seq)} · 예산 {budget:,}원 (D+2 추정예수금 {deposit:,}원)\n"
+        f"Auto Buy 시작 — {condition_labels(cond_seqs) if len(cond_seqs) > 1 else condition_label(cond_seqs[0])}"
+        f" · 조건 {cond_seq} · 예산 {budget:,}원 (D+2 추정예수금 {deposit:,}원)\n"
         "시황 게이트(KOSPI·KOSDAQ 모두 Panic → 전면 차단 · 소속 시장 Panic 차단 · Bear 비중 50%"
         f"{'' if cfg['panic_mode'] == 'block' else ' · Panic 시장은 패닉 추매 검토 (panic mode ' + cfg['panic_mode'] + ')'}) → "
         f"recmtotal(수급55+차트25+섹터5+시황5+유동성5+재료5%{' + AI 뉴스' if news else ''}) 최대 {cfg['max_stocks']}종목 채점 → "

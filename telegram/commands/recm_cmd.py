@@ -217,14 +217,16 @@ def handle_recmtotal(args: list[str]) -> str:
     if not host:
         return "로그인이 필요합니다."
     args, news = pop_news_flag(args)
-    if not args or not args[0].isdigit():
+    if not args:
         return TOTAL_USAGE
-    cond_seq = args[0]
     try:
-        from api.condition_catalog import normalize_cond_seq, refresh_condition_catalog
+        from api.condition_catalog import condition_labels, parse_cond_seq_list, refresh_condition_catalog
 
         refresh_condition_catalog()
-        cond_seq = normalize_cond_seq(cond_seq)
+        cond_seqs = parse_cond_seq_list(args[0])
+        cond_seq = ",".join(cond_seqs)
+    except ValueError as exc:
+        return f"{exc}\n{TOTAL_USAGE}"
     except Exception as exc:
         return f"조건식 목록 갱신 실패: {exc}"
     parsed = _parse_args(args[1:], recm_total.DEFAULT_MAX_STOCKS, recm_total.MAX_STOCKS_LIMIT)
@@ -234,7 +236,13 @@ def handle_recmtotal(args: list[str]) -> str:
 
     def _job() -> None:
         result = recm_total.run_total(
-            host, cond_seq, max_stocks=max_stocks, strategy=strategy, progress=send_message, news=news
+            host,
+            cond_seq,
+            cond_seqs=cond_seqs,
+            max_stocks=max_stocks,
+            strategy=strategy,
+            progress=send_message,
+            news=news,
         )
         send_html_blocks(recm_total.total_blocks(result))
 
@@ -242,7 +250,8 @@ def handle_recmtotal(args: list[str]) -> str:
     if busy:
         return busy
     return (
-        f"[recmtotal] {condition_label(cond_seq)} 종합 추천을 시작합니다. ({STRATEGIES[strategy]} 전략 · 최대 {max_stocks}종목, "
+        f"[recmtotal] {condition_labels(cond_seqs) if len(cond_seqs) > 1 else condition_label(cond_seqs[0])}"
+        f" (조건 {cond_seq}) 종합 추천을 시작합니다. ({STRATEGIES[strategy]} 전략 · 최대 {max_stocks}종목, "
         "종목당 약 6초 — 수급55%+차트25%+섹터5%+시황5%+유동성5%+재료5%"
         + (" + AI 뉴스·공시, 치명적 악재 0점 차단)" if news else ")")
     )

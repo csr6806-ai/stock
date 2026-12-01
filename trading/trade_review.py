@@ -9,6 +9,7 @@
                      + 매수·매도 판단(주문 / 점수 미달 스킵 / 필터 스킵 / 보류) 사후 검증과 놓친 상승·하락 TOP N
   [4] 타사 계좌 추이 : watch real 스냅샷(real_eval) 계좌별 비중 가중 수익률 추이 · 보유 종목 이후 수익률 · 최대 손실
   [5] 진입 지연 분석 : 청산 건의 매수 주문(order_journal 일시, 없으면 체결 시각)을 같은 날·같은 종목의 signal_log 와 매칭.
+  [7] 진입·보유 효율 : order_journal 진입 시각·체결 청산 시각으로 보유 시간, 시각대/기간별 성과, 일봉 고가 대비 보존
                      신호 = 주문 전 매수 기준 점수(auto buy min_score) 이상을 처음 기록한 행 → 지연 시간 · Score Drift
                      (주문 시점 점수 − 신호 점수) · 진입가 괴리(진입가 ÷ 신호 시점 가격 − 1, 추격 매수) 구간별 승률·수익률.
                      행 단위 데이터셋은 logs/review/entry_latency.csv (export_latency_dataset · Alpha Decay 학습용).
@@ -94,6 +95,21 @@ class _Lot:
     linked: bool = False  # 주문 근거 행을 찾음 (사유 칸이 비어도 True)
 
 
+HOLD_EFF_MAX_CODES = 25
+MIN_RETENTION_PEAK_PCT = 0.5  # 정점 수익률이 이보다 작으면 보존율 집계 제외
+
+
+@dataclass(frozen=True)
+class HoldEfficiency:
+    """[7] 진입·보유 효율 — order_journal 진입 시각 기준."""
+
+    entry_clock: datetime
+    hold_sec: float
+    peak_return_pct: float | None
+    profit_retention_pct: float | None
+    peak_note: str = ""
+
+
 @dataclass(frozen=True)
 class EntryLatency:
     """청산 건 하나의 신호 → 주문 지연 (복기 [5]). 신호 = 같은 날 주문 전 매수 기준 점수 이상을 처음 기록한 signal_log 행."""
@@ -157,6 +173,7 @@ class RoundTrip:
     smart: SmartMoneyCheck | None = None  # attach_smart_money 로 채움
     entry_order_time: datetime | None = None  # 첫 매수분의 주문 근거 일시 (order_journal)
     latency: EntryLatency | None = None  # attach_entry_latency 로 채움
+    hold_eff: HoldEfficiency | None = None  # attach_holding_efficiency 로 채움
     entry_linked: bool = False  # 진입 주문 근거 행을 찾음
     exit_linked: bool = False  # 청산 주문 근거 행을 찾음
 
@@ -206,6 +223,7 @@ class TradeReview:
     weekend_rows: int = 0  # 주말 날짜 체결 행 (휴장일 동기화가 직전 거래일 체결을 중복 기록한 것)
     unknown_codes: int = 0  # 종목코드를 확인 못 해 종목명으로 짝지은 청산 건
     smart_checked: bool = False  # attach_smart_money 실행 여부 (로그인 전 복기는 False)
+    hold_eff_checked: bool = False
     latency_min_score: int | None = None  # attach_entry_latency 의 신호 기준 점수 (None = 아직 매칭 안 함)
     journal_since: datetime | None = None  # 이 모드 주문 근거의 첫 기록 시각 (없으면 None)
 
@@ -997,6 +1015,9 @@ def format_review_report(review: TradeReview, signals: list[dict], *, returns_no
     if review.latency_min_score is None:
         attach_entry_latency(review, signals)
     lines += ["", *entry_latency_lines(review)]
+    if review.trips and not review.hold_eff_checked:
+        attach_holding_efficiency(review, None)
+    lines += ["", *holding_efficiency_lines(review)]
     lines += [SEP, "> AI 해설이 필요하면 anss {일수} (체결 로그 AI 분석)"]
     return "\n".join(lines)
 
@@ -1127,6 +1148,194 @@ def _verdict(name: str, bad: list[RoundTrip], good: list[RoundTrip]) -> tuple[fl
         return None
     bad_avg, good_avg = trip_stats(bad).avg_pct, trip_stats(good).avg_pct
     return good_avg - bad_avg, name, f"{name} {bad_avg:+.2f}% (n={len(bad)}) vs 그 외 {good_avg:+.2f}% (n={len(good)})"
+
+
+def _entry_time_bucket(dt: datetime) -> str:
+    h = dt.hour
+    if h < 10:
+        return "09시대"
+    if h < 11:
+        return "10시대"
+    if h < 14:
+        return "11~13시"
+    return "14시 이후"
+
+
+def _hold_duration_bucket(sec: float) -> str:
+    if sec <= 3600:
+        return "1시간 이내"
+    if sec <= 86400:
+        return "1일 이내"
+    if sec <= 86400 * 3:
+        return "3일 이내"
+    if sec >= 86400 * 7:
+        return "7일 이상"
+    return "3~7일"
+
+
+def _fmt_holding(sec: float) -> str:
+    if sec < 3600:
+        return f"{sec / 60:.0f}분"
+    if sec < 86400:
+        return f"{sec / 3600:.1f}시간"
+    return f"{sec / 86400:.1f}일"
+
+
+def _peak_return_pct(entry: int, peak: int) -> float:
+    return (peak / entry - 1) * 100 if entry > 0 else 0.0
+
+
+def _profit_retention(realized_pct: float, peak_pct: float) -> float | None:
+    if peak_pct < MIN_RETENTION_PEAK_PCT:
+        return None
+    return max(-999.0, min(999.0, realized_pct / peak_pct * 100))
+
+
+def _daily_high_in_range(rows: list[dict], start_d: str, end_d: str) -> int:
+    high = 0
+    for r in rows:
+        d = str(r.get("date", r.get("dt", ""))).replace("-", "")[:8]
+        if start_d <= d <= end_d:
+            high = max(high, int(float(r.get("high") or r.get("stck_hgpr") or 0)))
+    return high
+
+
+def attach_holding_efficiency(review: TradeReview, host: str | None) -> int:
+    """청산 건마다 보유 시간·정점 대비 보존율. host 있으면 ka10081 일봉 고가로 정점."""
+    import time as _time
+
+    from api.ka10081 import fetch_daily_candles
+
+    candle_cache: dict[str, list[dict]] = {}
+    if host:
+        codes: list[str] = []
+        for t in sorted(review.trips, key=lambda x: x.exit_time, reverse=True):
+            if t.code and t.code != UNKNOWN_CODE and t.code not in codes:
+                codes.append(t.code)
+            if len(codes) >= HOLD_EFF_MAX_CODES:
+                break
+        for code in codes:
+            try:
+                candle_cache[code] = fetch_daily_candles(host, code, 80)
+                _time.sleep(0.25)
+            except Exception as exc:
+                print(f"[review] {code} 일봉(보존율) 조회 실패: {exc}", flush=True)
+
+    linked = 0
+    for t in review.trips:
+        entry_clock = t.entry_order_time or t.entry_time
+        hold_sec = max(0.0, (t.exit_time - entry_clock).total_seconds())
+        note = "로그인 없음·체결가"
+        high = max(t.entry_price, t.exit_price)
+        if host and t.code and t.code != UNKNOWN_CODE:
+            rows = candle_cache.get(t.code)
+            if rows is None and len(candle_cache) < HOLD_EFF_MAX_CODES:
+                try:
+                    rows = fetch_daily_candles(host, t.code, 80)
+                    candle_cache[t.code] = rows
+                    _time.sleep(0.25)
+                except Exception:
+                    rows = None
+            if rows:
+                start_d, end_d = entry_clock.strftime("%Y%m%d"), t.exit_time.strftime("%Y%m%d")
+                period_high = _daily_high_in_range(rows, start_d, end_d)
+                if period_high > 0:
+                    high = max(high, period_high)
+                    note = "보유 구간 일봉 고가"
+                else:
+                    note = "일봉 없음·체결가"
+            else:
+                note = "조회 실패·체결가"
+        peak_pct = _peak_return_pct(t.entry_price, high)
+        retention = _profit_retention(t.pnl_pct, peak_pct)
+        t.hold_eff = HoldEfficiency(entry_clock, hold_sec, peak_pct, retention, note)
+        linked += 1
+    review.hold_eff_checked = True
+    return linked
+
+
+def _holding_perf_table(title: str, trips: list[RoundTrip], bucket_fn) -> list[str]:
+    from trading.report_format import SEP
+
+    order = ["09시대", "10시대", "11~13시", "14시 이후"] if bucket_fn is _entry_time_bucket else [
+        "1시간 이내",
+        "1일 이내",
+        "3일 이내",
+        "3~7일",
+        "7일 이상",
+    ]
+    seen: dict[str, list[RoundTrip]] = defaultdict(list)
+    for t in trips:
+        if t.hold_eff is None:
+            continue
+        key = bucket_fn(t.hold_eff.entry_clock) if bucket_fn is _entry_time_bucket else bucket_fn(t.hold_eff.hold_sec)
+        seen[key].append(t)
+    lines = [SEP, f"[{title}]", "| 구간 | n | 승률 | 평균 수익률 |", "| --- | ---: | ---: | ---: |"]
+    for label in order:
+        bucket = seen.get(label, [])
+        s = trip_stats(bucket)
+        if s is None:
+            lines.append(f"| {label} | 0 | - | - |")
+        else:
+            lines.append(f"| {label} | {s.n} | {s.win_rate:.0f}% | {s.avg_pct:+.2f}% |")
+    for label in sorted(k for k in seen if k not in order):
+        s = trip_stats(seen[label])
+        if s:
+            lines.append(f"| {label} | {s.n} | {s.win_rate:.0f}% | {s.avg_pct:+.2f}% |")
+    return lines
+
+
+def holding_efficiency_lines(review: TradeReview) -> list[str]:
+    """[7] 진입 시각대·보유 기간·수익 보존율."""
+    from trading.report_format import SEP, section_title
+
+    out = [*section_title(7, "진입 시각 및 보유 효율 (order_journal × 체결 CSV)")]
+    if not review.trips:
+        return out + ["> 기간 안에 청산된 매매가 없습니다."]
+    linked = [t for t in review.trips if t.hold_eff is not None]
+    journal_n = sum(1 for t in linked if t.entry_order_time is not None)
+    hold_secs = [t.hold_eff.hold_sec for t in linked if t.hold_eff]
+    med_hold = statistics.median(hold_secs) if hold_secs else 0.0
+    out.append(
+        f"* 청산 {len(review.trips)}건 중 분석 {len(linked)}건 · 진입 시각=주문 근거 {journal_n}건 / 체결 시각 {len(linked) - journal_n}건"
+        f" · 보유 중앙값 {_fmt_holding(med_hold)}"
+    )
+    if not review.hold_eff_checked:
+        out.append("> 로그인 후 복기하면 ka10081 일봉으로 보유 구간 고가·보존율을 계산합니다.")
+    out += _holding_perf_table("진입 시각대별", linked, _entry_time_bucket)
+    out += _holding_perf_table("보유 기간별", linked, _hold_duration_bucket)
+    ret_rows = [t for t in linked if t.hold_eff and t.hold_eff.profit_retention_pct is not None]
+    out += [SEP, "[수익 보존율 (Profit Retention)]", "| 지표 | 값 |", "| --- | --- |"]
+    if not ret_rows:
+        out.append("| 평균 보존율 | - (정점 수익 미달 또는 데이터 없음) |")
+    else:
+        avg_ret = sum(t.hold_eff.profit_retention_pct for t in ret_rows) / len(ret_rows)
+        avg_peak = sum(t.hold_eff.peak_return_pct or 0 for t in ret_rows) / len(ret_rows)
+        avg_real = sum(t.pnl_pct for t in ret_rows) / len(ret_rows)
+        out += [
+            f"| 표본 | {len(ret_rows)}건 |",
+            f"| 보유 중 정점 수익률(평균) | {avg_peak:+.2f}% |",
+            f"| 실현 수익률(평균) | {avg_real:+.2f}% |",
+            f"| 보존율(실현÷정점×100) | {avg_ret:.0f}% |",
+        ]
+    by_entry = defaultdict(list)
+    for t in ret_rows:
+        by_entry[_entry_time_bucket(t.hold_eff.entry_clock)].append(t)
+    if by_entry:
+        out.append(SEP)
+        out.append("[시각대별 평균 보존율]")
+        out.append("| 시각대 | n | 보존율 |")
+        out.append("| --- | ---: | ---: |")
+        for label in ("09시대", "10시대", "11~13시", "14시 이후"):
+            rows = by_entry.get(label, [])
+            if not rows:
+                continue
+            avg = sum(r.hold_eff.profit_retention_pct for r in rows) / len(rows)
+            out.append(f"| {label} | {len(rows)} | {avg:.0f}% |")
+    out.append(
+        "> 보유 = order_journal 일시(없으면 매수 체결) ~ 매도 체결 · 보존율 = 실현 수익률 ÷ 보유 구간 최대 수익률 × 100"
+    )
+    return out
 
 
 def entry_latency_lines(review: TradeReview) -> list[str]:

@@ -313,6 +313,20 @@ def get_exit_policy() -> dict:
     return _merged_block("exit_policy")
 
 
+def get_scoring_params() -> dict:
+    """config/data/scoring_params.json 의 recm_scoring 섹션 (없으면 코드 기본값). Hot-reload 반영."""
+    from utils import config_loader
+
+    config_loader.maybe_reload()
+    sec = config_loader.sections().get("recm_scoring")
+    if sec is not None:
+        return dict(sec.values())
+    import trading.recm_scoring as rs  # bind 등록
+
+    params = getattr(rs, "PARAMS", None)
+    return dict(params.values()) if params is not None else {}
+
+
 def get_entry_guard() -> dict:
     """공통 진입 필터 기준 (trading/entry_guard.py). settings.json 의 entry_guard 가 기본값을 덮어쓴다."""
     return _merged_block("entry_guard")

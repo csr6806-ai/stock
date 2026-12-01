@@ -176,5 +176,81 @@
       "date_text": "12월 6일",
       "anticipated": false
     }
+  ],
+  "012450": [
+    {
+      "event_type": "CONTRACT",
+      "title": "한화에어로스페이스(주) (정정)단일판매ㆍ공급계약체결",
+      "date": "2026-11-27",
+      "status": "RELEASED",
+      "source": "disclosure",
+      "seen": "2026-11-30",
+      "date_text": "",
+      "anticipated": false
+    },
+    {
+      "event_type": "CONTRACT",
+      "title": "탄도수정신관 체계개발 계약 체결",
+      "date": "2026-11-30",
+      "status": "RELEASED",
+      "source": "ai",
+      "seen": "2026-12-01",
+      "date_text": "30일",
+      "anticipated": false
+    },
+    {
+      "event_type": "LEGAL",
+      "title": "대전사업장 생산재개 예정일",
+      "date": "2026-11-30",
+      "status": "RELEASED",
+      "source": "ai",
+      "seen": "2026-12-01",
+      "date_text": "지난달 30일",
+      "anticipated": false
+    },
+    {
+      "event_type": "INDUSTRY",
+      "title": "제2우주센터 건립지 결정 예정",
+      "date": "2026-12-01",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-11-30",
+      "date_text": "이르면 다음 달 초",
+      "anticipated": false
+    },
+    {
+      "event_type": "CAPEX",
+      "title": "대전사업장 시설 재가동 예정",
+      "date": "2027-01-01",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-01",
+      "date_text": "내년초",
+      "anticipated": false
+    }
+  ],
+  "039490": [
+    {
+      "event_type": "INDUSTRY",
+      "title": "증안펀드 출자금 납입 개시",
+      "date": "2026-11-30",
+      "status": "TODAY",
+      "source": "ai",
+      "seen": "2026-11-30",
+      "date_text": "오늘부터",
+      "anticipated": false
+    }
+  ],
+  "000100": [
+    {
+      "event_type": "GOVERNANCE",
+      "title": "2026년 정기 임원 인사 발령일",
+      "date": "2026-12-01",
+      "status": "TODAY",
+      "source": "ai",
+      "seen": "2026-12-01",
+      "date_text": "12월 1일",
+      "anticipated": false
+    }
   ]
 }

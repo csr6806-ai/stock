@@ -487,7 +487,20 @@ def run_auto_buy(
         raise AutoBuyError(f"잔고 조회 실패로 종목 비중을 확인할 수 없어 실행을 취소합니다: {exc}") from exc
     result.portfolio = portfolio
     fractional.reconcile(set(portfolio.positions))
-    total = run_total(host, cond_seq, max_stocks=cfg["max_stocks"], progress=progress, news=news, log_source=None)
+    from api.condition_catalog import parse_cond_seq_list
+
+    seqs = parse_cond_seq_list(cond_seq)
+    cond_key = ",".join(seqs)
+    total = run_total(
+        host,
+        cond_key,
+        cond_seqs=seqs,
+        max_stocks=cfg["max_stocks"],
+        progress=progress,
+        news=news,
+        log_source=None,
+    )
+    result.cond_seq = cond_key
     _buy_from_total(host, budget, cfg, result, total.ranked, total.news_blocked, portfolio, STRATEGY_TAG)
     record_buy_decisions("auto_buy", total.ranked, result.ranked, cfg["min_score"])
     return result

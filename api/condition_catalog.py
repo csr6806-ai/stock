@@ -13,6 +13,35 @@ def normalize_cond_seq(raw: str) -> str:
     return s
 
 
+def parse_cond_seq_list(raw: str) -> list[str]:
+    """'0,1,2' 또는 '0' → 중복 제거된 조건식 번호 목록."""
+    text = (raw or "").strip().replace("，", ",")
+    if not text:
+        raise ValueError("조건식 번호가 비었습니다.")
+    parts = [p.strip() for p in text.split(",") if p.strip()]
+    if not parts:
+        raise ValueError("조건식 번호가 비었습니다.")
+    out: list[str] = []
+    seen: set[str] = set()
+    for p in parts:
+        if not p.isdigit():
+            raise ValueError(f"조건식번호는 숫자(콤마 구분)만 가능합니다. (입력: {p})")
+        seq = normalize_cond_seq(p)
+        if seq not in seen:
+            seen.add(seq)
+            out.append(seq)
+    return out
+
+
+def condition_labels(seqs: list[str]) -> str:
+    from utils.condition_names import condition_name
+
+    if len(seqs) == 1:
+        return condition_name(seqs[0]) or f"조건식 {seqs[0]}번"
+    bits = [f"{s}({condition_name(s) or '?'})" for s in seqs]
+    return " + ".join(bits)
+
+
 def refresh_condition_catalog() -> dict[str, str]:
     """CNSRLST 1회 → {seq: name} + condition_names.json 즉시 갱신."""
     result = fn_ka10171()

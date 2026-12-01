@@ -186,19 +186,30 @@ def run_total(
     host: str,
     cond_seq: str,
     *,
+    cond_seqs: list[str] | None = None,
     max_stocks: int = DEFAULT_MAX_STOCKS,
     strategy: str = DEFAULT_STRATEGY,
     progress: Callable[[str], None] | None = None,
     news: bool = False,
     log_source: str | None = "recmtotal",
 ) -> TotalResult:
-    """log_source: 복기용 성과 기록(signal_log) 출처 — None 이면 기록하지 않음."""
+    """log_source: 복기용 성과 기록(signal_log) 출처 — None 이면 기록하지 않음.
+    cond_seq 에 '0,1,2' 또는 cond_seqs 로 복수 조건식 → 종목 합집합 후 채점."""
+    from api.condition_catalog import condition_labels, parse_cond_seq_list
+    from api.ka10172 import fetch_condition_stocks_multi
     from trading.portfolio_manager import try_portfolio
 
     regimes = get_market_status(host)
     try_portfolio(host, refresh=True)  # 보유·추매 판정용 잔고를 채점 전에 갱신 (watch recm 과 동일)
-    stocks = fetch_condition_stocks(cond_seq)
-    result = TotalResult(cond_seq, condition_name(cond_seq), len(stocks), strategy, regimes, news=news)
+    seqs = cond_seqs if cond_seqs is not None else parse_cond_seq_list(cond_seq)
+    cond_key = ",".join(seqs)
+    if len(seqs) == 1:
+        stocks = fetch_condition_stocks(seqs[0])
+        cond_name = condition_name(seqs[0])
+    else:
+        stocks = fetch_condition_stocks_multi(seqs)
+        cond_name = condition_labels(seqs)
+    result = TotalResult(cond_key, cond_name, len(stocks), strategy, regimes, news=news)
     result.over = max(0, len(stocks) - max_stocks)
     targets = stocks[:max_stocks]
     items: list[TotalItem] = []

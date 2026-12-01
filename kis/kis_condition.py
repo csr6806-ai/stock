@@ -57,3 +57,15 @@ def condition_stocks(seq: str) -> list[str]:
         if cd.isdigit():
             codes.append(cd.zfill(6))
     return codes
+
+
+def condition_stocks_multi(seqs: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for seq in seqs:
+        for code in condition_stocks(seq):
+            if code in seen:
+                continue
+            seen.add(code)
+            out.append(code)
+    return out

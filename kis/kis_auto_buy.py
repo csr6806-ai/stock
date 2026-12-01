@@ -64,7 +64,16 @@ def run_auto_buy(
             raise KisSessionError(
                 "조건식 auto buy 는 kis login real 필요. 모의는 kis watch buy {금액}"
             )
-        codes = condition_stocks(cond_seq)
+        from api.condition_catalog import parse_cond_seq_list
+
+        seqs = parse_cond_seq_list(cond_seq)
+        cond_seq = ",".join(seqs)
+        if len(seqs) == 1:
+            codes = condition_stocks(seqs[0])
+        else:
+            from kis.kis_condition import condition_stocks_multi
+
+            codes = condition_stocks_multi(seqs)
     if not codes:
         raise KisSessionError("매수 대상 종목 없음")
     items: list[KisTotalItem] = []

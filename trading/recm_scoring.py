@@ -114,27 +114,15 @@ def _clamp(score: int) -> int:
 
 
 def intraday_volume_factor(last_date: str, now: datetime | None = None) -> float:
-    """
-    마지막 일봉이 오늘이고 장중(09:00~15:30)이면 경과 비율(0.15~1.0), 아니면 1.0.
-    당일 누적 거래량 ÷ 경과 비율 = 장 마감 기준 예상 거래량.
-    """
-    now = now or datetime.now()
-    if last_date != now.strftime("%Y%m%d"):
-        return 1.0
-    start = now.replace(hour=9, minute=0, second=0, microsecond=0)
-    end = now.replace(hour=15, minute=30, second=0, microsecond=0)
-    if now <= start or now >= end:
-        return 1.0
-    return max((now - start) / (end - start), 0.15)
+    from trading.recm_technical import default_technical
+
+    return default_technical().intraday_volume_factor(last_date, now)
 
 
 def adjusted_volume(daily: pd.DataFrame) -> tuple[pd.Series, float]:
-    """(장중이면 당일 거래량을 장 마감 기준으로 환산한 거래량, 환산 비율)."""
-    vol = daily["volume"].astype(float).reset_index(drop=True)
-    factor = intraday_volume_factor(str(daily["date"].iloc[-1]))
-    if factor < 1.0:
-        vol.iloc[-1] = vol.iloc[-1] / factor
-    return vol, factor
+    from trading.recm_technical import default_technical
+
+    return default_technical().adjusted_volume(daily)
 
 
 def exclusion_reason(daily: pd.DataFrame, meta: dict, name: str) -> str:
@@ -491,14 +479,15 @@ def _obv_divergence(daily: pd.DataFrame) -> tuple[str, bool]:
 
 
 def moving_averages(daily: pd.DataFrame) -> dict[int, float]:
-    close = daily["close"].astype(float)
-    return {p: close.rolling(p).mean().iloc[-1] for p in MA_PERIODS}
+    from trading.recm_technical import default_technical
+
+    return default_technical().moving_averages(daily)
 
 
 def is_uptrend(daily: pd.DataFrame) -> bool:
-    """MA20 > MA60 이면 상승 추세 (눌림목 전략의 반등 신뢰도 판단용)."""
-    mas = moving_averages(daily)
-    return bool(pd.notna(mas[20]) and pd.notna(mas[60]) and mas[20] > mas[60])
+    from trading.recm_technical import default_technical
+
+    return default_technical().is_uptrend(daily)
 
 
 def rsi_turn(daily: pd.DataFrame) -> tuple[bool, str]:
@@ -1832,11 +1821,13 @@ def evaluate_panic_buy(
 
 # ---------------------------------------------------------------------------
 # 임계값 외부화 — 위 상수는 코드 기본값, config/data/scoring_params.json 의 recm_scoring 섹션이 덮어쓴다
-# (params · setparam 으로 무중단 변경). MA_PERIODS · PANIC_SUPPORT_MA · PANIC_CONDITIONS 는 계산 구조라 제외.
+# (params · setparam 으로 무중단 변경). PANIC_SUPPORT_MA · PANIC_CONDITIONS 는 계산 구조라 제외.
 # ---------------------------------------------------------------------------
 
 PARAM_KEYS = (
-    "LOOKBACK_DAYS", "SPIKE_WINDOW_DAYS", "SPIKE_RATIO", "UP_VOLUME_SHARE_MIN", "OVERHEAT_GAP_PCT", "MIN_AVG_TRADE_VALUE_MIL",
+    "LOOKBACK_DAYS",
+    "MA_PERIODS",
+    "SPIKE_WINDOW_DAYS", "SPIKE_RATIO", "UP_VOLUME_SHARE_MIN", "OVERHEAT_GAP_PCT", "MIN_AVG_TRADE_VALUE_MIL",
     "LONG_REVERSE_MARGIN_PCT", "LONG_REVERSE_PENALTY", "PULLBACK_BAND_PCT", "TRUE_PULLBACK_BONUS", "RSI_TURN_LOOKBACK",
     "BB_SQUEEZE_RATIO", "BB_TOUCH_DAYS", "BB_TOUCH_PCT", "BB_SETUP_BONUS",
     "DRYUP_PRICE_DAYS", "DRYUP_VOL_DAYS", "DRYUP_PEAK_RATIO", "OBV_MA_DAYS", "OBV_SLOPE_DAYS", "OBV_PULLBACK_ATR",

@@ -97,3 +97,16 @@ def fetch_condition_stocks(cond_seq: str) -> list[tuple[str, str]]:
         next_key = str(resp.get("next_key") or "")
         time.sleep(_PAGE_SLEEP_SEC)
     return results
+
+
+def fetch_condition_stocks_multi(cond_seqs: list[str]) -> list[tuple[str, str]]:
+    """여러 조건식 결과 종목 합집합 (종목코드 기준 중복 제거, 먼저 나온 조건 우선)."""
+    seen: set[str] = set()
+    merged: list[tuple[str, str]] = []
+    for seq in cond_seqs:
+        for code, name in fetch_condition_stocks(seq):
+            if code in seen:
+                continue
+            seen.add(code)
+            merged.append((code, name))
+    return merged

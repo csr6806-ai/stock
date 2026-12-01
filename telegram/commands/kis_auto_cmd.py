@@ -26,7 +26,13 @@ def handle_kis_auto(command: str) -> str:
         if budget is None or budget < MIN_BUDGET:
             return f"금액 {MIN_BUDGET:,}원 이상"
         cfg = get_auto_buy_settings()
-        seq = parts[3] if len(parts) > 3 and parts[3].isdigit() else cfg["cond_seq"]
+        raw = parts[3] if len(parts) > 3 else cfg["cond_seq"]
+        try:
+            from api.condition_catalog import parse_cond_seq_list
+
+            seq = ",".join(parse_cond_seq_list(raw))
+        except ValueError as exc:
+            return f"{exc}"
 
         def _job() -> None:
             from telegram.tel_send import send_message
