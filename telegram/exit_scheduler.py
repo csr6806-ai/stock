@@ -8,6 +8,7 @@
   watch_real_schedule.accounts                    : 타사 계좌 정기 점검 — watch real {계좌} 자동 실행
                                                    (기본 한투 10:00·12:00·14:00 · 삼증 11:00·13:00·15:00)
   git_sync.time(기본 00:00, 주말 포함 매일)        : GitHub 자동 업로드 (utils/git_sync.py) — 변경 있을 때만 커밋·푸시·알림
+  elevate_cycle(기본 OFF, interval 15분)           : 고도화 승인 사이클 — 제안 후 y 승인 시 Gemini 패치 (telegram/elevate_*.py)
 매도 진단·성과 갱신·타사 계좌 점검은 로그인 세션이 없거나 장 시간(mkhr)이 아니면 그 회차는 건너뛴다.
 """
 
@@ -172,6 +173,12 @@ def _loop() -> None:
             if hhmm == at and key not in _done:
                 _done.add(key)
                 threading.Thread(target=fn, args=args, name=f"exit-{kind}", daemon=True).start()
+        try:
+            from telegram.elevate_scheduler import tick as elevate_tick
+
+            elevate_tick(now)
+        except Exception as exc:
+            print(f"[exit_scheduler] elevate tick: {exc}", flush=True)
         if _stop_event.wait(timeout=max(60 - now.second, 1)):
             break
 

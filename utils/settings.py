@@ -367,6 +367,48 @@ def get_daily_briefing() -> dict:
     return _merged_block("daily_briefing")
 
 
+def get_elevate_cycle() -> dict:
+    """15분 고도화 승인 사이클 (telegram/elevate_*.py) — interval_min·Gemini 타임아웃·자동 패치 파일 수."""
+    defaults = load_json(DEFAULT_FILE).get(
+        "elevate_cycle",
+        {
+            "enabled": False,
+            "interval_min": 15,
+            "weekends": True,
+            "timeout_sec": 90,
+            "implement_timeout_sec": 180,
+            "max_files": 4,
+        },
+    )
+    merged = {**defaults, **_merged_block("elevate_cycle")}
+    interval = max(5, min(60, int(merged.get("interval_min", 15))))
+    return {
+        **merged,
+        "enabled": bool(merged.get("enabled", False)),
+        "interval_min": interval,
+        "weekends": bool(merged.get("weekends", True)),
+        "timeout_sec": max(30, min(300, float(merged.get("timeout_sec", 90)))),
+        "implement_timeout_sec": max(60, min(600, float(merged.get("implement_timeout_sec", 180)))),
+        "max_files": max(1, min(8, int(merged.get("max_files", 4)))),
+    }
+
+
+def set_elevate_cycle(*, enabled: bool | None = None, interval_min: int | None = None, weekends: bool | None = None) -> dict:
+    settings = load_settings()
+    block = {**_merged_block("elevate_cycle"), **settings.get("elevate_cycle", {})}
+    if enabled is not None:
+        block["enabled"] = enabled
+    if weekends is not None:
+        block["weekends"] = weekends
+    if interval_min is not None:
+        if not (5 <= interval_min <= 60):
+            raise ValueError("interval_min must be 5..60")
+        block["interval_min"] = interval_min
+    settings["elevate_cycle"] = block
+    save_settings(settings)
+    return get_elevate_cycle()
+
+
 def get_kis() -> dict:
     """한국투자증권 OpenAPI (kis/ 패키지) — Rate limit·토큰 캐시 경로 등."""
     return _merged_block("kis")

@@ -132,6 +132,13 @@ def dispatch_command(text: str) -> str | None:
 
         threading.Thread(target=run_daily_briefing, name="daily-briefing", daemon=True).start()
         return "[점검] AI 시스템 점검 브리핑 생성 중… (실제 복기·기록 데이터 수집 → Gemini, 약 1~3분)"
+    if auto_command == "고도화" or auto_command.startswith("고도화 ") or auto_command == "elevate" or auto_command.startswith("elevate "):
+        from telegram.commands.elevate_cmd import handle_elevate
+
+        raw = command.strip().lstrip("/")
+        if raw.lower().startswith("elevate"):
+            raw = "고도화" + raw[7:]
+        return handle_elevate(raw)
     if auto_command.split(" ", 1)[0] == "gitpush":
         from telegram.commands.git_cmd import handle_gitpush
 

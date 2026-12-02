@@ -188,6 +188,18 @@
       "삼증": ["11:00", "13:00", "15:00"]
     }
   },
+  "elevate_cycle": {
+    "enabled": false,
+    "interval_min": 15,
+    "weekends": true,
+    "review_days": 30,
+    "history_days": 14,
+    "changelog_days": 30,
+    "changelog_max_entries": 15,
+    "timeout_sec": 90,
+    "implement_timeout_sec": 180,
+    "max_files": 4
+  },
   "daily_briefing": {
     "enabled": true,
     "time": "10:00",

@@ -44,6 +44,7 @@ FULL_HELP_LINES: list[str] = [
     "  log sync - 키움 당일 체결(ka10076) 기준으로 당일 CSV 보정 (누락 매수·매도 복구 · 실제 체결가, 장 마감 후면 정리 블록 갱신)",
     "  anss {일수} - 최근 N일(당일 포함) 체결 CSV Google AI 분석 (예: anss 3)",
     "  점검 - AI 시스템 점검 브리핑 즉시 실행 (주말 포함 매일 10:00 자동: 매매 복기 고도화 1건 + 개발·운영 개선(버그·개발 효율·공통화·설정값 분리) 1건 + 개발 프롬프트)",
+    "  고도화 [on|off|now|cancel] - 15분마다 AI 개선 1건 제안(시스템·매매 교대) · y/승인 시 Gemini 자동 패치·테스트 · 기본 OFF (고도화 on 으로 시작)",
     "  gitpush [커밋메시지] | gitpush status - 소스 변경을 GitHub(csr6806-ai/stock, main)에 보안 검사 후 커밋·푸시 / 업로드 대기 확인",
     "  변경이력 [개수|번호] - 프로그램 수정 이력 요약(최신 순) · 번호로 상세(요약·상세·변경 파일 +/-줄) · 변경이력 diff {번호} 코드 diff 파일 · 변경이력 scan 지금 변경 감지",
     "  복기 [일수] - 매매 복기 (기본 30일): 청산 건별 손익·승률·손익비·전략별·청산 사유별·베스트/워스트 + 추천·판단 성과(종합 점수 구간·출처·대응 액션별 5/10/20일 수익률)",
@@ -158,6 +159,8 @@ _ALIASES: dict[str, str] = {
     "analyze_pool": "analyze_pool",
     "anal_pool": "analyze_pool",
     "점검": "점검",
+    "고도화": "고도화",
+    "elevate": "고도화",
     "복기": "복기",
     "변경이력": "변경이력",
     "changelog": "변경이력",
@@ -245,6 +248,8 @@ def _matches(line: str, topic: str) -> bool:
         return prefix.startswith("sched")
     if head == "점검":
         return prefix.startswith("점검")
+    if head in ("고도화", "elevate"):
+        return prefix.startswith("고도화") or prefix.startswith("elevate")
     if head == "복기":
         return "복기" in prefix
     if head == "변경이력":

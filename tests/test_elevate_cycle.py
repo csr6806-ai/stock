@@ -1,0 +1,61 @@
+"""고도화 15분 사이클 상태·패치 검증."""
+
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest import mock
+
+from utils import elevate_state as st
+from utils.safe_patch import apply_search_replace, validate_path
+
+
+class ElevateStateTest(unittest.TestCase):
+    def test_slot_key_aligns_15(self) -> None:
+        t = datetime(2026, 12, 2, 10, 17, 30)
+        self.assertEqual(st.slot_key(t, 15), "2026-12-02 10:15")
+        t2 = datetime(2026, 12, 2, 10, 0, 0)
+        self.assertEqual(st.slot_key(t2, 15), "2026-12-02 10:00")
+
+    def test_lane_flip(self) -> None:
+        self.assertEqual(st.next_lane_flip({"next_lane": "system"}), "trading")
+        self.assertEqual(st.next_lane_flip({"next_lane": "trading"}), "system")
+
+    def test_pending_roundtrip(self, ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "elevate_cycle_state.json"
+            with mock.patch.object(st, "STATE_PATH", path):
+                p = st.set_pending(
+                    lane="system",
+                    slot="2026-12-02 10:15",
+                    title="t",
+                    summary="s",
+                    outline="o",
+                )
+                self.assertIsNotNone(st.get_pending())
+                self.assertEqual(p["title"], "t")
+                st.clear_pending()
+                self.assertIsNone(st.get_pending())
+
+
+class SafePatchTest(unittest.TestCase):
+    def test_validate_path(self) -> None:
+        self.assertEqual(validate_path("trading/foo.py"), "trading/foo.py")
+        self.assertIsNone(validate_path("config/config.py"))
+        self.assertIsNone(validate_path("../evil.py"))
+
+    def test_search_replace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rel = "utils/foo.py"
+            p = root / rel
+            p.parent.mkdir(parents=True)
+            p.write_text("hello\nworld\n", encoding="utf-8")
+            with mock.patch("utils.safe_patch._ROOT", root):
+                ok, msg = apply_search_replace(rel, "hello", "hi")
+                self.assertTrue(ok)
+                self.assertEqual(p.read_text(encoding="utf-8"), "hi\nworld\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

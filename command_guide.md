@@ -274,6 +274,23 @@
 - Gemini(CTO·수석 퀀트 역할)가 **매매 복기 고도화 1건**(개발자·트레이더·AI 전문가 관점) + **개발·운영 개선 1건**(버그 · 개발 효율 · 공통화 · 설정값 분리 중 1가지, 대상 파일·함수·상수 명시) + **Cursor 용 개발 프롬프트**를 작성 → 텔레그램 2개 메시지(본문 · 프롬프트)
 - 이력: `logs/review/daily_briefing.jsonl` (성공 시 **전문** — `developer`·`trader`·`ai_expert`·개선 4필드·`dev_prompt`·`evidence`·`generated_at`, `version: 2`) · 끄기: `daily_briefing.enabled: false`
 
+#### `고도화` (`elevate`) — 15분 승인형 AI 개발
+
+**기본 OFF.** `고도화 on` 후 `settings.json` `elevate_cycle.interval_min`(기본 **15**)마다 텔레그램으로 짧은 개선 1건 제안 (**시스템 기능** ↔ **매매·수익** 관점 교대). (`telegram/elevate_*.py`)
+
+| 명령 | 내용 |
+|------|------|
+| `고도화` | ON/OFF · 다음 슬롯 · 대기 제안 |
+| `고도화 on` \| `off` | 자동 제안 켜기/끄기 |
+| `고도화 now` | 즉시 제안 1건 (승인 대기) |
+| `고도화 cancel` | 대기 제안 취소 |
+| `y` / `yes` / `승인` | 제안 승인 → Gemini 패치·unittest·변경이력 (대기 중일 때만) |
+| `n` / `취소` | 이번 슬롯 건너뜀 → 다음 15분 슬롯 |
+
+- 승인 후 개발이 끝나면 **다음 15분 정각**에 자동으로 새 제안 (대기·실행 중이면 제안 보류)
+- 이력: `logs/review/elevate_implement.jsonl` · 상태: `config/data/elevate_cycle_state.json`
+- 자동 패치는 `trading/`·`telegram/`·`utils/`·`api/`·`tests/` 만 허용 · `config/config.py` 금지 · 복잡한 과제는 실패 시 Cursor 수동 보완
+
 #### `gitpush` (GitHub 동기화)
 
 소스 변경을 프라이빗 레포 **`https://github.com/csr6806-ai/stock.git` (main)** 에 커밋·푸시 (`utils/git_sync.py` · `scripts/git_sync.py` · `telegram/commands/git_cmd.py`).

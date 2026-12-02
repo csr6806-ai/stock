@@ -220,12 +220,22 @@
     },
     {
       "event_type": "CAPEX",
-      "title": "대전사업장 시설 재가동 예정",
+      "title": "대전사업장 천무·천검 생산 정상화",
       "date": "2027-01-01",
       "status": "UPCOMING",
       "source": "ai",
-      "seen": "2026-12-01",
-      "date_text": "내년초",
+      "seen": "2026-12-02",
+      "date_text": "내년 초",
+      "anticipated": false
+    },
+    {
+      "event_type": "OTHER",
+      "title": "대전사업장 생산 정상화 예정",
+      "date": "2027-01-01",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-02",
+      "date_text": "내년 초",
       "anticipated": false
     }
   ],
@@ -249,6 +259,16 @@
       "status": "TODAY",
       "source": "ai",
       "seen": "2026-12-01",
+      "date_text": "12월 1일",
+      "anticipated": false
+    },
+    {
+      "event_type": "OTHER",
+      "title": "2026년 정기 임원 인사 발령일",
+      "date": "2026-12-01",
+      "status": "RELEASED",
+      "source": "ai",
+      "seen": "2026-12-02",
       "date_text": "12월 1일",
       "anticipated": false
     }
