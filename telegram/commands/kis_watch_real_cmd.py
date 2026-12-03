@@ -19,6 +19,8 @@ def _kis_usage_tail() -> str:
         "kis watch real — 등록 계좌 목록 (한투·삼증 등 공용 JSON)\n"
         "  kis watch real {계좌} [noai] — 한투 API 시세 + AI 계좌 점검\n"
         "  kis watch real anal {계좌} — KIS 종합점수 + 수익률 우선 액션\n"
+        "  kis watch real 한투 sync — 실잔고↔JSON 드리프트 dry-run\n"
+        "  kis watch real 한투 sync apply — 실잔고로 JSON 반영\n"
         "  kis watch real {계좌} add/set/qty/del/list/clear — watch real 과 동일 저장소"
     )
 
@@ -42,9 +44,38 @@ def handle_kis_watch_real(rest: str) -> str:
         return _analyze(tokens[1])
     account_query, sub = tokens[0], (tokens[1].lower() if len(tokens) > 1 else "")
     args = tokens[2:]
+    if sub == "sync":
+        return _sync(account_query, apply=bool(args) and args[0].lower() == "apply")
     if sub in ("", "noai") and not args:
         return _evaluate(account_query, with_ai=sub != "noai")
     return _relabel(watch_real_cmd.handle_watch_real(rest))
+
+
+def _sync(account_query: str, *, apply: bool) -> str:
+    err = _require_kis()
+    if err:
+        return err
+    from kis.kis_external_sync import (
+        apply_sync,
+        assert_sync_account,
+        diff_holdings,
+        fetch_kis_holdings,
+        format_diff_report,
+    )
+    from kis.kis_session import KisSessionError
+
+    try:
+        account = assert_sync_account(account_query)
+        live = fetch_kis_holdings()
+        if apply:
+            _, diffs = apply_sync(account, live)
+            return format_diff_report(account, diffs, applied=True)
+        diffs = diff_holdings(manager.holdings(account), live)
+        return format_diff_report(account, diffs, applied=False)
+    except KisSessionError as exc:
+        return str(exc)
+    except Exception as exc:
+        return f"[ERR] sync 실패: {exc}"
 
 
 def _require_kis() -> str | None:
@@ -85,11 +116,14 @@ def _evaluate(account_query: str, *, with_ai: bool = True) -> str:
     count = len(manager.holdings(account))
 
     def _build() -> str:
+        from trading.watch_real_hooks import after_eval
+
         pf = calculate_external_portfolio_kis(account)
         record_external_snapshot(pf)
-        return format_external_account_report(
-            pf, diagnose_portfolio(pf, host=None) if with_ai else None
-        )
+        diagnosis = diagnose_portfolio(pf, host=None) if with_ai else None
+        report = format_external_account_report(pf, diagnosis)
+        after_eval(pf, diagnosis)
+        return report
 
     work = "계좌 정보를 구성하고 AI 종합 점검을 수행 중입니다" if with_ai else "계좌 정보를 구성 중입니다"
     job = _placeholder_job(
@@ -112,13 +146,22 @@ def _analyze(account_query: str) -> str:
         return f"[ERR] {exc}"
     count = len(manager.holdings(account))
 
+    def _progress(msg: str) -> None:
+        print(f"[kis-watch-real-anal] {msg}", flush=True)
+        try:
+            send_message(f"[KIS · {account}] {msg}")
+        except Exception:
+            pass
+
     def _build() -> str:
+        from trading.watch_real_hooks import after_anal
+
         pf = calculate_external_portfolio_kis(account)
-        analysis = analyze_external_account_kis(
-            pf, progress=lambda msg: print(f"[kis-watch-real-anal] {msg}", flush=True)
-        )
+        analysis = analyze_external_account_kis(pf, progress=_progress)
         analysis.diagnosis = diagnose_account(analysis)
-        return format_external_analysis_report(analysis)
+        report = format_external_analysis_report(analysis)
+        after_anal(analysis)
+        return report
 
     job = _placeholder_job(
         account,

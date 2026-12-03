@@ -462,8 +462,17 @@ def format_external_analysis_report(analysis) -> str:
             for line in g.guide_lines:
                 block.append(f" - {line}")
             block.append(f" - 대응 지침: {g.position_note}")
+        note = (getattr(analysis, "tension_notes", None) or {}).get(p.holding.code)
+        if note:
+            block.append(f" - AI 긴장: {note}")
         block.append(f" > {r.action.reason}")
         lines += block
+    if getattr(analysis, "tension_summary", ""):
+        lines += [SEP, f"* AI 점수↔액션 긴장: {analysis.tension_summary}"]
+    ladder = getattr(analysis, "winner_ladder_lines", None) or []
+    if ladder:
+        lines += [SEP, "[AI 익절 사다리] (수동 HTS · 주문 없음)"]
+        lines += [f"- {ln}" for ln in ladder]
     diagnosis = analysis.diagnosis
     if diagnosis is not None:
         lines += [SEP, "[AI 매매 실행 지시]"]

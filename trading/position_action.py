@@ -2,9 +2,11 @@
 
   판단 순서 (위에서 먼저 걸리는 규칙 적용, 임계값은 settings position_action):
     1. 수익률 ≥ take_profit_pct(+20%)       → 전량 익절   (점수와 무관)
+    1b. 수익률 ≥ partial_take_pct(+8%)     → 부분 익절   (WR4 · 전량 익절 전 사다리)
     2. 수익률 > hard_stop_pct(-8%)          → 수익·손실 + 점수 기반 보유/축소/강력보유
     3. 손절 골든타임 (-15% < 수익률 ≤ -8%)   → 전량 손절
     4. 손절 놓침(-15%↓) / 심층 침체(≤ -30%)  → 점수·구간별 반등 탈출 / 전량 정리 / 심층 관리
+    5. HOLD/STRONG_HOLD + 정체(N일·저수익) → 정체 보유 조언 (WR6 overlay)
   종합 점수는 watch analyze 와 같은 recmtotal 채점 (수급 55 · 차트 25 · 섹터·시황·유동성·재료 각 5%, 0~100).
 """
 
@@ -22,6 +24,7 @@ HOLD = "hold"
 MISSED_STOP_EXIT = "missed_stop_exit"
 REBOUND_EXIT = "rebound_exit"
 DEEP_LOSS_HOLD = "deep_loss_hold"
+STAGNANT_EXIT = "stagnant_exit"
 
 STAGE_GOLDEN_STOP = "손절 골든타임"
 STAGE_MISSED_STOP = "손절 놓침 구간"
@@ -33,6 +36,8 @@ ACTION_ORDER = (
     REBOUND_EXIT,
     DEEP_LOSS_HOLD,
     FULL_TAKE,
+    PARTIAL_TAKE,
+    STAGNANT_EXIT,
     REDUCE,
     STRONG_HOLD,
     HOLD,
@@ -49,9 +54,13 @@ class ActionRules:
     rebound_exit_ratio: float = 0.5
     final_floor_buffer_pct: float = 5.0
     take_profit_pct: float = 20.0
+    partial_take_pct: float = 8.0
     exit_score: int = 60
     hold_score: int = 70
     partial_sell_ratio: float = 0.5
+    stagnant_exit: bool = True
+    stagnant_days: int = 5
+    stagnant_max_return_pct: float = 1.0
 
     @classmethod
     def from_settings(cls) -> ActionRules:
@@ -68,13 +77,16 @@ class ActionRules:
             rebound_exit_ratio=float(cfg.get("rebound_exit_ratio", base.rebound_exit_ratio)),
             final_floor_buffer_pct=float(cfg.get("final_floor_buffer_pct", base.final_floor_buffer_pct)),
             take_profit_pct=float(cfg.get("take_profit_pct", base.take_profit_pct)),
+            partial_take_pct=float(cfg.get("partial_take_pct", base.partial_take_pct)),
             exit_score=int(cfg.get("exit_score", base.exit_score)),
             hold_score=int(cfg.get("hold_score", base.hold_score)),
             partial_sell_ratio=float(cfg.get("partial_sell_ratio", base.partial_sell_ratio)),
+            stagnant_exit=bool(cfg.get("stagnant_exit", base.stagnant_exit)),
+            stagnant_days=max(1, int(cfg.get("stagnant_days", base.stagnant_days))),
+            stagnant_max_return_pct=float(cfg.get("stagnant_max_return_pct", base.stagnant_max_return_pct)),
         )
 
     def labels(self) -> dict[str, str]:
-        ratio = f"{self.rebound_exit_ratio:.0%}"
         return {
             FULL_STOP: "전량 손절",
             FULL_TAKE: "전량 익절",
@@ -85,6 +97,7 @@ class ActionRules:
             MISSED_STOP_EXIT: "손절 놓침·전량 정리",
             REBOUND_EXIT: "반등 시 탈출",
             DEEP_LOSS_HOLD: "심층 손실 관리",
+            STAGNANT_EXIT: f"정체 보유({self.stagnant_days}일)",
         }
 
     def text(self) -> str:
@@ -92,7 +105,9 @@ class ActionRules:
             f"골든타임 손절 {self.missed_stop_pct:+g}%~{self.hard_stop_pct:+g}% -> 전량 손절 · "
             f"{self.missed_stop_pct:+g}% 이하 손절 놓침 -> 점수 {self.rebound_min_score}↑ 반등 시 탈출 / "
             f"{self.collapse_max_score} 미만 전량 정리 (물타기 금지) · "
-            f"익절 {self.take_profit_pct:+g}%↑ · 수익&점수≥{self.hold_score} 보유 · 손실&점수<{self.exit_score} 축소"
+            f"부분익절 {self.partial_take_pct:+g}%↑ → 전량익절 {self.take_profit_pct:+g}%↑ · "
+            f"수익&점수≥{self.hold_score} 보유 · 손실&점수<{self.exit_score} 축소 · "
+            f"정체 {self.stagnant_days}일·수익≤{self.stagnant_max_return_pct:+g}%"
         )
 
 
@@ -244,7 +259,9 @@ def _loss_zone_action(
 
 
 def determine_position_action(
-    return_pct: float, total_score: int | None, rules: ActionRules | None = None
+    return_pct: float,
+    total_score: int | None,
+    rules: ActionRules | None = None,
 ) -> PositionAction:
     """실시간 수익률(%) + 종합 점수(0~100, 없으면 None) → 대응 액션."""
     r = rules or ActionRules()
@@ -256,6 +273,16 @@ def determine_position_action(
             FULL_TAKE,
             label[FULL_TAKE],
             f"{ret} ≥ 익절선 {r.take_profit_pct:+g}% -> 점수와 무관하게 전량 익절",
+        )
+
+    if return_pct >= r.partial_take_pct:
+        return PositionAction(
+            PARTIAL_TAKE,
+            label[PARTIAL_TAKE],
+            (
+                f"{ret} ≥ 부분익절선 {r.partial_take_pct:+g}% "
+                f"(전량 {r.take_profit_pct:+g}% 미만) -> {r.partial_sell_ratio:.0%} 부분 매도·잔량 익절선 감시"
+            ),
         )
 
     if return_pct <= r.hard_stop_pct:
@@ -281,6 +308,33 @@ def determine_position_action(
     else:
         note = f"손실 구간이나 {score} ≥ {r.exit_score} -> 손절선 {r.hard_stop_pct:+g}% 이탈 시 대응 규칙 적용"
     return PositionAction(HOLD, label[HOLD], note)
+
+
+def apply_stagnant_overlay(
+    action: PositionAction,
+    return_pct: float,
+    days_held: int | None,
+    rules: ActionRules | None = None,
+) -> PositionAction:
+    """HOLD/STRONG_HOLD 이면서 N일·저수익이면 정체 보유 조언으로 교체 (주문 없음)."""
+    r = rules or ActionRules()
+    if not r.stagnant_exit or days_held is None:
+        return action
+    if action.kind not in (HOLD, STRONG_HOLD):
+        return action
+    if days_held < r.stagnant_days:
+        return action
+    if return_pct > r.stagnant_max_return_pct:
+        return action
+    label = r.labels()[STAGNANT_EXIT]
+    return PositionAction(
+        STAGNANT_EXIT,
+        label,
+        (
+            f"보유 {days_held}일 ≥ {r.stagnant_days}일 & 수익률 {return_pct:+.2f}% "
+            f"≤ {r.stagnant_max_return_pct:+g}% -> 기회비용·비중 재배치 검토 (HTS 수동)"
+        ),
+    )
 
 
 def chart_context_from_item(item) -> dict | None:
@@ -366,6 +420,9 @@ class AccountAnalysis:
     rules: ActionRules
     rows: list[PositionAnalysis] = field(default_factory=list)
     diagnosis: object | None = None  # trading.portfolio_advisor.AdvisorResult
+    tension_notes: dict[str, str] = field(default_factory=dict)  # WR2 code → stance
+    tension_summary: str = ""
+    winner_ladder_lines: list[str] = field(default_factory=list)  # WR3
 
     def count(self, kind: str) -> int:
         return sum(1 for r in self.rows if r.action.kind == kind)
@@ -405,6 +462,9 @@ def analyze_external_account(
         item = by_code.get(p.holding.code)
         score = item.total if item else None
         action = determine_position_action(p.return_pct, score, rules)
+        from trading.external_account import holding_days
+
+        action = apply_stagnant_overlay(action, p.return_pct, holding_days(p.holding), rules)
         guide = None
         if p.return_pct <= rules.hard_stop_pct:
             guide = build_missed_stop_guide(

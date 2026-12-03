@@ -14,18 +14,20 @@ def normalize_cond_seq(raw: str) -> str:
 
 
 def parse_cond_seq_list(raw: str) -> list[str]:
-    """'0,1,2' 또는 '0' → 중복 제거된 조건식 번호 목록."""
+    """'0,1,2' · '0 1 2' · '0' → 중복 제거된 조건식 번호 목록 (콤마·공백 구분)."""
+    import re
+
     text = (raw or "").strip().replace("，", ",")
     if not text:
         raise ValueError("조건식 번호가 비었습니다.")
-    parts = [p.strip() for p in text.split(",") if p.strip()]
+    parts = [p for p in re.split(r"[\s,]+", text) if p]
     if not parts:
         raise ValueError("조건식 번호가 비었습니다.")
     out: list[str] = []
     seen: set[str] = set()
     for p in parts:
         if not p.isdigit():
-            raise ValueError(f"조건식번호는 숫자(콤마 구분)만 가능합니다. (입력: {p})")
+            raise ValueError(f"조건식번호는 숫자(콤마·공백 구분)만 가능합니다. (입력: {p})")
         seq = normalize_cond_seq(p)
         if seq not in seen:
             seen.add(seq)

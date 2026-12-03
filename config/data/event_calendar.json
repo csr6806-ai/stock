@@ -179,6 +179,16 @@
   ],
   "012450": [
     {
+      "event_type": "CAPEX",
+      "title": "대전사업장 생산 재개",
+      "date": "2026-11-26",
+      "status": "RELEASED",
+      "source": "ai",
+      "seen": "2026-12-02",
+      "date_text": "지난달 26일",
+      "anticipated": false
+    },
+    {
       "event_type": "CONTRACT",
       "title": "한화에어로스페이스(주) (정정)단일판매ㆍ공급계약체결",
       "date": "2026-11-27",
@@ -220,7 +230,7 @@
     },
     {
       "event_type": "CAPEX",
-      "title": "대전사업장 천무·천검 생산 정상화",
+      "title": "대전사업장 생산 정상화 예정",
       "date": "2027-01-01",
       "status": "UPCOMING",
       "source": "ai",

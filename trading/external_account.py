@@ -8,7 +8,7 @@
           "broker": "한국투자증권",
           "updated_at": "2026-10-17T22:50:00",
           "holdings": [
-            {"code": "005930", "name": "삼성전자", "qty": 182, "avg_price": 55722.0}
+            {"code": "005930", "name": "삼성전자", "qty": 182, "avg_price": 55722.0, "opened_at": "2026-10-01"}
           ]
         }
       }
@@ -52,27 +52,58 @@ class Holding:
     name: str
     qty: int
     avg_price: float
+    opened_at: str = ""  # YYYY-MM-DD — 최초 등록일 (정체 보유 WR6)
 
     @property
     def cost(self) -> float:
         return self.avg_price * self.qty
 
 
+def today_opened_at() -> str:
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def holding_days(holding: Holding, *, today: str | None = None) -> int | None:
+    """opened_at 기준 보유 일수(당일=0). 없으면 None."""
+    raw = (getattr(holding, "opened_at", "") or "").strip()[:10]
+    if not raw:
+        return None
+    try:
+        start = datetime.strptime(raw, "%Y-%m-%d").date()
+        end = datetime.strptime((today or today_opened_at())[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    return max(0, (end - start).days)
+
+
+def _opened_at_of(lot: Lot | Holding, *, default: str = "") -> str:
+    raw = str(getattr(lot, "opened_at", "") or "").strip()[:10]
+    if raw:
+        return raw
+    return default
+
+
 def merge_lots(lots: list[Lot] | list[Holding]) -> list[Holding]:
-    """같은 종목코드끼리 수량 합산 · 평단 가중평균. 입력 순서(처음 나온 순) 유지, 수량 0 이하는 버림."""
+    """같은 종목코드끼리 수량 합산 · 평단 가중평균. 입력 순서(처음 나온 순) 유지, 수량 0 이하는 버림.
+    opened_at 은 기존(먼저 나온) 값을 유지하고, 신규만 today."""
     merged: dict[str, Holding] = {}
+    today = today_opened_at()
     for lot in lots:
         if lot.qty <= 0:
             continue
         code = normalize_stk_cd(lot.code)
         cur = merged.get(code)
         if cur is None:
-            merged[code] = Holding(code, lot.name, int(lot.qty), float(lot.avg_price))
+            opened = _opened_at_of(lot, default=today)
+            merged[code] = Holding(code, lot.name, int(lot.qty), float(lot.avg_price), opened)
             continue
         qty = cur.qty + int(lot.qty)
         cur.avg_price = (cur.cost + lot.qty * float(lot.avg_price)) / qty
         cur.qty = qty
         cur.name = cur.name or lot.name
+        # 기존 opened_at 유지 (추가 매수분으로 리셋하지 않음)
+        if not cur.opened_at:
+            cur.opened_at = _opened_at_of(lot, default=today)
     return list(merged.values())
 
 
@@ -184,7 +215,15 @@ class ExternalAccountManager:
         out = []
         for row in rows:
             try:
-                out.append(Holding(normalize_stk_cd(row["code"]), str(row.get("name") or ""), int(row["qty"]), float(row["avg_price"])))
+                out.append(
+                    Holding(
+                        normalize_stk_cd(row["code"]),
+                        str(row.get("name") or ""),
+                        int(row["qty"]),
+                        float(row["avg_price"]),
+                        str(row.get("opened_at") or "")[:10],
+                    )
+                )
             except (KeyError, TypeError, ValueError):
                 continue
         return out
@@ -192,10 +231,21 @@ class ExternalAccountManager:
     def _write(self, account: str, holdings: list[Holding], broker: str | None) -> list[Holding]:
         data = self._load()
         prev = data["accounts"].get(account) or {}
+        prev_opened = {
+            normalize_stk_cd(str(r.get("code") or "")): str(r.get("opened_at") or "")[:10]
+            for r in (prev.get("holdings") or [])
+            if isinstance(r, dict)
+        }
+        today = today_opened_at()
+        rows_out = []
+        for h in holdings:
+            opened = (h.opened_at or prev_opened.get(h.code) or today)[:10]
+            h.opened_at = opened
+            rows_out.append({**asdict(h), "avg_price": round(h.avg_price, 4), "opened_at": opened})
         data["accounts"][account] = {
             "broker": broker if broker is not None else prev.get("broker", ""),
             "updated_at": datetime.now().isoformat(timespec="seconds"),
-            "holdings": [{**asdict(h), "avg_price": round(h.avg_price, 4)} for h in holdings],
+            "holdings": rows_out,
         }
         self._save(data)
         return holdings
@@ -247,6 +297,7 @@ class ExternalAccountManager:
                 name if name else found.name,
                 new_qty,
                 new_avg,
+                found.opened_at or today_opened_at(),
             )
             self._write(account, [updated if h.code == code else h for h in rows], None)
             return updated
@@ -258,6 +309,18 @@ class ExternalAccountManager:
                 return False
             self._save(data)
             return True
+
+    def mark_synced(self, account: str, *, source: str = "kis_balance") -> None:
+        """잔고 sync 적용 후 메타만 갱신 (holdings 는 그대로)."""
+        with _lock:
+            data = self._load()
+            block = data["accounts"].get(account)
+            if not isinstance(block, dict):
+                return
+            block["last_sync_at"] = datetime.now().isoformat(timespec="seconds")
+            block["last_sync_source"] = source
+            data["accounts"][account] = block
+            self._save(data)
 
 
 manager = ExternalAccountManager()

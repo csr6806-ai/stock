@@ -231,16 +231,63 @@ def get_nextday_pick() -> dict:
 
 
 def get_auto_buy_settings() -> dict:
-    """auto buy 설정 {cond_seq, min_score(recmtotal 총점 하한), max_stocks, limit_ticks(현재가 +N틱 지정가)}."""
+    """auto buy 설정 {cond_seq, min_score, max_stocks, limit_ticks, gemini_gate…}."""
     defaults = load_json(DEFAULT_FILE).get("auto_buy", {})
     merged = {**defaults, **load_settings().get("auto_buy", {})}
+    gate = str(merged.get("gemini_gate", "confirm") or "confirm").strip().lower()
+    if gate not in ("off", "advisory", "confirm"):
+        gate = "confirm"
+    tranche = str(merged.get("tranche_gemini", "confirm") or "off").strip().lower()
+    if tranche not in ("off", "advisory", "confirm"):
+        tranche = "confirm"
+    basket = str(merged.get("basket_gate", "confirm") or "off").strip().lower()
+    if basket not in ("off", "advisory", "confirm"):
+        basket = "confirm"
+    panic_ai = str(merged.get("panic_gemini_action", "soft") or "soft").strip().lower()
+    if panic_ai not in ("display", "soft", "strict"):
+        panic_ai = "soft"
+    buy_timing = str(merged.get("buy_timing", "confirm") or "off").strip().lower()
+    if buy_timing not in ("off", "advisory", "confirm"):
+        buy_timing = "confirm"
+    scale_in = str(merged.get("scale_in_gemini", "confirm") or "off").strip().lower()
+    if scale_in not in ("off", "advisory", "confirm"):
+        scale_in = "confirm"
+    min_score = int(merged.get("min_score", 50))
+    band_max = int(merged.get("gemini_band_max", 64))
+    place_above = int(merged.get("auto_place_above", 65))
+    if band_max < min_score:
+        band_max = min_score
+    if place_above <= band_max:
+        place_above = band_max + 1
     return {
         "cond_seq": str(merged.get("cond_seq", "0")),
-        "min_score": int(merged.get("min_score", 60)),
+        "min_score": min_score,
         "max_stocks": max(1, int(merged.get("max_stocks", 30))),
         "limit_ticks": max(0, int(merged.get("limit_ticks", 2))),
         "panic_mode": get_panic_mode(),
+        "gemini_gate": gate,
+        "gemini_band_max": band_max,
+        "auto_place_above": place_above,
+        "panic_gemini_action": panic_ai,
+        "tranche_gemini": tranche,
+        "basket_gate": basket,
+        "buy_concentration_warn_pct": max(1.0, float(merged.get("buy_concentration_warn_pct", 40))),
+        "buy_timing": buy_timing,
+        "scale_in_gemini": scale_in,
+        "limit_followup": bool(merged.get("limit_followup", True)),
     }
+
+
+def set_auto_buy_min_score(score: int) -> int:
+    """auto buy 종합 점수 매수 하한 (0~100). settings.json 에 저장."""
+    value = int(score)
+    if not 0 <= value <= 100:
+        raise ValueError("min_score 는 0~100")
+    settings = load_settings()
+    current = settings.get("auto_buy") if isinstance(settings.get("auto_buy"), dict) else {}
+    settings["auto_buy"] = {**current, "min_score": value}
+    save_settings(settings)
+    return get_auto_buy_settings()["min_score"]
 
 
 PANIC_MODES = ("block", "review", "approve")
@@ -267,12 +314,23 @@ def set_panic_mode(mode_raw: str) -> str | None:
 
 
 def get_watch_settings() -> dict:
-    """관심종목 설정 {min_score(watch buy 총점 하한), top_n(watch recm·analyze 상세 표시 종목 수)}."""
+    """관심종목 설정 {min_score, top_n, gemini_cio, hygiene…}."""
     defaults = load_json(DEFAULT_FILE).get("watchlist", {})
     merged = {**defaults, **load_settings().get("watchlist", {})}
+    cio = str(merged.get("gemini_cio", "advisory") or "off").strip().lower()
+    if cio not in ("off", "advisory", "rerank"):
+        cio = "advisory"
+    hygiene = str(merged.get("hygiene", "propose") or "off").strip().lower()
+    if hygiene not in ("off", "propose", "auto"):
+        hygiene = "propose"
     return {
         "min_score": int(merged.get("min_score", 60)),
         "top_n": max(1, int(merged.get("top_n", 3))),
+        "gemini_cio": cio,
+        "cio_top_n": max(1, int(merged.get("cio_top_n", 5))),
+        "hygiene": hygiene,
+        "hygiene_max_names": max(5, int(merged.get("hygiene_max_names", 40))),
+        "prune_below_score": max(0, int(merged.get("prune_below_score", 40))),
     }
 
 
@@ -286,12 +344,57 @@ def get_us_watch_settings() -> dict:
     }
 
 
+def get_recmtotal_settings() -> dict:
+    """recmtotal Gemini 고도화 {gemini_cio, basket_advisory, component_critique, entry_timing…}."""
+    defaults = load_json(DEFAULT_FILE).get("recmtotal", {})
+    merged = {**defaults, **load_settings().get("recmtotal", {})}
+    cio = str(merged.get("gemini_cio", "advisory") or "off").strip().lower()
+    if cio not in ("off", "advisory", "rerank"):
+        cio = "advisory"
+    critique = str(merged.get("component_critique", "advisory") or "off").strip().lower()
+    if critique not in ("off", "advisory", "rerank"):
+        critique = "advisory"
+    timing = str(merged.get("entry_timing", "advisory") or "off").strip().lower()
+    if timing not in ("off", "advisory", "rerank"):
+        timing = "advisory"
+    book = str(merged.get("book_conflict", "advisory") or "off").strip().lower()
+    if book not in ("off", "advisory"):
+        book = "advisory"
+    plan = str(merged.get("plan_rr", "advisory") or "off").strip().lower()
+    if plan not in ("off", "advisory"):
+        plan = "advisory"
+    eg = load_json(DEFAULT_FILE).get("entry_guard", {})
+    return {
+        "gemini_cio": cio,
+        "cio_top_n": max(1, int(merged.get("cio_top_n", 5))),
+        "basket_advisory": bool(merged.get("basket_advisory", True)),
+        "concentration_warn_pct": max(1.0, float(merged.get("concentration_warn_pct", 40))),
+        "component_critique": critique,
+        "border_band": max(0, int(merged.get("border_band", 5))),
+        "critique_extra_n": max(0, int(merged.get("critique_extra_n", 5))),
+        "entry_timing": timing,
+        "timing_top_n": max(1, int(merged.get("timing_top_n", 5))),
+        "book_conflict": book,
+        "plan_rr": plan,
+        "plan_top_n": max(1, int(merged.get("plan_top_n", 3))),
+        "scale_operability": bool(merged.get("scale_operability", True)),
+        "rule_entry_filter": bool(merged.get("rule_entry_filter", True)),
+        "chase_gap_pct": max(0.0, float(merged.get("chase_gap_pct", eg.get("gap_pct", 4.0)))),
+        "min_plan_rr": max(0.0, float(merged.get("min_plan_rr", eg.get("min_rr", 1.5)))),
+    }
+
+
 def get_auto_sell_settings() -> dict:
-    """auto sell 설정 {confirm_timeout_sec(매도 승인 대기 시간, 지나면 자동 취소), schedule(정기 진단 HH:MM 목록),
-    loss_zone_pct(손실 구간 2/3 매도 기준 수익률), time_stop_days·time_stop_max_return_pct(시간 손절)}."""
+    """auto sell 설정 {confirm_timeout_sec, schedule, loss_zone…, gemini_action}."""
     defaults = load_json(DEFAULT_FILE).get("auto_sell", {})
     merged = {**defaults, **load_settings().get("auto_sell", {})}
     schedule = merged.get("schedule", [])
+    gemini_action = str(merged.get("gemini_action", "soft") or "soft").strip().lower()
+    if gemini_action not in ("display", "soft", "strict"):
+        gemini_action = "soft"
+    sell_rank = str(merged.get("sell_rank", "advisory") or "off").strip().lower()
+    if sell_rank not in ("off", "advisory"):
+        sell_rank = "advisory"
     return {
         "enabled": bool(merged.get("enabled", True)),
         "confirm_timeout_sec": max(30, int(merged.get("confirm_timeout_sec", 300))),
@@ -299,6 +402,13 @@ def get_auto_sell_settings() -> dict:
         "loss_zone_pct": float(merged.get("loss_zone_pct", -3.0)),
         "time_stop_days": max(1, int(merged.get("time_stop_days", 5))),
         "time_stop_max_return_pct": float(merged.get("time_stop_max_return_pct", 1.0)),
+        "defer_when_closed": bool(merged.get("defer_when_closed", True)),
+        "defer_ttl_hours": max(1, int(merged.get("defer_ttl_hours", 18))),
+        "defer_rediagnose": bool(merged.get("defer_rediagnose", True)),
+        "defer_invalidate_pct": max(0.0, float(merged.get("defer_invalidate_pct", 3.0))),
+        "gemini_action": gemini_action,
+        "sell_rank": sell_rank,
+        "urgency_sort": bool(merged.get("urgency_sort", True)),
     }
 
 
@@ -309,8 +419,14 @@ def _merged_block(key: str) -> dict:
 
 
 def get_exit_policy() -> dict:
-    """ATR 기반 청산 정책 (trading/exit_policy.py). settings.json 의 exit_policy 가 기본값을 덮어쓴다."""
-    return _merged_block("exit_policy")
+    """ATR 기반 청산 정책 (trading/exit_policy.py). settings.json 의 exit_policy 가 기본값을 덮어쓴다.
+    final_take_mode: partial_trail(기본, 2차 1/3+트레일) | full(최종선 잔량 전량)."""
+    block = _merged_block("exit_policy")
+    mode = str(block.get("final_take_mode") or "partial_trail").strip().lower()
+    if mode not in ("partial_trail", "full"):
+        mode = "partial_trail"
+    block["final_take_mode"] = mode
+    return block
 
 
 def get_scoring_params() -> dict:
@@ -354,7 +470,21 @@ def get_position_action() -> dict:
 
 def get_portfolio_advisor() -> dict:
     """watch real 타사 계좌 AI 종합 점검 (trading/portfolio_advisor.py) — 손실 데드라인·쏠림 기준 %."""
-    return _merged_block("portfolio_advisor")
+    block = _merged_block("portfolio_advisor")
+    for key, allowed, default in (
+        ("soft_exit_rank", ("off", "advisory"), "advisory"),
+        ("action_tension", ("off", "advisory"), "advisory"),
+        ("winner_ladder", ("off", "advisory"), "advisory"),
+    ):
+        v = str(block.get(key, default) or "off").strip().lower()
+        block[key] = v if v in allowed else default
+    try:
+        block["winner_ladder_min_pct"] = float(block.get("winner_ladder_min_pct", 8))
+    except (TypeError, ValueError):
+        block["winner_ladder_min_pct"] = 8.0
+    block["soft_exit_rule_seed"] = bool(block.get("soft_exit_rule_seed", True))
+    block["soft_exit_urgency_sort"] = bool(block.get("soft_exit_urgency_sort", True))
+    return block
 
 
 def get_event_driven() -> dict:
@@ -368,12 +498,12 @@ def get_daily_briefing() -> dict:
 
 
 def get_elevate_cycle() -> dict:
-    """15분 고도화 승인 사이클 (telegram/elevate_*.py) — interval_min·Gemini 타임아웃·자동 패치 파일 수."""
+    """고도화 승인 사이클 (telegram/elevate_*.py) — interval_min(기본 10)·Gemini 타임아웃·자동 패치 파일 수."""
     defaults = load_json(DEFAULT_FILE).get(
         "elevate_cycle",
         {
             "enabled": False,
-            "interval_min": 15,
+            "interval_min": 10,
             "weekends": True,
             "timeout_sec": 90,
             "implement_timeout_sec": 180,
@@ -381,10 +511,14 @@ def get_elevate_cycle() -> dict:
         },
     )
     merged = {**defaults, **_merged_block("elevate_cycle")}
-    interval = max(5, min(60, int(merged.get("interval_min", 15))))
+    interval = max(5, min(60, int(merged.get("interval_min", 10))))
+    lane_mode = str(merged.get("lane_mode", "trading")).strip().lower()
+    if lane_mode not in ("trading", "system", "alternate"):
+        lane_mode = "trading"
     return {
         **merged,
         "enabled": bool(merged.get("enabled", False)),
+        "lane_mode": lane_mode,
         "interval_min": interval,
         "weekends": bool(merged.get("weekends", True)),
         "timeout_sec": max(30, min(300, float(merged.get("timeout_sec", 90)))),
@@ -421,12 +555,65 @@ def get_git_sync_time() -> str:
 
 
 def get_watch_real_schedule() -> dict[str, list[str]]:
-    """장중 타사 계좌 정기 점검 {계좌: [HH:MM, …]} (watch real {계좌} 자동 실행). enabled=false 면 빈 dict."""
+    """장중 타사 계좌 정기 점검 {계좌: [HH:MM, …]} (하위호환). enabled=false 면 빈 dict."""
     cfg = _merged_block("watch_real_schedule")
     if not cfg.get("enabled", True):
         return {}
     accounts = cfg.get("accounts") or {}
     return {str(name): [str(t).strip() for t in times] for name, times in accounts.items() if isinstance(times, list)}
+
+
+def _normalize_watch_real_mode(raw: object, default: str = "eval") -> str:
+    mode = str(raw or default).strip().lower()
+    return mode if mode in ("eval", "anal") else default
+
+
+def get_watch_real_jobs() -> list[tuple[str, str, str]]:
+    """[(계좌, HH:MM, mode)] mode=eval|anal. account_modes > 전역 mode > eval."""
+    full = get_watch_real_schedule_full()
+    if not full.get("enabled"):
+        return []
+    default_mode = _normalize_watch_real_mode(full.get("mode"), "eval")
+    account_modes = full.get("account_modes") or {}
+    jobs: list[tuple[str, str, str]] = []
+    for name, times in (full.get("accounts") or {}).items():
+        mode = _normalize_watch_real_mode(account_modes.get(name), default_mode)
+        for t in times:
+            jobs.append((str(name), str(t), mode))
+    return jobs
+
+
+def get_auto_position_advisor() -> dict:
+    """키움 auto 보유 Gemini 장중 리뷰 {enabled, schedule, timeout…}."""
+    defaults = load_json(DEFAULT_FILE).get("auto_position_advisor", {})
+    merged = {**defaults, **load_settings().get("auto_position_advisor", {})}
+    schedule = merged.get("schedule", [])
+    return {
+        "enabled": bool(merged.get("enabled", True)),
+        "schedule": _sort_unique_times(schedule) if isinstance(schedule, list) else [],
+        "timeout_sec": max(15, int(merged.get("timeout_sec", 60))),
+        "total_timeout_sec": max(30, int(merged.get("total_timeout_sec", 150))),
+        "thinking_level": str(merged.get("thinking_level", "low") or "low"),
+    }
+
+
+def get_watch_real_log() -> dict:
+    """타사 계좌 복기 로그 {intraday/advisor/pulse jsonl · score_delta · eod_digest}."""
+    defaults = load_json(DEFAULT_FILE).get("watch_real_log", {})
+    merged = {**defaults, **load_settings().get("watch_real_log", {})}
+    eod_time = str(merged.get("eod_digest_time", "15:40") or "").strip()
+    if eod_time and normalize_hhmm(eod_time) is None:
+        eod_time = "15:40"
+    elif eod_time:
+        eod_time = normalize_hhmm(eod_time) or "15:40"
+    return {
+        "intraday_jsonl": bool(merged.get("intraday_jsonl", True)),
+        "advisor_jsonl": bool(merged.get("advisor_jsonl", True)),
+        "pulse_jsonl": bool(merged.get("pulse_jsonl", True)),
+        "score_delta_log": max(0, int(merged.get("score_delta_log", 5))),
+        "eod_digest": bool(merged.get("eod_digest", True)),
+        "eod_digest_time": eod_time,
+    }
 
 
 def get_recm_perf_time() -> str:
@@ -557,7 +744,7 @@ def del_auto_sell_time(time_str: str) -> tuple[list[str], bool]:
 
 
 def get_watch_real_schedule_full() -> dict:
-    """{enabled, accounts: {계좌: [HH:MM]}}."""
+    """{enabled, mode, account_modes, accounts: {계좌: [HH:MM]}}."""
     cfg = _merged_block("watch_real_schedule")
     accounts = cfg.get("accounts") or {}
     cleaned = {
@@ -565,7 +752,18 @@ def get_watch_real_schedule_full() -> dict:
         for name, times in accounts.items()
         if isinstance(times, list)
     }
-    return {"enabled": bool(cfg.get("enabled", True)), "accounts": cleaned}
+    raw_modes = cfg.get("account_modes") or {}
+    account_modes = {
+        str(name): _normalize_watch_real_mode(mode)
+        for name, mode in raw_modes.items()
+        if str(name).strip()
+    } if isinstance(raw_modes, dict) else {}
+    return {
+        "enabled": bool(cfg.get("enabled", True)),
+        "mode": _normalize_watch_real_mode(cfg.get("mode"), "eval"),
+        "account_modes": account_modes,
+        "accounts": cleaned,
+    }
 
 
 def set_watch_real_enabled(enabled: bool) -> dict:
@@ -588,6 +786,36 @@ def set_watch_real_account_times(account: str, times: list[str]) -> list[str]:
     settings["watch_real_schedule"] = block
     save_settings(settings)
     return get_watch_real_schedule_full()["accounts"].get(account, [])
+
+
+def set_watch_real_mode(mode: str) -> str:
+    """전역 watch_real_schedule.mode (eval|anal)."""
+    normalized = _normalize_watch_real_mode(mode, "eval")
+    settings = load_settings()
+    block = {**get_watch_real_schedule_full(), "mode": normalized}
+    settings["watch_real_schedule"] = block
+    save_settings(settings)
+    return get_watch_real_schedule_full()["mode"]
+
+
+def set_watch_real_account_mode(account: str, mode: str) -> str:
+    """계좌별 mode (account_modes). 빈 mode 면 해당 계좌 키 제거(전역 mode 따름)."""
+    account = account.strip()
+    if not account:
+        raise ValueError("empty account")
+    settings = load_settings()
+    block = get_watch_real_schedule_full()
+    modes = dict(block.get("account_modes") or {})
+    raw = str(mode or "").strip()
+    if not raw:
+        modes.pop(account, None)
+    else:
+        modes[account] = _normalize_watch_real_mode(raw, "eval")
+    block = {**block, "account_modes": modes}
+    settings["watch_real_schedule"] = block
+    save_settings(settings)
+    full = get_watch_real_schedule_full()
+    return full["account_modes"].get(account) or full["mode"]
 
 
 def add_watch_real_time(account: str, time_str: str) -> tuple[list[str], bool]:
@@ -785,7 +1013,14 @@ def _exit_policy_lines() -> list[str]:
         f" · 하한선(최후 손절) −{ep.get('hard_floor_pct')}% 즉시",
         f"  1차 익절 ATR×{ep.get('tp1_atr_mult')}(최소 {ep.get('tp1_min_pct')}%) 1/3 → 손절 본전+{ep.get('breakeven_pct')}%"
         + (
-            f" · 2차(최종) 익절 +{ep.get('final_take_pct')}% 1/3 → 나머지 트레일링"
+            (
+                f" · 2차(최종) 익절 +{ep.get('final_take_pct')}%"
+                + (
+                    " 전량 (final_take_mode=full)"
+                    if ep.get("final_take_mode") == "full"
+                    else " 1/3 → 나머지 트레일링"
+                )
+            )
             if float(ep.get("final_take_pct") or 0) > 0
             else f" · 2차 익절(목표가 또는 ATR×{ep.get('tp2_atr_mult')}) 1/3 → 나머지 트레일링"
         ),

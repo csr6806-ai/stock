@@ -86,6 +86,9 @@ class WatchScreen:
     total: TotalResult
     hits: list[ConditionHit] = field(default_factory=list)
     include_all: bool = False  # analyze: 조건 미통과 종목도 채점
+    cio_review: object | None = None  # expert_review.ReviewResult
+    cio_notes: dict[str, str] = field(default_factory=dict)
+    cio_summary: str = ""
 
     @property
     def passed(self) -> list[ConditionHit]:
@@ -257,6 +260,13 @@ def screen_watchlist(
         for i in total.ranked:
             i.news = scores.get(i.chart.code)
     total.ranked.sort(key=lambda i: (i.total, i.sd.total, i.chart.raw_total), reverse=True)
+    try:
+        from trading.watch_cio import apply_watch_cio
+
+        apply_watch_cio(screen, progress=progress)
+    except Exception as exc:
+        print(f"[watch] CIO 2차 패스 실패: {exc}", flush=True)
+        screen.cio_summary = f"CIO 오류 — {exc}"[:80]
     if log_source:
         from trading.signal_log import record_total_items
 
@@ -301,6 +311,8 @@ def screen_blocks(screen: WatchScreen, top_n: int = DEFAULT_TOP_N) -> list[str]:
     ]
     if screen.errors:
         head_parts.append(esc(f"* 조회 실패: {len(screen.errors)}종목"))
+    if screen.cio_summary:
+        head_parts.append(esc(f"* AI CIO: {screen.cio_summary}"))
 
     if not total.ranked:
         reason = (
@@ -314,6 +326,9 @@ def screen_blocks(screen: WatchScreen, top_n: int = DEFAULT_TOP_N) -> list[str]:
     for rank, item in enumerate(total.ranked[:top_n], 1):
         signals = signal_text(screen.signals_of(item.chart.code))
         buy_tag = f"watch buy 후보 (총점 {min_score}↑)" if item.total >= min_score else ""
+        cio = screen.cio_notes.get(item.chart.code) or ""
+        if cio:
+            buy_tag = f"{buy_tag} · CIO {cio}".strip(" ·") if buy_tag else f"CIO {cio}"
         blocks.append(
             _item_block(
                 rank,

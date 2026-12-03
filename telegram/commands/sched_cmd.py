@@ -27,8 +27,10 @@ from utils.settings import (
     set_nextday_pick_enabled,
     set_nextday_pick_time,
     set_recm_perf_time,
+    set_watch_real_account_mode,
     set_watch_real_account_times,
     set_watch_real_enabled,
+    set_watch_real_mode,
 )
 
 _SEP = "===================="
@@ -120,9 +122,13 @@ def handle_sched_list() -> str:
         f"* [{'ON' if sell.get('enabled', True) else 'OFF'}] 정기 매도 진단 (sell): 평일 {_fmt_times(sell.get('schedule') or [])}",
     ]
     if real_full.get("enabled", True) and real_full.get("accounts"):
-        lines.append(f"* [ON] 타사 계좌 점검 (real)")
+        default_mode = real_full.get("mode", "eval")
+        account_modes = real_full.get("account_modes") or {}
+        lines.append(f"* [ON] 타사 계좌 점검 (real) · 기본 mode={default_mode}")
         for name, times in sorted(real_full["accounts"].items()):
-            lines.append(f" - {name}: 평일 {_fmt_times(times)}")
+            mode = account_modes.get(name) or default_mode
+            lines.append(f" - {name}: 평일 {_fmt_times(times)} · {mode}")
+        lines.append(" > mode 변경: sched set real mode anal|eval · sched set real.{계좌} mode anal|eval")
     else:
         lines.append("* [OFF] 타사 계좌 점검 (real)")
 
@@ -137,11 +143,26 @@ def handle_sched_list() -> str:
     lines.append(
         f"* [{'ON' if git_on and git_time else 'OFF'}] GitHub 자동 업로드 (gitsync): 매일 {git_time or '(없음)'}",
     )
+    from utils.settings import get_elevate_cycle
+    from telegram.elevate_scheduler import next_slot_hint
+
+    elev = get_elevate_cycle()
+    elev_iv = int(elev.get("interval_min", 10))
+    elev_mode = str(elev.get("lane_mode", "trading"))
+    if elev.get("enabled"):
+        slots = ",".join(f":{m:02d}" for m in range(0, 60, elev_iv)[:6])
+        lines.append(
+            f"* [ON] AI 고도화 제안 (elevate/고도화): {elev_iv}분마다 ({slots}…) · {elev_mode}"
+            f" · 다음 약 {next_slot_hint(interval_min=elev_iv)}"
+        )
+    else:
+        lines.append("* [OFF] AI 고도화 제안 (elevate/고도화) — 텔레그램 `고도화 on`")
     lines.extend(
         [
             _SEP,
             f"* 장 운영시간 (mkhr): {mk_start} ~ {mk_end} · 사용자 예약 (rsv): {rsv_n}건",
             "> 변경: sched set {대상} {HH:MM} · 추가/삭제: sched add|del {sell|real.계좌} {HH:MM} · 토글: sched on|off {대상}",
+            "> 고도화: `고도화 on|off|now` (interval은 settings elevate_cycle.interval_min)",
         ],
     )
     return "\n".join(lines)
@@ -295,6 +316,7 @@ def handle_sched(args: list[str]) -> str:
         "  sched | sched list — 전체 조회\n"
         "  sched set {대상} {HH:MM} — 시각 변경\n"
         "  sched add|del sell|real.계좌 {HH:MM}\n"
+        "  sched set real mode anal|eval · sched set real.{계좌} mode anal|eval\n"
         "  sched on|off {대상} · sched reset [{대상}]\n"
         "  sched set briefing weekends on|off"
     )
@@ -354,8 +376,23 @@ def _handle_set(canon: str, account: str | None, times_raw: str) -> str:
         return _change_done(_target_label(canon), canon, before, _fmt_times(after_list))
 
     if canon == "real":
+        tokens = times_raw.split()
+        if tokens and tokens[0].lower() == "mode":
+            if len(tokens) < 2:
+                return "사용법: sched set real mode anal|eval · sched set real.{계좌} mode anal|eval"
+            mode_raw = tokens[1]
+            if mode_raw.lower() not in ("eval", "anal"):
+                return "mode 는 eval 또는 anal 만 가능합니다."
+            full = get_watch_real_schedule_full()
+            if account:
+                before = full.get("account_modes", {}).get(account) or full.get("mode", "eval")
+                after = set_watch_real_account_mode(account, mode_raw)
+                return _change_done(_target_label(canon, account) + " mode", f"real.{account}.mode", before, after)
+            before = full.get("mode", "eval")
+            after = set_watch_real_mode(mode_raw)
+            return _change_done("타사 계좌 점검 기본 mode", "real.mode", before, after)
         if not account:
-            return "사용법: sched set real.{계좌명} {HH:MM[, ...]}"
+            return "사용법: sched set real.{계좌명} {HH:MM[, ...]} · sched set real mode anal|eval"
         parsed = parse_hhmm_list(times_raw)
         if parsed is None:
             return "시각 형식이 올바르지 않습니다. 24시간제 HH:MM (00:00~23:59) 로 입력하세요."

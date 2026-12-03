@@ -211,9 +211,10 @@ def _loss_guide_lines(r: HoldingResult) -> list[str]:
 
     rules = ActionRules.from_settings()
     return_pct = bp / 100.0
+    score = r.total if r.score else None
+    # 손절 가이드: 손절선 이하만 상세 노출
     if return_pct > rules.hard_stop_pct:
         return []
-    score = r.total if r.score else None
     action = determine_position_action(return_pct, score, rules)
     guide = build_missed_stop_guide(
         return_pct=return_pct,

@@ -17,6 +17,8 @@ class ConditionCatalogTest(unittest.TestCase):
     def test_parse_cond_seq_list(self) -> None:
         self.assertEqual(parse_cond_seq_list("0,1,2"), ["0", "1", "2"])
         self.assertEqual(parse_cond_seq_list("0, 1, 01"), ["0", "1"])
+        self.assertEqual(parse_cond_seq_list("0 1 2"), ["0", "1", "2"])
+        self.assertEqual(parse_cond_seq_list("0  1,2"), ["0", "1", "2"])
         with self.assertRaises(ValueError):
             parse_cond_seq_list("0,a")
 

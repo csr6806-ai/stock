@@ -8,7 +8,7 @@ SYNC_SEC 마다 잔고를 대조해 등록 안 된 보유 종목(블랙리스트
   하한선(평단 −7%) 이하            → 확인 없이 즉시 등록 수량 전량 시장가 매도
   손절가 이하 (장 초반 09:10 전 유예) → confirm_sec(60초) 연속 이탈 확인 후 전량 시장가 매도
   1차 익절가 이상 (stage 0)        → 기준 수량 1/3 매도, 손절가를 본전(평단 +0.3%)으로 올리고 트레일링 시작
-  2차 익절가 이상 (stage 1)        → 기준 수량 1/3 매도 (최소 1주는 남김), 잔량은 트레일링
+  2차 익절가 이상 (stage 1)        → final_take_mode=partial_trail 이면 1/3·트레일 / full 이면 잔량 전량
   stage ≥ 1                      → 손절가 = max(현 손절가, 본전, 고점 × (1 − 동적 트레일링 폭)) 로 래칫 상향
 
   pending : 접수 후 아직 보유에 안 잡힘 → 체결되면 held 로 전환, 등록일이 지나도록 미체결이면 해제
@@ -109,6 +109,34 @@ def _apply_plan(entry: StopEntry, plan: exit_policy.ExitPlan) -> None:
     entry.stage, entry.high_water, entry.breach_at = 0, 0, 0.0
 
 
+def _merge_scale_in(prev: StopEntry, plan: exit_policy.ExitPlan, *, add_qty: int, entry_price: int, ord_no: str, stk_nm: str, source: str) -> StopEntry:
+    """추매 시 stage·고점·본전 래칫 보존. stop 은 기존보다 낮아지지 않음."""
+    old_stage = prev.stage
+    old_hw = prev.high_water
+    old_stop = prev.stop_price
+    old_base = prev.base_qty or prev.qty
+    prev.qty = prev.qty + add_qty
+    prev.entry_price = entry_price
+    prev.ord_no = ord_no or prev.ord_no
+    if stk_nm:
+        prev.stk_nm = stk_nm
+    if source:
+        prev.source = source
+    # 본전 래칫 후퇴 금지 · 새 계획 손절과 비교해 높은 쪽
+    prev.stop_price = max(old_stop, plan.stop)
+    prev.hard_floor = max(prev.hard_floor, plan.hard_floor)
+    prev.tp1, prev.tp2 = plan.tp1, plan.tp2
+    prev.atr_pct = plan.atr_pct
+    prev.stage = old_stage
+    prev.high_water = max(old_hw, 0)
+    # stage>=1 이면 tp1 재트리거 없음(decide 가 stage==0 만 tp1). base_qty 유지로 익절 분량 팽창 방지
+    if old_stage >= 1:
+        prev.base_qty = old_base
+    else:
+        prev.base_qty = prev.qty
+    return prev
+
+
 def _current_host() -> str | None:
     from utils import session
 
@@ -126,28 +154,39 @@ def register_stop(
     plan_target: int = 0,
     atr_pct: float | None = None,
     source: str = "",
+    merge_scale_in: bool = False,
 ) -> StopEntry:
-    """매수 접수 즉시 호출. 같은 종목이 이미 있으면 수량을 합치고 청산 계획을 새 평단으로 다시 잡는다.
+    """매수 접수 즉시 호출.
+    merge_scale_in=True 이고 기존 감시가 있으면 stage·고점·손절 래칫을 유지한 채 평단·수량만 갱신.
+    아니면 수량을 합치고 청산 계획을 새 평단으로 다시 잡는다(기존 동작).
     stop_price = 추천 계획 손절가(없으면 0) — 정책 손절가와 비교해 높은 쪽을 쓴다."""
     code = normalize_stk_cd(stk_cd)
     if atr_pct is None:
         host = _current_host()
         atr_pct = exit_policy.load_atr_pct(host, code) if host else None
     plan = exit_policy.build_plan(entry_price, atr_pct, plan_stop=stop_price, plan_target=plan_target)
-    entry = StopEntry(
-        stk_cd=code,
-        stk_nm=stk_nm,
-        qty=qty,
-        stop_price=plan.stop,
-        entry_price=entry_price,
-        ord_no=ord_no,
-        registered_at=datetime.now().isoformat(timespec="seconds"),
-        source=source,
-    )
-    _apply_plan(entry, plan)
     with _lock:
         entries = _load()
         prev = entries.get(code)
+        if prev and merge_scale_in:
+            entry = _merge_scale_in(
+                prev, plan, add_qty=qty, entry_price=entry_price, ord_no=ord_no, stk_nm=stk_nm, source=source
+            )
+            entries[code] = entry
+            _save(entries)
+            ensure_running()
+            return entry
+        entry = StopEntry(
+            stk_cd=code,
+            stk_nm=stk_nm,
+            qty=qty,
+            stop_price=plan.stop,
+            entry_price=entry_price,
+            ord_no=ord_no,
+            registered_at=datetime.now().isoformat(timespec="seconds"),
+            source=source,
+        )
+        _apply_plan(entry, plan)
         if prev:
             entry.qty += prev.qty
             entry.status = prev.status
@@ -279,6 +318,12 @@ def decide(entry: StopEntry, price: int, held_qty: int, now: float, opening: boo
     if entry.stage == 0 and entry.tp1 and price >= entry.tp1:
         return "tp1", (min(third, qty - 1) if qty >= 2 else 0)
     if entry.stage == 1 and entry.tp2 and price >= entry.tp2:
+        from utils.settings import get_exit_policy
+
+        cfg_map = cfg if cfg is not None else get_exit_policy()
+        mode = str((cfg_map or {}).get("final_take_mode") or "partial_trail").strip().lower()
+        if mode == "full":
+            return "tp2", qty  # 최종익절선 도달 시 잔량 전량
         return "tp2", (min(third, qty - 1) if qty >= 2 else 0)
     return None
 

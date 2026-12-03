@@ -1089,14 +1089,21 @@ def decision_lines(recent: list[dict], groups, sources: tuple[str, ...], *, buy:
 
 
 def external_trend_lines(recent: list[dict]) -> list[str]:
-    """[4] 타사 계좌 추이 (watch real) — 계좌별 첫·마지막 기록일의 비중 가중 수익률, 보유 종목 이후 수익률, 최대 손실 종목."""
+    """[4] 타사 계좌 추이 (watch real) — jsonl 장중 스냅샷 우선, CSV real_eval fallback."""
     from trading.report_format import section_title
     from trading.signal_log import HORIZONS
 
-    rows = [r for r in recent if r.get("source") == "real_eval" and r.get("account")]
     out = [*section_title(4, "타사 계좌 추이 (watch real)")]
+    jsonl_lines = _external_trend_from_jsonl()
+    if jsonl_lines:
+        out.extend(jsonl_lines)
+    rows = [r for r in recent if r.get("source") == "real_eval" and r.get("account")]
+    if not rows and not jsonl_lines:
+        return out + ["* 기록 없음 (watch real {계좌} 실행 · 장중 정기 점검 · external_snapshots.jsonl)"]
     if not rows:
-        return out + ["* 기록 없음 (watch real {계좌} 실행 · 장중 정기 점검부터 하루 1회 기록)"]
+        return out
+    if jsonl_lines:
+        out.append("- CSV real_eval (일 1회, 이후 수익률용)")
     for account in sorted({r["account"] for r in rows}):
         acc = [r for r in rows if r["account"] == account]
         days = sorted({r["date"] for r in acc})
@@ -1118,6 +1125,77 @@ def external_trend_lines(recent: list[dict]) -> list[str]:
         if to_float(worst.get("pnl_pct"), None) is not None:
             out.append(f" - 최대 손실: {worst.get('name')} {to_float(worst['pnl_pct']):+.1f}% (비중 {to_float(worst.get('weight')):.1f}%)")
     return out
+
+
+def _external_trend_from_jsonl(*, days: int = 30) -> list[str]:
+    """external_snapshots.jsonl 기준 계좌별 일별 가중 PnL 추이 + 당일 펄스/AI 요약."""
+    try:
+        from trading.external_review_log import read_advisor, read_pulses, read_snapshots
+    except Exception:
+        return []
+    snaps = read_snapshots(days=days)
+    if not snaps:
+        return []
+    lines: list[str] = ["- 장중 jsonl (external_snapshots)"]
+    accounts = sorted({str(r.get("account") or "") for r in snaps if r.get("account")})
+    for account in accounts:
+        acc = [r for r in snaps if r.get("account") == account]
+        day_set = sorted({str(r.get("date") or r.get("ts", "")[:10]) for r in acc if r.get("date") or r.get("ts")})
+        if not day_set:
+            continue
+
+        def weighted(day: str) -> float | None:
+            day_rows = [r for r in acc if (r.get("date") or str(r.get("ts") or "")[:10]) == day]
+            # 종목당 해당일 마지막 스냅샷
+            by_code: dict[str, dict] = {}
+            for r in sorted(day_rows, key=lambda x: str(x.get("ts") or "")):
+                if r.get("code"):
+                    by_code[str(r["code"])] = r
+            pairs = []
+            for r in by_code.values():
+                w, p = to_float(r.get("weight"), None), to_float(r.get("pnl_pct"), None)
+                if w is not None and p is not None:
+                    pairs.append((w, p))
+            total = sum(w for w, _ in pairs)
+            return sum(w * p for w, p in pairs) / total if total else None
+
+        first, last = weighted(day_set[0]), weighted(day_set[-1])
+        last_day_rows = [
+            r for r in acc if (r.get("date") or str(r.get("ts") or "")[:10]) == day_set[-1]
+        ]
+        by_code: dict[str, dict] = {}
+        for r in sorted(last_day_rows, key=lambda x: str(x.get("ts") or "")):
+            if r.get("code"):
+                by_code[str(r["code"])] = r
+        n_codes = len(by_code)
+        trend = (
+            f"{_day({'date': day_set[0]})} {first:+.1f}% → {_day({'date': day_set[-1]})} {last:+.1f}%"
+            if first is not None and last is not None
+            else "-"
+        )
+        lines.append(
+            f"* {account}: {trend} (jsonl {len(day_set)}일 · 최근 {n_codes}종목 · 스냅샷 {len(acc)}행)"
+        )
+        if by_code:
+            worst = min(by_code.values(), key=lambda r: to_float(r.get("pnl_pct"), 0.0))
+            if to_float(worst.get("pnl_pct"), None) is not None:
+                act = f" · {worst.get('action')}" if worst.get("action") else ""
+                lines.append(
+                    f" - 최대 손실: {worst.get('name')} {to_float(worst['pnl_pct']):+.1f}%"
+                    f" (비중 {to_float(worst.get('weight')):.1f}%{act})"
+                )
+        pulses = read_pulses(days=min(days, 7), account=account, limit=20)
+        if pulses:
+            n_alerts = sum(len(r.get("alerts") or []) for r in pulses)
+            lines.append(f" - 최근 펄스: {n_alerts}건 / {len(pulses)}회")
+        advisors = read_advisor(days=min(days, 7), account=account)
+        if advisors:
+            last_adv = advisors[-1]
+            bullets = list(last_adv.get("bullets") or [])[:1]
+            skip = last_adv.get("skipped") or ""
+            tip = bullets[0] if bullets else (skip or "기록")
+            lines.append(f" - 최근 AI: {tip}")
+    return lines
 
 
 def _mean(xs: list[float]) -> float | None:

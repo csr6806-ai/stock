@@ -8,6 +8,8 @@ from telegram.commands.panic_cmd import handle_panic_confirmation
 from telegram.elevate_confirm import handle_elevate_confirmation
 from telegram.commands.kis_sell_cmd import handle_kis_sell_confirmation
 from telegram.commands.sell_cmd import handle_sell_confirmation
+from telegram.commands.hygiene_cmd import handle_hygiene_confirmation
+from telegram.commands.soft_exit_cmd import handle_soft_exit_confirmation
 from telegram.confirm_select import parse_selection, pick
 from telegram.nl_command import (
     clear_pending_commands,
@@ -25,6 +27,10 @@ def handle_incoming_text(text: str) -> None:
     if handle_elevate_confirmation(text):
         return
     if handle_panic_confirmation(text):
+        return
+    if handle_soft_exit_confirmation(text, other_pending=pending is not None):
+        return
+    if handle_hygiene_confirmation(text, other_pending=pending is not None):
         return
     if handle_kis_sell_confirmation(text, other_pending=pending is not None):
         return

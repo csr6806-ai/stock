@@ -7,7 +7,7 @@
   종합 = 수급×55% + 차트×25% + 섹터×5% + 시황×5% + 유동성×5% + 재료×5%
          (+ 뉴스·추매 extras) · 본점수 < 65 이면 섹터 가중 ½ (Threshold Guard)
          · Panic 시장 50점 상한 · 치명적 악재 0점 차단
-순위: 종합 점수 → 수급 점수 → 차트 점수.
+순위: 종합 점수 → 수급 점수 → 20일 평균 거래대금(유동성) · 규칙 필터(추매불가·진입/계획) soft demote.
 """
 
 from __future__ import annotations
@@ -155,6 +155,20 @@ class TotalResult:
     failed: list[str] = field(default_factory=list)  # 수급 데이터 조회 실패
     over: int = 0
     news: bool = False
+    cio_review: object | None = None
+    cio_notes: dict[str, str] = field(default_factory=dict)
+    cio_summary: str = ""
+    basket_lines: list[str] = field(default_factory=list)
+    critique_notes: dict[str, str] = field(default_factory=dict)
+    critique_summary: str = ""
+    timing_notes: dict[str, str] = field(default_factory=dict)
+    timing_summary: str = ""
+    book_notes: dict[str, str] = field(default_factory=dict)
+    book_conflict_lines: list[str] = field(default_factory=list)
+    plan_notes: dict[str, str] = field(default_factory=dict)
+    plan_summary: str = ""
+    rule_notes: dict[str, str] = field(default_factory=dict)
+    rule_summary: str = ""
     run_at: datetime = field(default_factory=datetime.now)
 
     @property
@@ -233,7 +247,21 @@ def run_total(
         scores = analyze_news([(i.chart.code, i.chart.name) for i in items])
         for i in items:
             i.news = scores.get(i.chart.code)
-    result.ranked = sorted(items, key=lambda i: (i.total, i.sd.total, i.chart.raw_total), reverse=True)
+    from trading.recm_total_rules import apply_recmtotal_rules, sort_ranked
+
+    result.ranked = sort_ranked(items)
+    try:
+        apply_recmtotal_rules(result)
+    except Exception as exc:
+        print(f"[recmtotal] 규칙 필터 실패: {exc}", flush=True)
+        result.rule_summary = f"규칙 필터 오류 — {exc}"[:80]
+    try:
+        from trading.recm_total_gemini import enrich_recmtotal
+
+        enrich_recmtotal(result, progress=progress, host=host)
+    except Exception as exc:
+        print(f"[recmtotal] Gemini 보강 실패: {exc}", flush=True)
+        result.cio_summary = f"Gemini 보강 오류 — {exc}"[:80]
     if log_source:
         from trading.signal_log import record_total_items
 
@@ -332,17 +360,65 @@ def total_blocks(result: TotalResult, top_n: int = DEFAULT_TOP_N) -> list[str]:
         )
     )
     head.append(
-        italic(f"총점 {min_score}점 이상 → auto buy 후보 · 실보유 종목만 추매 판정 표시")
+        italic(
+            f"총점 {min_score}점 이상 → auto buy 후보 · 실보유 종목만 추매 판정 표시"
+            " · 순위 동점=유동성 · 추매불가·진입규칙 제외"
+        )
     )
     if not result.ranked:
         return ["\n".join(head + ["채점 가능한 종목이 없습니다."])]
 
-    above = sum(1 for i in result.ranked if i.total >= min_score)
-    head.append(esc(f"총점 {min_score}점↑ {above}종목 / 채점 {len(result.ranked)}종목"))
+    above = sum(
+        1
+        for i in result.ranked
+        if i.total >= min_score and getattr(i, "log_action", "") != "buy_block"
+    )
+    head.append(esc(f"총점 {min_score}점↑ 후보 {above}종목 / 채점 {len(result.ranked)}종목"))
+    if result.rule_summary:
+        head.append(esc(f"* 규칙필터: {result.rule_summary}"))
+    if result.cio_summary:
+        head.append(esc(f"* AI CIO: {result.cio_summary}"))
+    if result.critique_summary:
+        head.append(esc(f"* AI 구성비판: {result.critique_summary}"))
+    if result.timing_summary:
+        head.append(esc(f"* AI 진입타이밍: {result.timing_summary}"))
+    if result.plan_summary:
+        head.append(esc(f"* AI 계획RR: {result.plan_summary}"))
+    if result.basket_lines:
+        head.append(esc("* AI 바스켓:"))
+        for line in result.basket_lines[:6]:
+            head.append(esc(f"  - {line}"))
+    if result.book_conflict_lines:
+        head.append(esc("* AI 보유충돌:"))
+        for line in result.book_conflict_lines[:6]:
+            head.append(esc(f"  - {line}"))
 
     blocks = ["\n".join(head)]
     for rank, item in enumerate(result.ranked[:top_n], 1):
-        buy_tag = f"auto buy 후보 (총점 {min_score}↑)" if item.total >= min_score else ""
+        code = item.chart.code
+        blocked = getattr(item, "log_action", "") == "buy_block"
+        rule_note = result.rule_notes.get(code, "") or getattr(item, "log_note", "")
+        if item.total >= min_score and not blocked:
+            buy_tag = f"auto buy 후보 (총점 {min_score}↑)"
+        elif item.total >= min_score and blocked:
+            buy_tag = f"auto buy 제외 — {rule_note}" if rule_note else "auto buy 제외"
+        else:
+            buy_tag = ""
+        tags = []
+        if rule_note and not blocked:
+            tags.append(f"규칙 {rule_note}")
+        if result.cio_notes.get(code):
+            tags.append(f"CIO {result.cio_notes[code]}")
+        if result.critique_notes.get(code):
+            tags.append(f"비판 {result.critique_notes[code]}")
+        if result.timing_notes.get(code):
+            tags.append(f"타이밍 {result.timing_notes[code]}")
+        if result.book_notes.get(code):
+            tags.append(f"보유 {result.book_notes[code]}")
+        if result.plan_notes.get(code):
+            tags.append(f"계획 {result.plan_notes[code]}")
+        if tags:
+            buy_tag = f"{buy_tag} · {' · '.join(tags)}".strip(" ·")
         blocks.append(
             _item_block(rank, item, show_holding=True, buy_tag=buy_tag)
         )
@@ -354,7 +430,8 @@ def total_blocks(result: TotalResult, top_n: int = DEFAULT_TOP_N) -> list[str]:
     if others:
         tail.append(bold("그 외 순위"))
         for rank, item in enumerate(others, top_n + 1):
-            tail.append(format_rank_line(rank, item, buy=item.total >= min_score))
+            buy_ok = item.total >= min_score and getattr(item, "log_action", "") != "buy_block"
+            tail.append(format_rank_line(rank, item, buy=buy_ok))
     excluded = [f"{s.name}({s.code}): {s.excluded or s.error}" for s in result.skipped]
     excluded += [f"{label}: 수급 데이터 조회 실패" for label in result.failed]
     if excluded:

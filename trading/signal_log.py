@@ -107,6 +107,12 @@ def _score_row(source: str, item) -> dict:
     br = item.score_breakdown()
     row = _base_row(source, item.chart.code, item.chart.name, item.chart.metrics.get("close") or 0, item.total)
     row.update(supply=br.supply_100, chart=br.chart_100, aux=br.aux_100)
+    action = getattr(item, "log_action", "") or ""
+    note = getattr(item, "log_note", "") or ""
+    if action:
+        row["action"] = action
+    if note:
+        row["note"] = note[:120]
     return row
 
 
@@ -200,19 +206,62 @@ def record_external_snapshot(pf) -> int:
 
 
 def record_position_actions(analysis) -> int:
-    """position_action.AccountAnalysis 기록 — 기록 시점 가격 = 실시간 현재가, action = 추천 대응 액션."""
+    """position_action.AccountAnalysis 기록 — 가격=현재가, action=대응 액션, note=사유·floor, weight=비중.
+    같은 날 같은 액션이라도 점수 변화 ≥ watch_real_log.score_delta_log 이면 action 에 @HHMM 을 붙여 재기록."""
     try:
+        from utils.settings import get_watch_real_log
+
         pf = analysis.portfolio
+        account = getattr(pf, "account", "") or ""
+        delta_min = int(get_watch_real_log().get("score_delta_log", 5) or 0)
+        today = datetime.now().strftime("%Y-%m-%d")
+        last_score: dict[str, int] = {}
+        if delta_min > 0:
+            for old in _read():
+                if (
+                    old.get("date") == today
+                    and old.get("source") == "real_anal"
+                    and (old.get("account") or "") == account
+                    and old.get("code")
+                    and str(old.get("total") or "").strip()
+                ):
+                    try:
+                        last_score[str(old["code"])] = int(float(old["total"]))
+                    except ValueError:
+                        pass
         rows = []
+        now_hm = datetime.now().strftime("%H%M")
         for r in analysis.rows:
             p = r.position
             row = _base_row("real_anal", p.holding.code, p.holding.name, p.price, r.total_score)
             if r.item is not None:
                 br = r.item.score_breakdown()
                 row.update(supply=br.supply_100, chart=br.chart_100, aux=br.aux_100)
-            row.update(action=r.action.label, account=getattr(pf, "account", ""), pnl_pct=f"{p.return_pct:.2f}")
+            note_parts = [r.action.reason]
+            g = r.missed_guide
+            if g is not None and g.final_floor_price:
+                note_parts.append(f"floor={g.final_floor_price}")
+                if g.rebound_target_price:
+                    note_parts.append(f"rebound={g.rebound_target_price}")
+            action = r.action.label
+            prev = last_score.get(p.holding.code)
+            if (
+                delta_min > 0
+                and prev is not None
+                and r.total_score is not None
+                and abs(int(r.total_score) - prev) >= delta_min
+            ):
+                action = f"{action}@{now_hm}"
+                note_parts.append(f"score_delta={int(r.total_score) - prev:+d}")
+            row.update(
+                action=action,
+                account=account,
+                pnl_pct=f"{p.return_pct:.2f}",
+                weight=f"{r.weight_pct:.2f}",
+                note=" · ".join(note_parts),
+            )
             rows.append(row)
-        return _append(rows)
+        return _logged("real_anal", _append(rows), "종목 대응")
     except Exception as exc:
         print(f"[signal_log] 기록 실패 (real_anal): {exc}", flush=True)
         return 0

@@ -123,8 +123,10 @@ def run_implementation(proposal: dict, cfg: dict) -> None:
     max_files = int(cfg.get("max_files", 3))
     context = {
         "task": proposal,
+        "expert_review": proposal.get("expert") or {},
         "max_files": max_files,
         "project_rules": "api/ trading/ telegram/commands/ utils/ tests/",
+        "priority": "매매·수익률 엣지 — 전문가 검토(profit_angle)에 부합하는 최소 변경",
     }
     # outline 에서 경로 추출 시도
     import re
@@ -139,7 +141,10 @@ def run_implementation(proposal: dict, cfg: dict) -> None:
         data, err = None, str(exc)[:200]
     if not data:
         finish_run(result=f"실패: {err}")
-        send_message(f"[고도화 개발 실패] {err}\n> 다음 15분 슬롯에 새 제안을 보냅니다.")
+        from utils.settings import get_elevate_cycle
+
+        iv = int(get_elevate_cycle().get("interval_min", 10))
+        send_message(f"[고도화 개발 실패] {err}\n> 다음 {iv}분 슬롯에 새 제안을 보냅니다.")
         _append_history({"at": datetime.now().isoformat(), "proposal": proposal, "ok": False, "error": err})
         return
 
@@ -218,7 +223,8 @@ def run_implementation(proposal: dict, cfg: dict) -> None:
         lines.extend(f" - {e}" for e in errors[:4])
     if not ok_test:
         lines += ["```", test_out[:1500], "```"]
-    lines.append("> 다음 15분 정각 슬롯에 새 제안을 보냅니다. (고도화 off 로 끌 수 있음)")
+    iv = int(cfg.get("interval_min", 10))
+    lines.append(f"> 다음 {iv}분 정각 슬롯에 새 제안을 보냅니다. (고도화 off 로 끌 수 있음)")
     send_message("\n".join(lines))
     _append_history(
         {

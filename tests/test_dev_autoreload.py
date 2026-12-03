@@ -95,6 +95,13 @@ class AutoreloadSnapshotTest(unittest.TestCase):
         after = {"a.py": 1.5, "b.py": 2.0}
         self.assertEqual(_diff_paths(before, after), ["a.py"])
 
+    def test_deleted_py_skips_syntax_check(self) -> None:
+        from utils.dev_autoreload import _python_syntax_ok
+
+        ok, err = _python_syntax_ok(["scripts/_tmp_add_hantu.py"])
+        self.assertTrue(ok)
+        self.assertEqual(err, "")
+
 
 if __name__ == "__main__":
     unittest.main()

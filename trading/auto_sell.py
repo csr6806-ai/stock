@@ -84,6 +84,11 @@ class PendingSell:
     step_to: int = MAX_STEP  # 이번 주문 체결 시 단계
     base_qty: int = 0  # 분할 매도 기준 수량
     kind: str = ""  # "rebalance" = 시황 연동 현금 비중 리밸런싱 (분할 단계와 무관한 금액 기준 매도)
+    orig_qty: int = 0  # Gemini 조정 전 수량 (0 = 미조정)
+    gemini_note: str = ""  # CAUTION/REJECT 반영 메모
+    y_excluded: bool = False  # strict REJECT — y 전체승인에서 제외, 번호 선택만
+    rank_note: str = ""  # AG6 긴급도 순위 근거
+    urgency_tier: int = 4  # A4 결정론적 티어 (0=최우선)
 
     @property
     def label(self) -> str:
@@ -119,6 +124,81 @@ def plan_for(h: Holding, opp: SellOpportunity) -> SellPlan:
     return sell_plan(h.qty, fractional.get(h.code), opp.sell_thirds)
 
 
+def urgency_tier(p: PendingSell) -> int:
+    """매도 긴급 티어. 0=최우선 … 4=후순위.
+
+    0 절대/악재/최후 손절 · 1 최종 익절 · 2 전량·위험 손절 · 3 리밸런스 · 4 비중 축소 등
+    """
+    st = p.sell_type or ""
+    if any(k in st for k in ("절대 손절", "개별 악재", "최후 손절")):
+        return 0
+    if "최종 익절" in st:
+        return 1
+    if p.kind == KIND_REBALANCE:
+        return 3
+    if p.full or p.thirds >= 3 or "위험 손절" in st or "전량" in st or "강력" in st:
+        return 2
+    return 4
+
+
+def _pnl_pct(p: PendingSell) -> float:
+    if not p.avg_price:
+        return 0.0
+    return (p.price / p.avg_price - 1.0) * 100
+
+
+def sort_pending_urgency(pending: list[PendingSell]) -> list[PendingSell]:
+    """결정론적 긴급 정렬 (stable). 같은 티어 안에서는 수익률 낮은 순."""
+    indexed = list(enumerate(pending))
+    for _, p in indexed:
+        p.urgency_tier = urgency_tier(p)
+    indexed.sort(key=lambda t: (t[1].urgency_tier, _pnl_pct(t[1]), t[0]))
+    return [p for _, p in indexed]
+
+
+def apply_review_to_pending(
+    pending: list[PendingSell], review: ReviewResult | None, mode: str
+) -> tuple[list[PendingSell], list[PendingSell]]:
+    """Gemini 검토 반영. returns (유지 pending, soft로 제외된 목록).
+
+    display: 변경 없음 · soft: CAUTION 수량 1/2 · REJECT 제외 · strict: REJECT 는 y_excluded.
+    review SKIP/없음 → 변경 없음(fail-open).
+    """
+    mode = (mode or "soft").strip().lower()
+    if mode not in ("display", "soft", "strict") or review is None or review.skipped:
+        return list(pending), []
+    kept: list[PendingSell] = []
+    excluded: list[PendingSell] = []
+    for p in pending:
+        v = review.verdicts.get(p.code)
+        if v is None:
+            kept.append(p)
+            continue
+        verdict = (v.verdict or "").upper()
+        if verdict == "CAUTION" and mode in ("soft", "strict"):
+            if p.orig_qty <= 0:
+                p.orig_qty = p.qty
+            new_qty = max(1, p.qty // 2)
+            if new_qty < p.qty:
+                p.gemini_note = f"AI CAUTION 수량 {p.orig_qty}→{new_qty}"
+                p.qty = new_qty
+                if p.qty >= p.held_qty:
+                    p.step_to = MAX_STEP
+            kept.append(p)
+        elif verdict == "REJECT":
+            p.gemini_note = f"AI REJECT ({v.summary or '보류'})"
+            if mode == "soft":
+                excluded.append(p)
+            else:
+                p.y_excluded = True
+                kept.append(p)
+        else:
+            if verdict == "APPROVE":
+                p.gemini_note = p.gemini_note or "AI APPROVE"
+            kept.append(p)
+    return kept, excluded
+
+
 @dataclass
 class DiagnosisResult:
     items: list[tuple[Holding, SellOpportunity]] = field(default_factory=list)
@@ -126,11 +206,13 @@ class DiagnosisResult:
     blocked: dict[str, str] = field(default_factory=dict)  # 매도 대상이지만 매매 차단된 종목
     satisfied: set[str] = field(default_factory=set)  # 누적 목표 비중까지 이미 매도된 종목 (추가 매도 없음)
     closed: str | None = None
+    deferred_id: str | None = None  # 장외 진단 시 유예 저장 id (deferred_sell)
     markets: dict[str, MarketStatus] = field(default_factory=dict)
     timeout_sec: int = 300
     news: bool = False
     event_check: bool = False  # 재료 소멸(Sell on News) 점검 포함 여부
     review: ReviewResult | None = None  # 승인 대기 주문의 AI 전문가 그룹 검토
+    gemini_excluded: list[PendingSell] = field(default_factory=list)  # soft REJECT 로 pending 제외
     rebalance: RebalancePlan | None = None  # 시황 연동 주식 비중 초과 시 리밸런싱 계획
     run_at: datetime = field(default_factory=datetime.now)
 
@@ -350,13 +432,40 @@ def run_diagnosis(
         _add_rebalance(host, result, holdings)
     from trading.signal_log import record_sell_decisions
 
-    record_sell_decisions("watch_sell" if codes is not None else "auto_sell", result)
+    source = "watch_sell" if codes is not None else "auto_sell"
+    record_sell_decisions(source, result)
     result.closed = market_closed_reason()
     if result.pending and not result.closed:
         if progress:
             progress(f"[auto sell] AI 전문가 그룹 검토 중 ({len(result.pending)}건)")
         result.review = review_orders(_review_items(result), context=_market_context(result.markets))
-        set_pending(result.pending, result.timeout_sec, on_expire)  # 검토가 끝난 뒤 승인 시간을 잰다
+        mode = str(get_auto_sell_settings().get("gemini_action", "soft") or "soft").lower()
+        result.pending, result.gemini_excluded = apply_review_to_pending(
+            result.pending, result.review, mode
+        )
+        if result.pending:
+            try:
+                from trading.auto_gemini import rank_sell_pending
+
+                result.pending = rank_sell_pending(result.pending, progress=progress)
+            except Exception as exc:
+                print(f"[auto_sell] sell-rank SKIP: {exc}", flush=True)
+            if get_auto_sell_settings().get("urgency_sort", True):
+                result.pending = sort_pending_urgency(result.pending)
+            set_pending(result.pending, result.timeout_sec, on_expire)  # 검토가 끝난 뒤 승인 시간을 잰다
+    elif result.pending and result.closed:
+        from trading.deferred_sell import save_deferred
+
+        result.deferred_id = save_deferred(
+            source=source,
+            pending=result.pending,
+            closed_reason=result.closed or "",
+            codes=sorted(codes) if codes is not None else None,
+        )
+        if result.deferred_id and progress:
+            progress(
+                f"장외 진단 완료 · 장 개시 후 승인 대기 등록함 (defer id={result.deferred_id})"
+            )
     return result
 
 
@@ -369,7 +478,10 @@ def _add_rebalance(host: str, result: DiagnosisResult, holdings: list[Holding]) 
         print(f"[auto_sell] 리밸런싱 계획 생략 (잔고 조회 실패): {exc}", flush=True)
         return
     selling = {p.code: p.qty * p.price for p in result.pending}
-    plan = risk_manager().plan_rebalance(portfolio, result.markets, already_selling=selling)
+    score_by = {h.code: opp.top_score for h, opp in result.items}
+    plan = risk_manager().plan_rebalance(
+        portfolio, result.markets, already_selling=selling, score_by_code=score_by
+    )
     result.rebalance = plan
     held = {h.code: h for h in holdings}
     for s in plan.sells:

@@ -147,6 +147,18 @@ def offer_pending(pending: panic_review.PanicPending | None) -> None:
         return
     timeout = get_auto_sell_settings()["confirm_timeout_sec"]
     review = review_orders(panic_review.review_items(pending), context="소속 시장 Panic (투매형) — 패닉 추매 검토")
+    from trading.auto_gemini import apply_review_to_panic
+    from utils.settings import get_auto_buy_settings
+
+    mode = str(get_auto_buy_settings().get("panic_gemini_action", "soft") or "soft")
+    kept, excluded = apply_review_to_panic(pending.orders, review, mode)
+    pending = replace(pending, orders=kept, gemini_excluded=excluded)
+    if not pending.orders:
+        send_message(
+            "패닉 추매 AI soft 제외 후 승인 대상이 없습니다. "
+            + (f"(AI제외 {len(excluded)}건)" if excluded else "")
+        )
+        return
     if panic_review.set_pending(pending, timeout, _on_expire):  # 검토가 끝난 뒤 승인 시간을 잰다
         hint = selection_hint(len(pending.orders), "매수")
         send_message(panic_review.pending_prompt(pending, timeout, review=review, hint=hint))
@@ -177,8 +189,11 @@ def handle_panic_confirmation(text: str) -> bool:
             send_message("승인 시간이 지나 패닉 추매 대기가 이미 취소됐습니다.")
             return True
         chosen, rest = pick(pending.orders, sel)
+        if sel.kind == "all":
+            chosen = [o for o in chosen if not getattr(o, "y_excluded", False)]
+            rest = rest + [o for o in pending.orders if getattr(o, "y_excluded", False)]
         if not chosen:
-            send_message("선택한 번호의 패닉 추매 대기가 없어 전체를 취소했습니다.")
+            send_message("선택한 번호의 패닉 추매 대기가 없거나 y제외만 남아 전체를 취소했습니다.")
             return True
         tail = f" · 나머지 {len(rest)}건 취소 ({', '.join(o.label for o in rest)})" if rest else ""
         send_message(

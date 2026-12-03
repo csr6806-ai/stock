@@ -107,8 +107,15 @@ def handle_sell_confirmation(text: str, *, other_pending: bool = False) -> bool:
             send_message("승인 시간이 지나 매도 대기가 이미 취소됐습니다. auto sell 로 다시 진단해 주세요.")
             return True
         chosen, rest = pick(orders, sel)
+        if sel.kind == "all":
+            blocked = [o for o in chosen if o.y_excluded]
+            chosen = [o for o in chosen if not o.y_excluded]
+            rest = list(rest) + blocked
         if not chosen:
-            send_message("선택한 번호의 매도 대기가 없어 전체를 취소했습니다.")
+            send_message(
+                "선택한 매도가 없습니다."
+                + (" (AI REJECT 종목은 y 전체승인에서 제외 — 번호로 선택)" if rest else "")
+            )
             return True
         names = ", ".join(o.label for o in chosen)
         tail = f" · 나머지 {len(rest)}건 취소 ({', '.join(o.label for o in rest)})" if rest else ""
@@ -310,17 +317,36 @@ def format_diagnosis(result: DiagnosisResult) -> list[str]:
         else:
             lines.append("> 매도 강력 권장·비중 축소 종목이 없습니다. 대기 큐를 종료합니다.")
     elif result.closed:
-        lines += [
-            f"> 매도 대상 {len(result.pending)}건이 있지만 {result.closed}",
-            "* 승인 대기를 만들지 않았습니다. 장 시간에 auto sell 로 다시 진단해 주세요.",
-        ]
+        if result.deferred_id:
+            lines += [
+                f"> 매도 대상 {len(result.pending)}건 · {result.closed}",
+                f"* 장외 진단 유예 저장 (defer id={result.deferred_id}) — 장 개시 후 잔고 재검증 → y/n 승인 대기",
+            ]
+        else:
+            lines += [
+                f"> 매도 대상 {len(result.pending)}건이 있지만 {result.closed}",
+                "* 승인 대기를 만들지 않았습니다. 장 시간에 auto sell 로 다시 진단해 주세요.",
+            ]
     else:
         minutes = result.timeout_sec // 60
         lines.append(f"> 아래 {len(result.pending)}건을 시장가로 매도하시겠습니까?")
         for idx, p in enumerate(result.pending, 1):
-            lines.append(f"{idx}. {p.icon} {p.label} {p.mode} {p.qty:,}주 (보유 {p.held_qty:,}주) — {p.sell_type}")
+            qty_note = ""
+            if p.orig_qty and p.orig_qty != p.qty:
+                qty_note = f" · 조정 {p.orig_qty}→{p.qty}주"
+            elif p.y_excluded:
+                qty_note = " · y제외(번호만)"
+            gem = f" · {p.gemini_note}" if p.gemini_note else ""
+            rank = f" · 순위: {p.rank_note}" if getattr(p, "rank_note", "") else ""
+            urg = f" · U{getattr(p, 'urgency_tier', 4)}"
+            lines.append(
+                f"{idx}. {p.icon} {p.label} {p.mode} {p.qty:,}주 (보유 {p.held_qty:,}주) — {p.sell_type}{qty_note}{gem}{rank}{urg}"
+            )
             if result.review is not None:
                 lines += result.review.lines_for(p.code)
+        if result.gemini_excluded:
+            lines.append(f"* AI REJECT 제외 {len(result.gemini_excluded)}건: "
+                         + ", ".join(f"{p.label}" for p in result.gemini_excluded[:8]))
         if result.review is not None:
             lines.append(result.review.footer())
         lines += [

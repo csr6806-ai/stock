@@ -71,6 +71,7 @@ SYSTEM_PROMPT = """당신은 ai-stock 프로젝트(키움 REST 자동매매 + �
 - recent_code_changes 의 title·summary·details·files 에 이미 반영된 개발 과제는 improve·dev_prompt 에서 다시 구현하지 말고, 후속·검증·확장만 제안한다.
 - pending_code_changes 가 있으면 dev_prompt 에 '먼저 변경이력 기록 확인'보다 구체적 후속 과제를 제안한다 (단순 반복 금지).
 - recent_proposals 의 주제와 겹치지 않게 한다 (같은 문제면 다른 각도·다음 단계로).
+- avoid_history(점검·고도화 제안·고도화 개발·changelog) 에 이미 있는 주제는 반복하지 않는다. 후속만 허용.
 - stats 의 숫자(승률·근거 연결률·기록 건수·제외 행 수 등)를 근거로 왜 오늘 이 과제가 가장 시급한지 짚는다. 데이터에 없는 사실을 지어내지 않는다.
 - stats.trades.records_since 이전 매매에는 근거·성과 기록이 없는 것이 정상이다 (도입 직후 근거 연결 0건·추천 기록 0건은 결함이 아니다).
 - 복기 과제는 세 관점으로 검토: developer(구현 효율·데이터 정합성), trader(매매 엣지 발굴·심리 통제), ai_expert(향후 ML/LLM 학습 데이터 가치). 각 200자 이내.
@@ -206,6 +207,13 @@ def collect_context(
 
     recent_code_changes = changelog.briefing_entries(days=changelog_days, max_entries=changelog_max)
     pending_code_changes = changelog.pending_changes_summary()
+    from utils.elevate_history import collect_avoid_history, evidence_suffix
+
+    avoid_history = collect_avoid_history(
+        history_days=max(history_days, 30),
+        changelog_days=changelog_days,
+        changelog_max=max(changelog_max, 25),
+    )
     context = {
         "today": f"{date.today():%Y-%m-%d (%a)}",
         "implemented": IMPLEMENTED,
@@ -215,6 +223,7 @@ def collect_context(
         "recent_proposals": recent_history(history_days),
         "recent_code_changes": recent_code_changes,
         "pending_code_changes": pending_code_changes,
+        "avoid_history": avoid_history,
     }
     evidence = (
         f"최근 {review_days}일 청산 {len(review.trips)}건"
@@ -227,6 +236,7 @@ def collect_context(
     if recent_code_changes:
         tail = recent_code_changes[-3:]
         evidence += " · 최근 #" + " · #".join(f"{r['id']} {r['title'][:24]}" for r in tail)
+    evidence += evidence_suffix(avoid_history)
     return context, evidence
 
 

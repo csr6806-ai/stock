@@ -62,6 +62,7 @@ USAGE = (
     "  watch groups — 영웅문 관심그룹 목록 + 그룹별 종목 (실시간 조회)\n"
     "  watch group {그룹명} — 그 그룹 종목 리스트·현재가 (예: watch group 관심종목)\n"
     "  watch import {그룹명} — 영웅문 관심그룹 종목을 관심종목에 추가 (예: watch import 지수)\n"
+    "  watch hygiene [그룹명] — Gemini 관심종목 정리 제안 (PRUNE → y 삭제, 주문 없음)\n"
     "[그룹명] 을 붙이면 로컬 관심종목 대신 영웅문 관심그룹을 실시간 조회 (예: watch recm 지수)\n"
     "  watch real [계좌] — 타사 계좌(한투 등) 수동 잔고 실시간 수익률 (watch real 로 사용법)"
 )
@@ -99,6 +100,8 @@ def handle_watch(command: str) -> str:
         return _handle_list(" ".join(arg.split())) if arg.strip() else _handle_groups()
     if sub == "import" and arg.strip():
         return _handle_import(" ".join(arg.split()))
+    if sub in ("hygiene", "hy", "prune"):
+        return _handle_hygiene(" ".join(args) if args else "")
     if sub in ("recm", "analyze", "anal"):
         return _handle_screen(" ".join(args), include_all=sub != "recm", news=news)
     if sub == "buy" and args:
@@ -427,3 +430,24 @@ def _handle_sell(group_query: str, news: bool) -> str:
         + note,
         group_note,
     )
+
+
+def _handle_hygiene(group_query: str) -> str:
+    from trading.watchlist_hygiene import format_hygiene, run_hygiene, set_prune_pending
+    from trading.watchlist_manager import DEFAULT_GROUP
+
+    group = group_query.strip() or DEFAULT_GROUP
+
+    def _job() -> None:
+        try:
+            result = run_hygiene(group, progress=send_message)
+            send_message(format_hygiene(result))
+            if result.prunes and not result.removed and not result.skipped:
+                set_prune_pending(group, result.prunes, 300)
+        except Exception as exc:
+            send_message(f"[watch hygiene] 실패: {exc}")
+
+    busy = start_locked("watchhygiene", _job)
+    if busy:
+        return busy
+    return f"watch hygiene 시작 — 그룹 '{group}' Gemini 정리 제안 (주문 없음)"

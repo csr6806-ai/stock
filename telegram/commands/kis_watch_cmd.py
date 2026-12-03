@@ -1,20 +1,23 @@
-"""kis watch — 로컬 관심종목 + 한투 API (키움 HTS 그룹 제외)."""
+"""kis watch — 로컬 관심종목 + 한투 API (키움 HTS 그룹 제외).
+
+recm/analyze/buy 는 키움 watch 와 같은 4조건 게이트 + watchlist.min_score 를 쓴다.
+(조건·채점: 키움 로그인 시 하이브리드 / 아니면 한투 일봉+KIS 종합점수)
+"""
 
 from __future__ import annotations
 
 import threading
 
-from kis.kis_auto_buy import format_auto_buy_report, run_auto_buy
+from kis.kis_pending_sell import run_sell_diagnosis, set_pending
 from kis.kis_quote import inquire_price
 from kis.kis_session import KisSessionError, is_logged_in
-from kis.kis_stock_score import evaluate_stock_kis
-from kis.kis_total import score_stock_kis
-from telegram.commands.auto_cmd import MIN_BUDGET, parse_amount
-from kis.kis_pending_sell import run_sell_diagnosis, set_pending
-from trading.watchlist_manager import manager as watchlist
-from trading.report_format import section_title
-from utils.stock_lookup import lookup_stock_name
 from kis.kis_symbol import resolve_symbol
+from kis.kis_watch_buy import format_kis_watch_buy_report, run_kis_watch_buy
+from kis.kis_watch_screen import format_kis_watch_analyze, format_kis_watch_recm, screen_watchlist_kis
+from telegram.commands.auto_cmd import MIN_BUDGET, parse_amount
+from trading.report_format import section_title
+from trading.watchlist_manager import manager as watchlist
+from utils.stock_lookup import lookup_stock_name
 
 
 def _gate() -> str | None:
@@ -55,6 +58,7 @@ def handle_kis_watch(command: str) -> str:
         return _sell_diag(arg or None)
     return (
         "kis watch — add/del/list/clear/recm/analyze/buy/sell/real\n"
+        "  kis watch recm/buy — 키움 watch 와 동일 관심종목 4조건 게이트 + watchlist.min_score\n"
         "  kis watch real 한투|삼증 — 타사 잔고 (한투 시세·KIS 채점)\n"
         "  (영웅문 groups/import 는 키움 watch 사용)"
     )
@@ -104,30 +108,41 @@ def _recm() -> str:
     if err:
         return err
     items = watchlist.items()
-    rows = []
-    for it in items:
-        sc = evaluate_stock_kis(it.code, it.name or "")
-        if sc.scored:
-            rows.append((sc.name, sc.total))
-    rows.sort(key=lambda x: x[1], reverse=True)
-    lines = [*section_title(1, "kis watch recm (차트 4항목)")]
-    for i, (nm, pt) in enumerate(rows[:10], 1):
-        lines.append(f"{i}. {nm} — {pt}점")
-    return "\n".join(lines) if rows else "채점 가능 종목 없음"
+    if not items:
+        return "관심종목이 비어 있습니다."
+
+    def _job() -> None:
+        from telegram.tel_send import send_message
+
+        try:
+            screen = screen_watchlist_kis(items, include_all=False, progress=send_message)
+            send_message(format_kis_watch_recm(screen))
+        except Exception as exc:
+            send_message(f"kis watch recm 실패: {exc}")
+
+    threading.Thread(target=_job, daemon=True).start()
+    return f"kis watch recm 시작 — 관심종목 {len(items)} (키움과 동일 4조건 게이트)"
 
 
 def _analyze() -> str:
     err = _gate()
     if err:
         return err
-    lines = [*section_title(1, "kis watch analyze")]
-    for it in watchlist.items():
-        scored = score_stock_kis(it.code, it.name or "")
-        if isinstance(scored, str):
-            lines.append(f"* {it.code} — {scored}")
-        else:
-            lines.append(f"* {scored.data.label} — 종합 {scored.total}점")
-    return "\n".join(lines)
+    items = watchlist.items()
+    if not items:
+        return "관심종목이 비어 있습니다."
+
+    def _job() -> None:
+        from telegram.tel_send import send_message
+
+        try:
+            screen = screen_watchlist_kis(items, include_all=True, progress=send_message)
+            send_message(format_kis_watch_analyze(screen))
+        except Exception as exc:
+            send_message(f"kis watch analyze 실패: {exc}")
+
+    threading.Thread(target=_job, daemon=True).start()
+    return f"kis watch analyze 시작 — {len(items)}종목 (조건 미통과 포함)"
 
 
 def _buy(arg: str) -> str:
@@ -137,21 +152,26 @@ def _buy(arg: str) -> str:
     budget = parse_amount(arg.split()[0])
     if budget is None or budget < MIN_BUDGET:
         return f"예산 {MIN_BUDGET:,}원 이상"
-    codes = [it.code for it in watchlist.items()]
-    if not codes:
+    items = watchlist.items()
+    if not items:
         return "관심종목이 비어 있습니다."
 
     def _job() -> None:
         from telegram.tel_send import send_message
 
         try:
-            res = run_auto_buy(budget, "watch", codes=codes)
-            send_message(format_auto_buy_report(res))
+            res = run_kis_watch_buy(budget, items, progress=send_message)
+            send_message(format_kis_watch_buy_report(res))
         except KisSessionError as exc:
             send_message(f"KIS watch buy 취소: {exc}")
+        except Exception as exc:
+            send_message(f"KIS watch buy 실패: {exc}")
 
     threading.Thread(target=_job, daemon=True).start()
-    return f"kis watch buy 시작 — 예산 {budget:,}원 · 종목 {len(codes)}개"
+    return (
+        f"kis watch buy 시작 — 예산 {budget:,}원 · 종목 {len(items)}개\n"
+        "* 게이트: 키움 watch 동일 4조건 + watchlist.min_score (auto_buy.min_score 미사용)"
+    )
 
 
 def _sell_diag(code: str | None) -> str:

@@ -2,7 +2,7 @@
 
   관심종목 조건검색(watch_screener) 통과 종목을 recmtotal 기준 채점 → 총점 ≥ watchlist.min_score 만 후보
   이후는 auto buy 와 동일한 안전장치를 그대로 쓴다 (trading/auto_buy 함수 재사용):
-    시황 게이트(양 시장 Panic 전면 차단·소속 시장 Panic 차단·Bear 50%, 패닉 추매 검토 포함) · 섹터 나홀로 상승 70%
+    시황 게이트(소속 시장 Panic → 일반 매수 차단·패닉 추매 검토 · Bear 50%) · 섹터 나홀로 상승 70%
     3분할 매수(fractional_manager, 3/3 완료 차단·체결 확인 후 단계 기록) · 계좌 최대 비중 20%(portfolio_manager)
     보유 종목 추매 타당성 검증(물타기 차단) · 블랙리스트·쿨다운·보유 종목 상한 · 진입 필터(entry_guard)
     · 접수 즉시 자동 청산(손절·익절·트레일링) 감시 등록
@@ -23,7 +23,6 @@ from trading.auto_buy import (
     panic_report_lines,
     passes_min_score,
     prepare_panic_pending,
-    review_panic_holdings,
 )
 from trading.signal_log import record_buy_decisions
 from trading.fractional_manager import MAX_STEP, manager as fractional
@@ -73,18 +72,6 @@ def run_watch_buy(
     out = WatchBuyResult(result, registered=len(items), source=source or "등록된 관심종목")
 
     result.markets = get_market_status(host)
-    if result.markets and all(m.panic for m in result.markets.values()):
-        names = "·".join(m.name for m in result.markets.values())
-        if result.panic_mode == "block":
-            result.blocked_all = f"시황 악화({names} 모두 Panic)로 매수를 전면 차단했습니다. 관심종목 분석도 생략합니다."
-            return out
-        result.blocked_all = (
-            f"시황 악화({names} 모두 Panic)로 일반 매수를 전면 차단했습니다. "
-            "관심종목 분석은 생략하고 보유 종목 패닉 추매만 검토합니다."
-        )
-        review_panic_holdings(host, result, progress)
-        prepare_panic_pending(result, cfg["limit_ticks"], "watch buy · 보유 종목")
-        return out
     try:
         portfolio = get_portfolio(host, refresh=True)
     except Exception as exc:

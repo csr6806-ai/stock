@@ -56,9 +56,10 @@ class DecisionMatrixTest(unittest.TestCase):
         self.assertEqual(self.kind(20.0, 99), act.FULL_TAKE)
         self.assertEqual(self.kind(25.0, 30), act.FULL_TAKE)
         self.assertEqual(self.kind(21.0, None), act.FULL_TAKE)
-        self.assertEqual(self.kind(19.9, 59), act.HOLD)
-        self.assertEqual(self.kind(12.0, 75), act.STRONG_HOLD)
-        self.assertEqual(self.kind(12.0, 65), act.HOLD)
+        self.assertEqual(self.kind(19.9, 59), act.PARTIAL_TAKE)
+        self.assertEqual(self.kind(12.0, 75), act.PARTIAL_TAKE)
+        self.assertEqual(self.kind(12.0, 65), act.PARTIAL_TAKE)
+        self.assertEqual(self.kind(7.9, 75), act.STRONG_HOLD)
 
     def test_let_profit_run(self) -> None:
         self.assertEqual(self.kind(0.1, 70), act.STRONG_HOLD)
@@ -102,14 +103,14 @@ class AnalyzeTest(unittest.TestCase):
         self.assertEqual(out.rows[0].action.kind, act.REBOUND_EXIT)
         self.assertEqual(out.rows[1].total_score, None)
         self.assertEqual(out.rows[1].score_note, "수급 데이터 없음")
-        self.assertEqual(out.rows[1].action.kind, act.HOLD)
+        self.assertEqual(out.rows[1].action.kind, act.PARTIAL_TAKE)
         self.assertEqual(out.rows[0].to_dict()["recommended_action"], "반등 시 탈출")
 
 
 class PayloadTest(unittest.TestCase):
     def test_payload_has_actions_and_rules(self) -> None:
         data = pa.analysis_payload(_analysis())
-        self.assertEqual([p["recommended_action"] for p in data["positions"]], ["반등 시 탈출", "강력 보유"])
+        self.assertEqual([p["recommended_action"] for p in data["positions"]], ["반등 시 탈출", "부분 매도 50%"])
         self.assertEqual(data["positions"][0]["total_score"], 45)
         self.assertEqual(data["summary"]["action_counts"]["반등 시 탈출"], 1)
         self.assertEqual((data["rules"]["hard_stop_pct"], data["rules"]["take_profit_pct"]), (-8.0, 20.0))

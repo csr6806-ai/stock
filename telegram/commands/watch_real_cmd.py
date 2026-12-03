@@ -39,13 +39,16 @@ USAGE = (
     "타사 계좌 실시간 관리 (주문 없음 · 키움 현재가로 평가)\n"
     "  watch real — 등록 계좌 목록\n"
     "  watch real {계좌} [noai] — 계좌 정보: 실시간 수익률·비중 + AI 계좌 종합 점검 (예: watch real 한투 · noai 는 AI 생략)\n"
-    "  watch real anal {계좌} — 계좌 분석: 종합 점수 + 수익률 우선 대응 액션 + AI 매매 지시 (예: watch real anal 한투)\n"
+    "  watch real anal {계좌} — 계좌 분석: 점수+액션(부분익절·정체) · 규칙 soft-exit · AI 긴장/사다리 (예: watch real anal 한투)\n"
+    "  watch real {계좌} log [일수] — 당일(기본 1)·N일 jsonl 요약 (스냅샷·펄스·AI)\n"
+    "  watch real {계좌} pulse [건수] — 최근 리스크 펄스 조회 (기본 10)\n"
     "  watch real {계좌} list — 등록 잔고\n"
     "  watch real {계좌} add {종목명|코드} {수량} {평단} — 매수분 추가 (예: watch real 한투 add 삼성전자 182 55722)\n"
     "  watch real {계좌} set {종목명|코드} {수량} {평단} — 수량·평단 덮어쓰기 (예: watch real 한투 set 카카오 500 48000)\n"
     "  watch real {계좌} qty {종목명|코드} {수량} — 수량만 수정·평단 유지 (예: watch real 한투 qty 카카오 400)\n"
     "  watch real {계좌} del {종목명|코드} — 종목 삭제\n"
     "  watch real {계좌} clear — 계좌 삭제\n"
+    "  (한투 실잔고 sync: kis watch real 한투 sync | sync apply)\n"
     "> add 는 병합 · set/qty 는 기존 종목 정정 (set 수량 0 = del)"
 )
 
@@ -72,6 +75,10 @@ def handle_watch_real(rest: str) -> str:
         args = tokens[2:]
         if sub in ("", "noai") and not args:
             return _evaluate(account_query, with_ai=sub != "noai")
+        if sub == "log" and len(args) <= 1:
+            return _log_summary(account_query, args[0] if args else "1")
+        if sub == "pulse" and len(args) <= 1:
+            return _pulse_history(account_query, args[0] if args else "10")
         if sub == "list":
             return _list_text(account_query)
         if sub == "add" and args:
@@ -110,6 +117,26 @@ def _account_or_err(query: str) -> str:
     return account
 
 
+def _log_summary(account_query: str, days_raw: str) -> str:
+    from trading.external_review_log import format_account_log
+
+    account = _account_or_err(account_query)
+    text = str(days_raw).strip().replace("일", "")
+    if not text.isdigit():
+        return f"일수는 숫자로 입력하세요. (입력: {days_raw})\n> 예: watch real {account} log · watch real {account} log 3"
+    return format_account_log(account, days=int(text))
+
+
+def _pulse_history(account_query: str, limit_raw: str) -> str:
+    from trading.external_review_log import format_recent_pulses
+
+    account = _account_or_err(account_query)
+    text = str(limit_raw).strip().replace("건", "")
+    if not text.isdigit():
+        return f"건수는 숫자로 입력하세요. (입력: {limit_raw})\n> 예: watch real {account} pulse · watch real {account} pulse 5"
+    return format_recent_pulses(account, limit=max(1, min(50, int(text))))
+
+
 def _placeholder_job(account: str, placeholder: str, build: Callable[[], str], fail: str) -> Callable[[], None]:
     """임시 메시지를 보내고(message_id 확보) build() 결과로 그 메시지를 수정하는 작업. 임시 메시지 실패 시 새 메시지로 전송."""
 
@@ -144,9 +171,14 @@ def _evaluate(account_query: str, *, with_ai: bool = True) -> str:
     count = len(manager.holdings(account))
 
     def _build() -> str:
+        from trading.watch_real_hooks import after_eval
+
         pf = calculate_external_portfolio(account, host)
         record_external_snapshot(pf)
-        return format_external_account_report(pf, diagnose_portfolio(pf, host=host) if with_ai else None)
+        diagnosis = diagnose_portfolio(pf, host=host) if with_ai else None
+        report = format_external_account_report(pf, diagnosis)
+        after_eval(pf, diagnosis)
+        return report
 
     work = "계좌 정보를 구성하고 AI 종합 점검을 수행 중입니다" if with_ai else "계좌 정보를 구성 중입니다"
     job = _placeholder_job(account, f"[{account}] 실시간 시세를 반영하여 {work}… ({count}종목)", _build, "실시간 평가 실패")
@@ -168,9 +200,25 @@ def _analyze(account_query: str) -> str:
 
     def _build() -> str:
         pf = calculate_external_portfolio(account, host)
-        analysis = analyze_external_account(pf, host, progress=lambda msg: print(f"[watch-real-anal] {msg}", flush=True))
+        def _progress(msg: str) -> None:
+            print(f"[watch-real-anal] {msg}", flush=True)
+            try:
+                from telegram.tel_send import send_message
+
+                send_message(f"[{account}] {msg}")
+            except Exception:
+                pass
+
+        from trading.watch_real_hooks import after_anal
+
+        analysis = analyze_external_account(pf, host, progress=_progress)
         analysis.diagnosis = diagnose_account(analysis)
-        return format_external_analysis_report(analysis)
+        from trading.watch_real_gemini import enrich_watch_real_anal
+
+        enrich_watch_real_anal(analysis, progress=_progress)
+        report = format_external_analysis_report(analysis)
+        after_anal(analysis)
+        return report
 
     job = _placeholder_job(
         account,

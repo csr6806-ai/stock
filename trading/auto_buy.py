@@ -1,10 +1,10 @@
 """auto buy — recmtotal 총점 순위대로 예산을 순차 배정(Cascading)해 매수 + 자동 손절 연동.
 
-  0) 시황 게이트(최우선): KOSPI·KOSDAQ 모두 Panic 이면 조건검색 분석 없이 일반 매수 전면 차단
-     종목 소속 시장이 Panic → 그 종목 일반 매수 차단 · Bear → 그 종목 배정 금액 = 잔액 × 50%
+  0) 시황 게이트(최우선): 종목 소속 시장 Panic → 그 종목 일반 매수 차단 · Bear → 배정 금액 = 잔액 × 50%
      패닉 추매 검토(auto_buy.panic_mode, trading/panic_review.py): block 이 아니면
-       양 시장 Panic → 보유 종목만 패닉 추매 판정 / 한 시장 Panic → 그 시장 종목은 Panic 상한(50점) 전 총점으로
-       min_score 를 보고 차단 대신 패닉 추매 판정 노출. review 는 주문 없음, approve 는 [ADD] 종목만 y 승인 후 주문
+       Panic 시장 종목은 Panic 상한(50점) 전 총점으로 min_score 를 보고 차단 대신 패닉 추매 판정 노출
+       (양 시장 Panic 이어도 조건검색·채점은 진행 · 일반 매수만 종목별로 skip · 추매 검토만)
+       review 는 주문 없음, approve 는 [ADD] 종목만 y 승인 후 주문
      섹터 게이트: Fake Rise → 배정 × 50% · Mega Theme → 배정 × 120% (시황 축소와 곱)
   1) run_total(조건식) 로 수급55%+차트25%+섹터5%+시황5%+유동성5%+재료5% 가중 통합 점수 → 총점 ≥ min_score 만 후보
      news 옵션: AI 뉴스·공시 점수(±30) 가감, 치명적 악재 종목은 0점으로 차단 (리포트에 차단 사유 표시)
@@ -112,6 +112,11 @@ class BuyCandidate:
     stock_total: int = 0  # 차트·수급 본점수(재정규화, Guard용)
     market_adjust: int = 0
     scores: dict = field(default_factory=dict)  # 주문 근거 기록용 종합 점수 구성 (trade_journal.score_columns)
+    gemini_scale: float = 1.0  # CAUTION 시 0.5 등 — cascade 배정액 배율
+    gemini_verdict: str = ""  # APPROVE/CAUTION/REJECT/SKIP
+    tranche_action: str = ""  # CONTINUE/HALF/HALT (AG2)
+    timing_action: str = ""  # OK/WAIT/SCALE (AG4)
+    scale_in_action: str = ""  # CONTINUE/HALF/HALT (AG5)
 
     @property
     def ordered(self) -> bool:
@@ -187,13 +192,20 @@ class AutoBuyResult:
     top_scores: list[tuple[str, int]] = field(default_factory=list)
     ranked: list[BuyCandidate] = field(default_factory=list)
     markets: dict[str, MarketStatus] = field(default_factory=dict)
-    blocked_all: str = ""  # 시황 게이트로 분석 전 전면 차단한 사유
+    blocked_all: str = ""  # 예약 필드(미사용) — 양 시장 Panic 전면 차단은 제거됨
     news: bool = False
     news_blocked: list[str] = field(default_factory=list)  # 치명적 악재로 0점 차단된 종목 (사유 포함)
     portfolio: Portfolio | None = None
     panic_mode: str = "block"
     panic_items: list[PanicItem] = field(default_factory=list)
     panic_pending: PanicPending | None = None  # approve 모드 승인 대기 주문 (텔레그램이 큐 등록)
+    buy_review: object | None = None  # expert_review.ReviewResult (경계 점수 게이트)
+    gemini_gate_summary: str = ""
+    tranche_gate_summary: str = ""  # AG2 분할 회차
+    timing_gate_summary: str = ""  # AG4 고득점 타이밍
+    scale_in_gate_summary: str = ""  # AG5 추매
+    basket_gate_summary: str = ""  # AG3 바스켓 집중
+    basket_gate_lines: list[str] = field(default_factory=list)
     run_at: datetime = field(default_factory=datetime.now)
 
     @property
@@ -273,7 +285,7 @@ def passes_min_score(item: TotalItem, min_score: int, panic_mode: str) -> bool:
 
 
 def review_panic_holdings(host: str, result: AutoBuyResult, progress: Callable[[str], None] | None = None) -> None:
-    """양 시장 Panic: 조건검색 분석 없이 보유 종목 패닉 추매만 판정 (잔고는 portfolio_manager 캐시 경유)."""
+    """보유 종목 패닉 추매만 판정 (잔고는 portfolio_manager 캐시 경유)."""
     try:
         portfolio = get_portfolio(host)
     except Exception as exc:
@@ -344,6 +356,28 @@ def _send_buy(host: str, c: BuyCandidate, strategy: str = STRATEGY_TAG) -> None:
     from trading.trade_log import register_order
     from utils.trade_strategy import strategy_scope
 
+    follow = False
+    qty_before = 0
+    oso_before: frozenset[str] = frozenset()
+    try:
+        from utils.settings import get_auto_buy_settings, get_buy_time_settings
+
+        cfg = get_auto_buy_settings()
+        sec, mode = get_buy_time_settings()
+        follow = (
+            bool(cfg.get("limit_followup", True))
+            and mode != "off"
+            and sec > 0
+            and int(c.order_price or 0) > 0
+        )
+        if follow:
+            from trading.buy_followup import snapshot_before_buy
+
+            qty_before, oso_before = snapshot_before_buy(host, c.code)
+    except Exception as exc:
+        print(f"[auto buy] follow-up 준비 생략: {exc}", flush=True)
+        follow = False
+
     try:
         with strategy_scope(strategy):
             result = guarded_buy(host, c.code, c.qty, c.order_price or None, source=strategy, name=c.name)
@@ -361,6 +395,25 @@ def _send_buy(host: str, c: BuyCandidate, strategy: str = STRATEGY_TAG) -> None:
         scores=c.scores,
     )
     record_entry(c.code)
+    if follow and c.ord_no not in ("", "-"):
+        try:
+            from trading.buy_followup import BuyFollowupJob, schedule_buy_followup
+
+            schedule_buy_followup(
+                BuyFollowupJob(
+                    host=host,
+                    stk_cd=c.code,
+                    stk_nm=c.name or c.code,
+                    ord_no=c.ord_no,
+                    ord_qty=c.qty,
+                    ord_uv=c.order_price or None,
+                    qty_before=qty_before,
+                    oso_keys_before=oso_before,
+                    strategy=strategy,
+                )
+            )
+        except Exception as exc:
+            print(f"[auto buy] follow-up 등록 실패: {exc}", flush=True)
     fractional.register_buy(
         c.code, c.name, c.ord_no, c.qty, to_step=c.next_step, target_budget=c.target_budget, held_before=c.held_qty
     )
@@ -372,7 +425,9 @@ def _send_buy(host: str, c: BuyCandidate, strategy: str = STRATEGY_TAG) -> None:
     c.new_avg, c.new_stop = scale_in_stop(c)
     watched = c.code in auto_stop.registered_codes()
     stop_qty = c.qty if watched else c.held_qty + c.qty  # 감시 중이면 기존 수량에 합산, 아니면 보유 전체를 새로 감시
-    entry = auto_stop.register_stop(c.code, c.name, stop_qty, c.new_stop, c.new_avg, c.ord_no, **exit_kw)
+    entry = auto_stop.register_stop(
+        c.code, c.name, stop_qty, c.new_stop, c.new_avg, c.ord_no, merge_scale_in=watched, **exit_kw
+    )
     c.new_stop, c.tp1, c.tp2 = entry.stop_price, entry.tp1, entry.tp2
 
 
@@ -426,6 +481,12 @@ async def cascade_orders(
             continue
         risk_note = decision.message if decision.allowed < alloc else ""
         alloc = decision.allowed
+        if c.gemini_scale < 1.0:
+            scaled = max(0, int(alloc * c.gemini_scale))
+            if scaled < alloc:
+                note = f"AI CAUTION 배정 {alloc:,}→{scaled:,}원"
+                c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+                alloc = scaled
         c.qty = alloc // c.unit
         if c.qty < 1:
             c.qty = 0
@@ -468,18 +529,6 @@ def run_auto_buy(
     result = AutoBuyResult(budget, cond_seq, cfg["min_score"], news=news, panic_mode=cfg["panic_mode"])
 
     result.markets = get_market_status(host)
-    if result.markets and all(m.panic for m in result.markets.values()):
-        names = "·".join(m.name for m in result.markets.values())
-        if result.panic_mode == "block":
-            result.blocked_all = f"시황 악화({names} 모두 Panic)로 매수를 전면 차단했습니다. 조건검색 분석도 생략합니다."
-            return result
-        result.blocked_all = (
-            f"시황 악화({names} 모두 Panic)로 일반 매수를 전면 차단했습니다. "
-            "조건검색 분석은 생략하고 보유 종목 패닉 추매만 검토합니다."
-        )
-        review_panic_holdings(host, result, progress)
-        prepare_panic_pending(result, cfg["limit_ticks"], "auto buy · 보유 종목")
-        return result
 
     try:
         portfolio = get_portfolio(host, refresh=True)
@@ -501,14 +550,90 @@ def run_auto_buy(
         log_source=None,
     )
     result.cond_seq = cond_key
-    _buy_from_total(host, budget, cfg, result, total.ranked, total.news_blocked, portfolio, STRATEGY_TAG)
+    _buy_from_total(
+        host, budget, cfg, result, total.ranked, total.news_blocked, portfolio, STRATEGY_TAG, progress=progress
+    )
     record_buy_decisions("auto_buy", total.ranked, result.ranked, cfg["min_score"])
     return result
 
 
+def apply_buy_gemini_gate(
+    result: AutoBuyResult, cfg: dict, progress: Callable[[str], None] | None = None
+) -> None:
+    """경계 점수대(min_score~gemini_band_max) Gemini 게이트. auto_place_above 이상은 패스."""
+    from trading.expert_review import SIDE_BUY, ReviewItem, review_orders
+
+    gate = str(cfg.get("gemini_gate", "confirm") or "off").lower()
+    if gate == "off":
+        return
+    band_max = int(cfg.get("gemini_band_max", 64))
+    place_above = int(cfg.get("auto_place_above", 65))
+    min_score = int(result.min_score)
+    gated = [
+        c
+        for c in result.ranked
+        if not c.skip and min_score <= int(c.score) <= band_max and int(c.score) < place_above
+    ]
+    if not gated:
+        result.gemini_gate_summary = f"게이트 {gate}: 경계 점수 대상 없음 ({min_score}~{band_max})"
+        return
+    if progress:
+        progress(f"[auto buy] AI 매수 게이트 검토 중 ({len(gated)}종목 · {min_score}~{band_max}점)")
+    items = [
+        ReviewItem(
+            key=c.code,
+            label=f"{c.name}({c.code})",
+            side=SIDE_BUY,
+            order=f"총점 {c.score} · 수급{c.sd_score} · 차트{c.chart_score} · {c.label}",
+            evidence=[
+                f"총점 {c.score} (매수하한 {min_score} · 자동통과 {place_above}↑)",
+                f"수급 {c.sd_score} · 차트 {c.chart_score}",
+                f"시황비중 {c.budget_pct}%",
+            ],
+        )
+        for c in gated
+    ]
+    context = " · ".join(
+        f"{m.name} {m.state}" for m in (result.markets or {}).values()
+    ) or "시황 정보 없음"
+    review = review_orders(items, context=context)
+    result.buy_review = review
+    if review.skipped:
+        result.gemini_gate_summary = f"게이트 SKIP — {review.skipped} (전원 cascade)"
+        return
+    approved = caution = rejected = 0
+    for c in gated:
+        v = review.verdicts.get(c.code)
+        if v is None:
+            c.gemini_verdict = "MISS"
+            continue
+        c.gemini_verdict = v.verdict
+        if gate == "advisory":
+            continue
+        # confirm
+        if v.verdict == "APPROVE":
+            approved += 1
+        elif v.verdict == "CAUTION":
+            caution += 1
+            c.gemini_scale = 0.5
+        elif v.verdict == "REJECT":
+            rejected += 1
+            c.skip = f"AI REJECT — {v.summary or '보류 권고'}"
+            c.qty = 0
+    if gate == "advisory":
+        result.gemini_gate_summary = (
+            f"게이트 advisory · 검토 {len(gated)}종목 (표시만 · 전원 주문 진행)"
+        )
+    else:
+        result.gemini_gate_summary = (
+            f"게이트 confirm · 경계 {len(gated)}종목 → APPROVE {approved} · "
+            f"CAUTION½ {caution} · REJECT {rejected}"
+        )
+
+
 def _buy_from_total(
     host: str, budget: int, cfg: dict, result: AutoBuyResult, items: list[TotalItem], news_blocked: list[TotalItem],
-    portfolio: Portfolio, strategy: str,
+    portfolio: Portfolio, strategy: str, progress: Callable[[str], None] | None = None,
 ) -> None:
     """채점 결과 → 기준 이상 순위 → 필터 → 예수금 확인 → 순차 배정 주문 (auto buy · watch buy 공용)."""
     label = "auto buy" if strategy == STRATEGY_TAG else "watch buy"
@@ -528,6 +653,10 @@ def _buy_from_total(
     closed = market_closed_reason()
     if closed:
         raise AutoBuyError(f"분석 중 장이 마감됐습니다. {closed}")
+    apply_buy_gemini_gate(result, cfg, progress=progress)
+    from trading.auto_gemini import enrich_auto_buy_gemini
+
+    enrich_auto_buy_gemini(result, portfolio, cfg, progress=progress)
     result.deposit = check_deposit(host, budget)
     asyncio.run(cascade_orders(host, result.ranked, budget, cfg["limit_ticks"], portfolio, strategy))
     prepare_panic_pending(result, cfg["limit_ticks"], label)
@@ -689,6 +818,19 @@ def format_report(result: AutoBuyResult) -> str:
     if failed:
         target += f" / 실패 {len(failed)}"
     lines.append(target)
+    if result.gemini_gate_summary:
+        lines.append(f"* AI 매수 게이트: {result.gemini_gate_summary}")
+    if result.tranche_gate_summary:
+        lines.append(f"* AI 분할회차: {result.tranche_gate_summary}")
+    if result.timing_gate_summary:
+        lines.append(f"* AI 고득점타이밍: {result.timing_gate_summary}")
+    if result.scale_in_gate_summary:
+        lines.append(f"* AI 추매게이트: {result.scale_in_gate_summary}")
+    if result.basket_gate_summary:
+        lines.append(f"* AI 바스켓게이트: {result.basket_gate_summary}")
+    for bl in (result.basket_gate_lines or [])[:4]:
+        if bl and bl not in (result.basket_gate_summary or ""):
+            lines.append(f"  - {bl}")
     lines.append(
         f"* 평가 비중: {weights_text()}"
         + (" + AI 뉴스" if result.news else "")

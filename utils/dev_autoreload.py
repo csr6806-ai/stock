@@ -53,6 +53,9 @@ def _python_syntax_ok(changed: list[str]) -> tuple[bool, str]:
         if not rel.endswith(".py"):
             continue
         path = ROOT / rel
+        if not path.is_file():
+            # 삭제·이동된 파일은 구문 검사 대상이 아님 (재기동 보류 원인 방지)
+            continue
         try:
             source = path.read_text(encoding="utf-8")
         except OSError as exc:

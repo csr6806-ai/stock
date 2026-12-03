@@ -77,7 +77,9 @@
     "equity_neutral_pct": 70.0,
     "equity_bear_pct": 30.0,
     "rebalance_enabled": true,
-    "rebalance_min_excess_pct": 2.0
+    "rebalance_min_excess_pct": 2.0,
+    "rebalance_protect_score": 60,
+    "rebalance_protect_return_pct": -3.0
   },
   "expert_review": {
     "enabled": true,
@@ -92,9 +94,13 @@
     "rebound_exit_ratio": 0.5,
     "final_floor_buffer_pct": 5.0,
     "take_profit_pct": 20.0,
+    "partial_take_pct": 8.0,
     "exit_score": 60,
     "hold_score": 70,
-    "partial_sell_ratio": 0.5
+    "partial_sell_ratio": 0.5,
+    "stagnant_exit": true,
+    "stagnant_days": 5,
+    "stagnant_max_return_pct": 1.0
   },
   "portfolio_advisor": {
     "enabled": true,
@@ -102,14 +108,32 @@
     "total_timeout_sec": 150,
     "thinking_level": "low",
     "loss_deadline_pct": -15,
-    "concentration_pct": 20
+    "concentration_pct": 20,
+    "soft_exit_pending": "checklist",
+    "soft_exit_timeout_sec": 300,
+    "soft_exit_rule_seed": true,
+    "soft_exit_urgency_sort": true,
+    "soft_exit_rank": "advisory",
+    "action_tension": "advisory",
+    "winner_ladder": "advisory",
+    "winner_ladder_min_pct": 8
   },
   "auto_buy": {
     "cond_seq": "0",
-    "min_score": 60,
+    "min_score": 50,
     "max_stocks": 30,
     "limit_ticks": 2,
-    "panic_mode": "review"
+    "panic_mode": "review",
+    "gemini_gate": "confirm",
+    "gemini_band_max": 64,
+    "auto_place_above": 65,
+    "panic_gemini_action": "soft",
+    "tranche_gemini": "confirm",
+    "basket_gate": "confirm",
+    "buy_concentration_warn_pct": 40,
+    "buy_timing": "confirm",
+    "scale_in_gemini": "confirm",
+    "limit_followup": true
   },
   "login_renewal": {
     "enabled": true,
@@ -127,7 +151,21 @@
     "schedule": ["09:15", "10:30", "13:30", "14:50"],
     "loss_zone_pct": -3.0,
     "time_stop_days": 5,
-    "time_stop_max_return_pct": 1.0
+    "time_stop_max_return_pct": 1.0,
+    "defer_when_closed": true,
+    "defer_ttl_hours": 18,
+    "defer_rediagnose": true,
+    "defer_invalidate_pct": 3.0,
+    "gemini_action": "soft",
+    "sell_rank": "advisory",
+    "urgency_sort": true
+  },
+  "auto_position_advisor": {
+    "enabled": true,
+    "schedule": ["11:00", "14:00"],
+    "timeout_sec": 60,
+    "total_timeout_sec": 150,
+    "thinking_level": "low"
   },
   "exit_policy": {
     "cover_all_holdings": true,
@@ -136,6 +174,7 @@
     "stop_max_pct": 6.0,
     "hard_floor_pct": 8.0,
     "final_take_pct": 20.0,
+    "final_take_mode": "partial_trail",
     "tp1_atr_mult": 1.5,
     "tp1_min_pct": 3.0,
     "tp2_atr_mult": 3.0,
@@ -183,14 +222,28 @@
   },
   "watch_real_schedule": {
     "enabled": true,
+    "mode": "eval",
+    "account_modes": {
+      "한투": "anal",
+      "삼증": "eval"
+    },
     "accounts": {
       "한투": ["10:00", "12:00", "14:00"],
       "삼증": ["11:00", "13:00", "15:00"]
     }
   },
+  "watch_real_log": {
+    "intraday_jsonl": true,
+    "advisor_jsonl": true,
+    "pulse_jsonl": true,
+    "score_delta_log": 5,
+    "eod_digest": true,
+    "eod_digest_time": "15:40"
+  },
   "elevate_cycle": {
     "enabled": false,
-    "interval_min": 15,
+    "lane_mode": "trading",
+    "interval_min": 10,
     "weekends": true,
     "review_days": 30,
     "history_days": 14,
@@ -212,9 +265,32 @@
     "total_timeout_sec": 240,
     "thinking_level": "medium"
   },
+  "recmtotal": {
+    "gemini_cio": "advisory",
+    "cio_top_n": 5,
+    "basket_advisory": true,
+    "concentration_warn_pct": 40,
+    "component_critique": "advisory",
+    "border_band": 5,
+    "critique_extra_n": 5,
+    "entry_timing": "advisory",
+    "timing_top_n": 5,
+    "book_conflict": "advisory",
+    "plan_rr": "advisory",
+    "plan_top_n": 3,
+    "scale_operability": true,
+    "rule_entry_filter": true,
+    "chase_gap_pct": 4.0,
+    "min_plan_rr": 1.5
+  },
   "watchlist": {
     "min_score": 60,
-    "top_n": 3
+    "top_n": 3,
+    "gemini_cio": "advisory",
+    "cio_top_n": 5,
+    "hygiene": "propose",
+    "hygiene_max_names": 40,
+    "prune_below_score": 40
   },
   "us_watchlist": {
     "min_score": 60,

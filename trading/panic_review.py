@@ -259,6 +259,9 @@ class PanicOrder:
     stop_label: str
     held: bool
     price: int  # 판정 시점 현재가
+    gemini_note: str = ""
+    y_excluded: bool = False  # strict REJECT — y 전체 승인에서 제외, 번호만
+    orig_budget_pct: int = 0  # CAUTION 전 배정%
 
     @property
     def label(self) -> str:
@@ -271,6 +274,7 @@ class PanicPending:
     budget: int  # 승인 시 사용할 잔액 (auto buy 예산 − 일반 매수 집행액)
     limit_ticks: int
     source: str = "auto buy"
+    gemini_excluded: list[PanicOrder] = field(default_factory=list)
 
 
 _pending_lock = threading.Lock()
@@ -381,11 +385,18 @@ def pending_prompt(pending: PanicPending, timeout_sec: int, *, review=None, hint
     lines = [f"[패닉 추매 승인 대기] ({pending.source} · 잔액 {pending.budget:,}원)"]
     for idx, o in enumerate(pending.orders, 1):
         kind = "추매" if o.held else "저가 매수"
+        y_tag = " · y제외(번호만)" if o.y_excluded else ""
+        note = f" · {o.gemini_note}" if o.gemini_note else ""
         lines.append(
-            f"{idx}. {o.label} {kind} — 배정 {o.budget_pct}% · 판정가 {o.price:,}원 · 손절가 {o.stop:,}원 ({o.stop_label})"
+            f"{idx}. {o.label} {kind} — 배정 {o.budget_pct}% · 판정가 {o.price:,}원 · "
+            f"손절가 {o.stop:,}원 ({o.stop_label}){note}{y_tag}"
         )
         if review is not None:
             lines += review.lines_for(o.code)
+    if pending.gemini_excluded:
+        lines.append("* AI제외 (soft REJECT):")
+        for o in pending.gemini_excluded:
+            lines.append(f"  - {o.label}: {o.gemini_note or 'REJECT'}")
     if review is not None:
         lines.append(review.footer())
     lines.append(hint or "* 매수: [ y ] / 취소: [ n ]")

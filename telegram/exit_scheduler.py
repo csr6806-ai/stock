@@ -5,10 +5,12 @@
                                                    (재료 소멸 보유 종목 → 최소 1/3 비중 축소 승인 대기)
   recm_perf_time(기본 16:10)                      : recm_log.csv · review/signal_log.csv 의 5·10·20거래일 수익률(ret5/10/20) 채우기
   daily_briefing.time(기본 10:00)                 : AI 시스템 점검 브리핑 (telegram/daily_reviewer.py, 로그인 불필요)
-  watch_real_schedule.accounts                    : 타사 계좌 정기 점검 — watch real {계좌} 자동 실행
-                                                   (기본 한투 10:00·12:00·14:00 · 삼증 11:00·13:00·15:00)
+  watch_real_schedule.accounts                    : 타사 계좌 정기 점검 — mode=eval|anal (account_modes)
+                                                   (기본 한투 anal 10:00·12:00·14:00 · 삼증 eval 11:00·13:00·15:00)
+  watch_real_log.eod_digest_time(기본 15:40)      : 당일 snapshots·pulse·advisor EOD 다이제스트 TG
+  deferred_sells (장 개시 1회)                    : 장외 watch/auto sell 유예 → 잔고 재검증 후 y/n 승인 대기
   git_sync.time(기본 00:00, 주말 포함 매일)        : GitHub 자동 업로드 (utils/git_sync.py) — 변경 있을 때만 커밋·푸시·알림
-  elevate_cycle(기본 OFF, interval 15분)           : 고도화 승인 사이클 — 제안 후 y 승인 시 Gemini 패치 (telegram/elevate_*.py)
+  elevate_cycle(기본 OFF, interval 10분)           : 고도화 승인 사이클 — 제안 후 y 승인 시 Gemini 패치 (telegram/elevate_*.py)
 매도 진단·성과 갱신·타사 계좌 점검은 로그인 세션이 없거나 장 시간(mkhr)이 아니면 그 회차는 건너뛴다.
 """
 
@@ -19,11 +21,13 @@ from datetime import datetime
 
 from telegram.tel_send import send_message
 from utils.settings import (
+    get_auto_position_advisor,
     get_auto_sell_settings,
     get_daily_briefing,
     get_git_sync_time,
     get_recm_perf_time,
-    get_watch_real_schedule,
+    get_watch_real_jobs,
+    get_watch_real_log,
 )
 
 _stop_event = threading.Event()
@@ -86,11 +90,41 @@ def _run_signal_perf(host: str) -> None:
         send_message(f"[복기 성과 자동 갱신] 종합 점수·대응 액션 5·10·20거래일 수익률 {filled}칸 채움 (복기 로 확인)")
 
 
-def _run_watch_real(account: str, hhmm: str) -> None:
-    """타사 계좌 정기 점검 — watch real / kis watch real (한투·삼증 + KIS 세션)."""
+def _run_auto_position_review() -> None:
+    """키움 auto 보유 Gemini 리뷰 (주문 없음)."""
+    host = _logged_in_host()
+    if not host:
+        print("[exit_scheduler] auto review 건너뜀 (로그인 아님)", flush=True)
+        return
+    try:
+        from trading.auto_position_advisor import run_review
+
+        text = run_review(host).format()
+        send_message(text)
+        print(f"[exit_scheduler] auto review\n{text}", flush=True)
+    except Exception as exc:
+        print(f"[exit_scheduler] auto review 실패: {exc}", flush=True)
+
+
+def _run_watch_real_eod() -> None:
+    """장후 watch real jsonl 다이제스트 (로그인 불필요)."""
+    try:
+        from trading.external_review_log import format_day_digest
+
+        text = format_day_digest()
+        send_message(text)
+        print(f"[exit_scheduler] watch real EOD digest\n{text}", flush=True)
+    except Exception as exc:
+        print(f"[exit_scheduler] watch real EOD 실패: {exc}", flush=True)
+
+
+def _run_watch_real(account: str, hhmm: str, mode: str = "eval") -> None:
+    """타사 계좌 정기 점검 — mode=eval|anal. watch real / kis watch real."""
     from telegram.commands.watch_real_cmd import handle_watch_real
     from utils.market_hours import is_market_open
 
+    mode = mode if mode in ("eval", "anal") else "eval"
+    cmd_tail = f"anal {account}" if mode == "anal" else account
     use_kis = account in ("한투", "삼증")
     if use_kis:
         try:
@@ -104,21 +138,31 @@ def _run_watch_real(account: str, hhmm: str) -> None:
         if not is_market_open():
             print(f"[exit_scheduler] {hhmm} 타사 계좌({account}) KIS 점검 건너뜀 (장 시간 아님)", flush=True)
             return
+        # 한투: 실잔고↔JSON 드리프트만 안내 (apply 금지)
+        if account.replace(" ", "") == "한투":
+            try:
+                from kis.kis_external_sync import check_drift, format_diff_report
+
+                diffs = check_drift("한투")
+                if diffs:
+                    send_message(format_diff_report("한투", diffs, applied=False))
+            except Exception as exc:
+                print(f"[exit_scheduler] 한투 sync drift: {exc}", flush=True)
         from telegram.commands.kis_watch_real_cmd import handle_kis_watch_real
 
-        print(f"[exit_scheduler] {hhmm} 타사 계좌 정기 점검: kis watch real {account}", flush=True)
-        reply = handle_kis_watch_real(account)
+        print(f"[exit_scheduler] {hhmm} 타사 계좌 정기 점검({mode}): kis watch real {cmd_tail}", flush=True)
+        reply = handle_kis_watch_real(cmd_tail)
         if reply:
-            send_message(f"[정기 계좌 점검 {hhmm} · KIS · {account}] {reply}")
+            send_message(f"[정기 계좌 점검 {hhmm} · KIS · {mode} · {account}] {reply}")
         return
 
     if not _logged_in_host() or not is_market_open():
         print(f"[exit_scheduler] {hhmm} 타사 계좌 정기 점검({account}) 건너뜀 (로그인·장 시간 아님)", flush=True)
         return
-    print(f"[exit_scheduler] {hhmm} 타사 계좌 정기 점검: watch real {account}", flush=True)
-    reply = handle_watch_real(account)
+    print(f"[exit_scheduler] {hhmm} 타사 계좌 정기 점검({mode}): watch real {cmd_tail}", flush=True)
+    reply = handle_watch_real(cmd_tail)
     if reply:
-        send_message(f"[정기 계좌 점검 {hhmm} · {account}] {reply}")
+        send_message(f"[정기 계좌 점검 {hhmm} · {mode} · {account}] {reply}")
 
 
 def _run_git_sync() -> None:
@@ -150,20 +194,35 @@ def _loop() -> None:
             sell_cfg = get_auto_sell_settings()
             schedule = sell_cfg["schedule"] if weekday and sell_cfg.get("enabled", True) else []
             perf_time = get_recm_perf_time() if weekday else ""
-            real_schedule = get_watch_real_schedule() if weekday else {}
+            real_jobs = get_watch_real_jobs() if weekday else []
+            wr_log = get_watch_real_log() if weekday else {}
+            auto_adv = get_auto_position_advisor() if weekday else {}
             briefing = get_daily_briefing()
             git_time = get_git_sync_time()
         except Exception as exc:
             print(f"[exit_scheduler] 설정 읽기 실패: {exc}", flush=True)
-            schedule, perf_time, real_schedule, briefing, git_time = [], "", {}, {}, ""
+            schedule, perf_time, real_jobs, wr_log, auto_adv, briefing, git_time = (
+                [],
+                "",
+                [],
+                {},
+                {},
+                {},
+                "",
+            )
         jobs = [(t, "sell", _run_sell_diagnosis, (t,)) for t in schedule]
         jobs += [
-            (t, f"real-{account}", _run_watch_real, (account, t))
-            for account, times in real_schedule.items()
-            for t in times
+            (t, f"real-{account}-{mode}", _run_watch_real, (account, t, mode))
+            for account, t, mode in real_jobs
         ]
         if perf_time:
             jobs.append((perf_time, "perf", _run_recm_perf, ()))
+        eod_time = str((wr_log or {}).get("eod_digest_time") or "").strip()
+        if weekday and (wr_log or {}).get("eod_digest", True) and eod_time:
+            jobs.append((eod_time, "real-eod", _run_watch_real_eod, ()))
+        if weekday and (auto_adv or {}).get("enabled", True):
+            for t in (auto_adv or {}).get("schedule") or []:
+                jobs.append((str(t), f"auto-adv-{t}", _run_auto_position_review, ()))
         if briefing.get("enabled") and briefing.get("time") and (weekday or briefing.get("weekends", True)):
             jobs.append((str(briefing["time"]), "briefing", _run_daily_briefing, ()))
         if git_time:
@@ -173,6 +232,24 @@ def _loop() -> None:
             if hhmm == at and key not in _done:
                 _done.add(key)
                 threading.Thread(target=fn, args=args, name=f"exit-{kind}", daemon=True).start()
+        # 장 개시 직후: 유예된 watch sell 승인 대기 활성화 (하루 1회)
+        try:
+            from utils.market_hours import is_market_open
+            from trading.deferred_sell import activate_deferred_sells
+
+            defer_key = f"{today} defer-sell"
+            if weekday and is_market_open() and defer_key not in _done:
+                _done.add(defer_key)
+                host = _logged_in_host()
+                if host:
+                    threading.Thread(
+                        target=activate_deferred_sells,
+                        args=(host,),
+                        name="exit-defer-sell",
+                        daemon=True,
+                    ).start()
+        except Exception as exc:
+            print(f"[exit_scheduler] defer sell: {exc}", flush=True)
         try:
             from telegram.elevate_scheduler import tick as elevate_tick
 

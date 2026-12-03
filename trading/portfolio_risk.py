@@ -23,9 +23,10 @@
 [리밸런싱 — plan_rebalance] 실행 흐름
   1) 시황 점수 → 한도 % → 목표 주식액 = 총자산 × 한도
   2) 초과액 = 주식 평가액 − 목표 − (이미 매도 대기 중인 금액). 총자산의 rebalance_min_excess_pct(2%) 미만이면 무시
-  3) 보유 종목을 수익률 낮은 순(같으면 평가금액 큰 순)으로 정렬, 이미 매도 대기 중인 종목은 건너뜀
-  4) 종목마다 매도 수량 = min(보유 수량, ⌈남은 초과액 ÷ 현재가⌉) → 남은 초과액에서 차감, 0 이하가 되면 종료
-  5) auto sell 진단(정기 스케줄 포함)이 이 계획을 승인 대기 목록에 함께 올림 → y/번호 승인 후 시장가 매도
+  3) 점수≥rebalance_protect_score 이고 수익률>rebalance_protect_return_pct 인 우량 보유는 제외
+  4) 나머지: 점수 낮은 순 → 수익률 낮은 순 → 평가금 큰 순. 이미 매도 대기 종목 건너뜀
+  5) 종목마다 매도 수량 = min(보유, ⌈남은 초과액 ÷ 현재가⌉) → 차감
+  6) auto sell 진단이 승인 대기 목록에 올림 → y/번호 승인 후 시장가 매도
 
 [로그] logs/portfolio_risk.log (기각·축소 WARNING · 통과 INFO) + 콘솔.
        텔레그램에는 auto buy 리포트·수동 buy 응답·auto sell 승인 목록에 '[Risk]'·'[Market]' 사유가 표시된다.
@@ -293,9 +294,14 @@ class PortfolioRiskManager:
         markets: dict[str, Any],
         *,
         already_selling: dict[str, int] | None = None,
+        score_by_code: dict[str, int] | None = None,
     ) -> RebalancePlan:
-        """시황 한도를 넘는 주식 평가액을 수익률 하위 종목부터 순차 매도하는 계획 (주문은 내지 않음)."""
+        """시황 한도를 넘는 주식 평가액을 점수·수익률 하위 종목부터 순차 매도 (주문 없음).
+
+        score_by_code: 종목별 매도진단 점수. rebalance_protect_score↑ & 수익률 양호면 보호(스킵).
+        """
         already_selling = already_selling or {}
+        score_by_code = score_by_code or {}
         assets, equity = portfolio.market_assets, portfolio.equity_value
         limit = self.exposure_limit(portfolio, markets)
         target = int(assets * limit.limit_pct / 100)
@@ -305,16 +311,39 @@ class PortfolioRiskManager:
             return plan
         if excess < assets * float(self.cfg["rebalance_min_excess_pct"]) / 100:
             return plan
+        protect_score = int(self.cfg.get("rebalance_protect_score", 60))
+        protect_ret_pct = float(self.cfg.get("rebalance_protect_return_pct", -3.0))
+        protect_ret_bp = int(protect_ret_pct * 100)
         remaining = excess
-        for p in sorted(portfolio.positions.values(), key=_liquidation_key):
-            if remaining <= 0:
-                break
+        candidates = []
+        for p in portfolio.positions.values():
             if p.code in already_selling or p.price <= 0 or p.qty <= 0:
                 continue
+            score = int(score_by_code.get(p.code, 0))
+            ret_bp = p.return_bp
+            if (
+                score >= protect_score
+                and ret_bp is not None
+                and ret_bp > protect_ret_bp
+            ):
+                continue  # 우량·양호 보유 보호
+            candidates.append(p)
+        candidates.sort(key=lambda p: _liquidation_key(p, score_by_code.get(p.code, 0)))
+        for p in candidates:
+            if remaining <= 0:
+                break
             qty = min(p.qty, math.ceil(remaining / p.price))
+            score = int(score_by_code.get(p.code, 0))
             ret = "수익률 미확인" if p.return_bp is None else f"수익률 {p.return_bp / 100:+.2f}%"
             plan.sells.append(
-                RebalanceSell(p.code, p.name, qty, p.price, p.return_bp, f"현금 비중 리밸런싱 ({ret} 하위 순)")
+                RebalanceSell(
+                    p.code,
+                    p.name,
+                    qty,
+                    p.price,
+                    p.return_bp,
+                    f"현금 비중 리밸런싱 ({ret} · 점수 {score} 하위 순)",
+                )
             )
             remaining -= qty * p.price
         _emit(
@@ -324,10 +353,10 @@ class PortfolioRiskManager:
         return plan
 
 
-def _liquidation_key(p: Position) -> tuple:
-    """청산 우선순위: 수익률 낮은 순 (미확인은 맨 뒤), 같으면 평가금액 큰 순."""
+def _liquidation_key(p: Position, score: int = 0) -> tuple:
+    """청산 우선순위: 점수 낮은 순 → 수익률 낮은 순 → 평가금 큰 순."""
     ret = p.return_bp if p.return_bp is not None else 10**9
-    return (ret, -p.evaluation)
+    return (int(score), ret, -p.evaluation)
 
 
 def risk_manager() -> PortfolioRiskManager:

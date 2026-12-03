@@ -1,6 +1,8 @@
 """auto 명령 — recmtotal 기준 자동 매수 + 자동 손절.
 
-  auto buy {투자금액} [조건식번호] [news]  recmtotal 총점 60점↑ 종목을 순위대로 예산 순차 매수, 접수 즉시 손절가 감시 등록
+  auto buy {투자금액} [조건식번호] [news]  recmtotal 총점 min_score↑ 종목을 순위대로 예산 순차 매수, 접수 즉시 손절가 감시 등록
+  auto score [점수]                        종합 점수 매수 하한 조회·변경 (auto_buy.min_score, 0~100)
+  auto review                              보유 auto 포지션 Gemini 장중 리뷰 (주문 없음)
   auto sell [종목코드|종목명] [news]       매도 관점 종합 점수 진단 → 70점 이상 종목 승인(y) 후 시장가 매도 (sell_cmd)
   auto list                                자동 손절 감시 중인 종목
   auto del {종목코드}                      감시 해제 (보유 주식은 그대로)
@@ -21,14 +23,17 @@ from trading.fractional_manager import MAX_STEP, badge, manager as fractional
 from telegram.commands.sell_cmd import handle_auto_sell
 from utils import session
 from utils.condition_names import condition_label
-from utils.settings import get_auto_buy_settings
+from utils.settings import get_auto_buy_settings, set_auto_buy_min_score
 
 MIN_BUDGET = 10_000
 
 USAGE = (
     "사용법:\n"
-    "  auto buy {투자금액} [조건식번호] [news] — recmtotal 총점 60점 이상 종목을 점수 순위대로 3분할 매수\n"
-    "    예: auto buy 1000000 · auto buy 1000000 0,1,2 (복수 조건 합집합) · auto buy 1000000 news\n"
+    "  auto buy {투자금액} [조건식번호] [news] — recmtotal 총점 매수하한↑ 종목을 점수 순위대로 3분할 매수\n"
+    "    (Gemini 게이트 + 지정가 follow-up(buy_time) · 매도 U티어 정렬 · 리밸런스 우량보호)\n"
+    "    예: auto buy 1000000 · auto buy 1000000 0 1 2 (복수 조건 합집합, 콤마도 가능) · auto buy 1000000 news\n"
+    "  auto score — 종합 점수 매수 하한 조회 · auto score {0~100} — 변경 (예: auto score 50)\n"
+    "  auto review — 보유 포지션 Gemini 장중 리뷰 (주문 없음 · 스케줄 auto_position_advisor)\n"
     "  auto sell [종목코드|종목명] [news] — 매도 종합 점수 진단, 70점 이상은 y 승인 후 시장가 매도 (생략 시 전체)\n"
     "  news — AI 뉴스·공시 반영 (buy: 총점 ±30·치명적 악재 차단 / sell: 악재 점수만큼 위험 가산)\n"
     "  auto list — 자동 손절 감시 종목\n"
@@ -47,6 +52,10 @@ def handle_auto(command: str) -> str:
     sub = parts[1].lower() if len(parts) > 1 else ""
     if sub == "buy":
         return _handle_buy(parts[2:], news)
+    if sub in ("score", "min", "minscore", "min_score") and len(parts) <= 3:
+        return _handle_score(parts[2] if len(parts) == 3 else None)
+    if sub in ("review", "adv", "advisor") and len(parts) == 2:
+        return _handle_review()
     if sub == "sell" and len(parts) <= 3:
         return handle_auto_sell(parts[2] if len(parts) == 3 else None, news=news)
     if sub == "list" and len(parts) == 2:
@@ -60,8 +69,45 @@ def handle_auto(command: str) -> str:
     return USAGE
 
 
+def _handle_score(raw: str | None) -> str:
+    """auto score — 조회 / auto score 50 — 매수 하한 변경."""
+    current = get_auto_buy_settings()["min_score"]
+    if raw is None or not str(raw).strip():
+        return (
+            f"auto buy 종합 점수 매수 하한: {current}점\n"
+            f"> 변경: auto score {{0~100}} (예: auto score 50) · settings.json auto_buy.min_score"
+        )
+    text = str(raw).strip().replace("점", "")
+    if not text.isdigit():
+        return f"점수는 0~100 정수로 입력하세요. (입력: {raw})\n> 예: auto score 50"
+    try:
+        after = set_auto_buy_min_score(int(text))
+    except ValueError as exc:
+        return f"[ERR] {exc}\n> 예: auto score 50"
+    return f"auto buy 매수 하한 변경: {current}점 → {after}점 (즉시 반영)"
+
+
+def _handle_review() -> str:
+    host = session.get_host_url()
+    if not host or not session.get_token():
+        return "로그인이 필요합니다."
+
+    def _job() -> None:
+        try:
+            from trading.auto_position_advisor import run_review
+
+            send_message(run_review(host).format())
+        except Exception as exc:
+            send_message(f"[auto review] 실패: {exc}")
+
+    busy = start_locked("autoreview", _job)
+    if busy:
+        return busy
+    return "auto review 시작 — 보유 포지션 Gemini 점검 (주문 없음)"
+
+
 def _handle_buy(args: list[str], news: bool = False) -> str:
-    if not 1 <= len(args) <= 2:
+    if len(args) < 1:
         return USAGE
     budget = parse_amount(args[0])
     if budget is None:
@@ -69,7 +115,8 @@ def _handle_buy(args: list[str], news: bool = False) -> str:
     if budget < MIN_BUDGET:
         return f"투자금액은 {MIN_BUDGET:,}원 이상으로 입력하세요."
     cfg = get_auto_buy_settings()
-    cond_raw = args[1] if len(args) == 2 else cfg["cond_seq"]
+    # 조건식: 생략 | "0,1,2" | "0" "1" "2" (공백·콤마 모두)
+    cond_raw = " ".join(args[1:]) if len(args) > 1 else cfg["cond_seq"]
     try:
         from api.condition_catalog import condition_labels, parse_cond_seq_list
 
@@ -106,8 +153,8 @@ def _handle_buy(args: list[str], news: bool = False) -> str:
     return (
         f"Auto Buy 시작 — {condition_labels(cond_seqs) if len(cond_seqs) > 1 else condition_label(cond_seqs[0])}"
         f" · 조건 {cond_seq} · 예산 {budget:,}원 (D+2 추정예수금 {deposit:,}원)\n"
-        "시황 게이트(KOSPI·KOSDAQ 모두 Panic → 전면 차단 · 소속 시장 Panic 차단 · Bear 비중 50%"
-        f"{'' if cfg['panic_mode'] == 'block' else ' · Panic 시장은 패닉 추매 검토 (panic mode ' + cfg['panic_mode'] + ')'}) → "
+        "시황 게이트(소속 시장 Panic → 일반 매수 차단 · Bear 비중 50%"
+        f"{'' if cfg['panic_mode'] == 'block' else ' · Panic 시장은 패닉 추매 검토만 (panic mode ' + cfg['panic_mode'] + ')'}) → "
         f"recmtotal(수급55+차트25+섹터5+시황5+유동성5+재료5%{' + AI 뉴스' if news else ''}) 최대 {cfg['max_stocks']}종목 채점 → "
         f"{cfg['min_score']}점 이상 1순위부터 {MAX_STEP}분할 매수 (종목별 타겟 예산의 1/{MAX_STEP}씩, "
         f"{MAX_STEP}/{MAX_STEP} 완료 종목 차단) → 접수 즉시 손절가 자동 감시 (종목당 약 6초"
