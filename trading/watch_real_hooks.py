@@ -7,6 +7,7 @@ from trading.external_watch_state import (
     diff_risk_alerts,
     format_pulse,
     mark_floor_breaches,
+    update_high_water,
     upsert_from_analysis,
 )
 from trading.position_action import ActionRules, determine_position_action
@@ -29,6 +30,7 @@ def after_eval(pf, diagnosis=None) -> str:
     for p in pf.evaluated:
         action_by_code[p.holding.code] = determine_position_action(p.return_pct, None, rules)
     try:
+        update_high_water(pf.account, pf.evaluated)
         alerts = diff_risk_alerts(
             pf.account,
             positions=pf.evaluated,

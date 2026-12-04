@@ -63,17 +63,35 @@ def today_opened_at() -> str:
     return datetime.now().strftime("%Y-%m-%d")
 
 
-def holding_days(holding: Holding, *, today: str | None = None) -> int | None:
-    """opened_at 기준 보유 일수(당일=0). 없으면 None."""
+def holding_days(holding: Holding, *, today: str | None = None, business_days: bool | None = None) -> int | None:
+    """opened_at 기준 보유 일수(당일=0). 없으면 None.
+
+    WR14: position_action.stagnant_business_days 이면 영업일(주말 제외).
+    """
     raw = (getattr(holding, "opened_at", "") or "").strip()[:10]
     if not raw:
         return None
+    if business_days is None:
+        try:
+            from utils.settings import get_position_action
+
+            business_days = bool(get_position_action().get("stagnant_business_days", True))
+        except Exception:
+            business_days = True
     try:
         start = datetime.strptime(raw, "%Y-%m-%d").date()
         end = datetime.strptime((today or today_opened_at())[:10], "%Y-%m-%d").date()
     except ValueError:
         return None
-    return max(0, (end - start).days)
+    if not business_days:
+        return max(0, (end - start).days)
+    try:
+        import numpy as np
+
+        # exit_policy.business_days_since 는 YYYYMMDD — 동일 busday_count
+        return max(0, int(np.busday_count(np.datetime64(start.isoformat()), np.datetime64(end.isoformat()))))
+    except Exception:
+        return max(0, (end - start).days)
 
 
 def _opened_at_of(lot: Lot | Holding, *, default: str = "") -> str:

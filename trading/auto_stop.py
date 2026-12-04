@@ -64,6 +64,7 @@ class StopEntry:
     high_water: int = 0
     atr_pct: float = 0.0
     breach_at: float = 0.0  # 손절가 첫 이탈 시각 (확인 대기)
+    tp_breach_at: float = 0.0  # A12: tp1/tp2 첫 터치 시각 (confirm 대기)
     source: str = ""  # auto_buy · telegram · jggs · sync 등
 
     @property
@@ -106,7 +107,7 @@ def _apply_plan(entry: StopEntry, plan: exit_policy.ExitPlan) -> None:
     entry.hard_floor = plan.hard_floor
     entry.tp1, entry.tp2 = plan.tp1, plan.tp2
     entry.atr_pct = plan.atr_pct
-    entry.stage, entry.high_water, entry.breach_at = 0, 0, 0.0
+    entry.stage, entry.high_water, entry.breach_at, entry.tp_breach_at = 0, 0, 0.0, 0.0
 
 
 def _merge_scale_in(prev: StopEntry, plan: exit_policy.ExitPlan, *, add_qty: int, entry_price: int, ord_no: str, stk_nm: str, source: str) -> StopEntry:
@@ -288,6 +289,21 @@ def _fetch_holdings(host: str) -> dict[str, Held]:
 # ---------------------------------------------------------------------------
 
 
+def _tp_ready(entry: StopEntry, now: float, cfg: dict | None) -> bool:
+    """A12: tp_confirm_sec 동안 터치 유지. 0이면 즉시 True."""
+    need = exit_policy.tp_confirm_sec(cfg)
+    if need <= 0:
+        entry.tp_breach_at = 0.0
+        return True
+    if not entry.tp_breach_at:
+        entry.tp_breach_at = now
+        return False
+    if now - entry.tp_breach_at < need:
+        return False
+    entry.tp_breach_at = 0.0
+    return True
+
+
 def decide(entry: StopEntry, price: int, held_qty: int, now: float, opening: bool, cfg: dict | None = None):
     """엔트리 상태를 갱신하고 (사유, 수량) 또는 None 을 돌려준다.
     사유: hard(하한선) · stop(손절) · trail(트레일링·본전) · tp1 · tp2. tp 수량 0 = 매도 없이 단계만 올림."""
@@ -304,6 +320,7 @@ def decide(entry: StopEntry, price: int, held_qty: int, now: float, opening: boo
         )
         entry.stop_price = max(entry.stop_price, ratchet)
     if price <= entry.stop_price:
+        entry.tp_breach_at = 0.0
         if opening:
             entry.breach_at = 0.0
             return None
@@ -316,8 +333,12 @@ def decide(entry: StopEntry, price: int, held_qty: int, now: float, opening: boo
     entry.breach_at = 0.0
     third = max(1, (entry.base_qty or qty) // 3)
     if entry.stage == 0 and entry.tp1 and price >= entry.tp1:
+        if not _tp_ready(entry, now, cfg):
+            return None
         return "tp1", (min(third, qty - 1) if qty >= 2 else 0)
     if entry.stage == 1 and entry.tp2 and price >= entry.tp2:
+        if not _tp_ready(entry, now, cfg):
+            return None
         from utils.settings import get_exit_policy
 
         cfg_map = cfg if cfg is not None else get_exit_policy()
@@ -325,6 +346,7 @@ def decide(entry: StopEntry, price: int, held_qty: int, now: float, opening: boo
         if mode == "full":
             return "tp2", qty  # 최종익절선 도달 시 잔량 전량
         return "tp2", (min(third, qty - 1) if qty >= 2 else 0)
+    entry.tp_breach_at = 0.0
     return None
 
 
@@ -332,8 +354,8 @@ _REASONS = {
     "hard": "하한선 이탈 즉시 손절",
     "stop": "손절가 이탈 (60초 확인)",
     "trail": "트레일링·본전 손절가 이탈 (60초 확인)",
-    "tp1": "1차 익절",
-    "tp2": "2차 익절",
+    "tp1": "1차 익절 (터치 확인)",
+    "tp2": "2차 익절 (터치 확인)",
 }
 
 
@@ -505,9 +527,9 @@ def _check_once() -> None:
                 changed = True
             if entry.retry_at > now:
                 continue
-            before = (entry.stop_price, entry.high_water, entry.breach_at)
+            before = (entry.stop_price, entry.high_water, entry.breach_at, entry.tp_breach_at)
             action = decide(entry, h.price, h.qty, now, opening, cfg)
-            if before != (entry.stop_price, entry.high_water, entry.breach_at):
+            if before != (entry.stop_price, entry.high_water, entry.breach_at, entry.tp_breach_at):
                 changed = True
             if action is None:
                 continue

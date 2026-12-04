@@ -52,9 +52,12 @@ class GuardCheck:
     ok: bool | None  # None = 확인 불가
     detail: str
     hard: bool = False  # 확인 불가 사유가 조회 오류(→ 자동 경로 차단)인지
+    soft: bool = False  # 근접완화 통과 (자동 경로 ½배정 힌트)
 
     @property
     def icon(self) -> str:
+        if self.ok and self.soft:
+            return "[SOFT]"
         return "[OK]" if self.ok else "[FAIL]" if self.ok is False else "[N/A]"
 
     @property
@@ -80,6 +83,10 @@ class GuardResult:
         return [c for c in self.checks if c.ok is None and c.hard]
 
     @property
+    def soft_passes(self) -> list[GuardCheck]:
+        return [c for c in self.checks if c.ok is True and c.soft]
+
+    @property
     def verdict(self) -> str:
         if self.disabled or (not self.failed and not self.errors):
             return "pass"
@@ -87,8 +94,11 @@ class GuardResult:
 
     @property
     def brief(self) -> str:
+        """텔레그램 한 줄용 — 실패 전부(잘림 없음)."""
         bad = self.failed + self.errors
-        return " · ".join(f"{c.label} {c.detail}" for c in bad[:3]) + (f" 외 {len(bad) - 3}건" if len(bad) > 3 else "")
+        if not bad:
+            return ""
+        return " · ".join(f"{c.label} {c.detail}" for c in bad)
 
     def lines(self, only_issues: bool = False) -> list[str]:
         rows = [c for c in self.checks if not only_issues or c.ok is not True]
@@ -223,14 +233,34 @@ def check_liquidity(daily: pd.DataFrame, market_code: str, now: datetime, cfg: d
         return GuardCheck("liquidity", "유동성", None, "일봉 거래대금 부족", hard=True)
     avg = float(hist["trade_value"].tail(20).mean())
     floor = float(cfg["min_avg_value_kosdaq_mil"] if market_code == "10" else cfg["min_avg_value_kospi_mil"])
-    ok = avg >= floor
+    pace_ok = True
+    pace = 0.0
     detail = f"20일 평균 {avg / 100:,.0f}억 (기준 {floor / 100:,.0f}억)"
     if today is not None:
         factor = intraday_volume_factor(str(today["date"]), now)
         pace = float(today["trade_value"]) / factor / avg if avg > 0 else 0.0
-        ok = ok and pace >= float(cfg["min_value_pace"])
+        pace_ok = pace >= float(cfg["min_value_pace"])
         detail += f" · 당일 환산 {pace:.2f}배 (기준 {float(cfg['min_value_pace']):g}배)"
-    return GuardCheck("liquidity", "유동성", ok, detail)
+    if avg >= floor and pace_ok:
+        return GuardCheck("liquidity", "유동성", True, detail)
+    # A8: 평균대금만 근접(페이스는 충족) → soft 통과
+    near = max(0.0, float(cfg.get("liquidity_near_miss_pct", 0.1)))
+    if (
+        bool(cfg.get("near_miss_soften", True))
+        and near > 0
+        and pace_ok
+        and floor > 0
+        and avg >= floor * (1.0 - near)
+        and avg < floor
+    ):
+        return GuardCheck(
+            "liquidity",
+            "유동성",
+            True,
+            f"{detail} · 근접완화({near:.0%} 이내 → ½배정)",
+            soft=True,
+        )
+    return GuardCheck("liquidity", "유동성", False, detail)
 
 
 def check_volume_burst(minutes: list[dict] | None, cfg: dict) -> GuardCheck:
@@ -339,13 +369,34 @@ def check_plan(plan: dict | None, price: int, cfg: dict) -> GuardCheck:
         return GuardCheck("plan", "계획", None, "매매 계획 산출 불가", hard=True)
     entry, stop, target = float(plan.get("entry") or price), float(plan["stop"]), float(plan["target"])
     prem_cap = float(cfg["plan_max_premium_pct"])
+    min_rr = float(cfg["min_rr"])
     rr = (target - price) / (price - stop) if price > stop else 0.0
-    ok = price <= entry * (1 + prem_cap / 100) and target > price and rr >= float(cfg["min_rr"])
-    return GuardCheck(
-        "plan", "계획", ok,
+    prem_ok = price <= entry * (1 + prem_cap / 100)
+    target_ok = target > price
+    detail = (
         f"진입 {entry:,.0f} 대비 {(price / entry - 1) * 100:+.1f}% (≤+{prem_cap:g}%) · 손절 {stop:,.0f} · "
-        f"목표 {target:,.0f} · 손익비 {rr:.1f} (≥{float(cfg['min_rr']):g})",
+        f"목표 {target:,.0f} · 손익비 {rr:.1f} (≥{min_rr:g})"
     )
+    if prem_ok and target_ok and rr >= min_rr:
+        return GuardCheck("plan", "계획", True, detail)
+    # A8: 프리미엄·목표 OK + RR만 근접 → soft
+    rr_slack = max(0.0, float(cfg.get("rr_near_miss", 0.2)))
+    if (
+        bool(cfg.get("near_miss_soften", True))
+        and prem_ok
+        and target_ok
+        and rr_slack > 0
+        and rr >= min_rr - rr_slack
+        and rr < min_rr
+    ):
+        return GuardCheck(
+            "plan",
+            "계획",
+            True,
+            f"{detail} · 근접완화(RR −{rr_slack:g} 이내 → ½배정)",
+            soft=True,
+        )
+    return GuardCheck("plan", "계획", False, detail)
 
 
 def check_early(today_codes: list[str], code: str, now: datetime, cfg: dict) -> GuardCheck:
@@ -465,4 +516,98 @@ def check_entry(
             result.checks.append(fn())
         except Exception as exc:
             result.checks.append(GuardCheck(key, label, None, f"계산 오류: {exc}", hard=True))
+    return result
+
+
+def check_preflight(
+    host: str,
+    code: str,
+    guard_price: int,
+    qty: int,
+    *,
+    name: str = "",
+    upper: int = 0,
+    fresh_price: int | None = None,
+    fresh_upper: int | None = None,
+    now: datetime | None = None,
+) -> GuardResult:
+    """A10: 주문 직전 경량 재검증 — 드리프트 + chase/book/vwap/strength.
+
+    API 실패 시 해당 항목만 N/A( soft fail-open: hard=False ) 후 통과 허용.
+    """
+    cfg = get_entry_guard()
+    now = now or datetime.now()
+    price = int(fresh_price or 0)
+    up = int(fresh_upper or upper or 0)
+    result = GuardResult(code, name or code, price or guard_price, SOURCE_AUTO)
+    if not bool(cfg.get("preflight_enabled", True)):
+        result.disabled = True
+        return result
+
+    if price <= 0:
+        # 호출측에서 재시세 실패 시 fail-open
+        result.checks.append(GuardCheck("preflight", "재시세", None, "현재가 재조회 실패 — fail-open", hard=False))
+        return result
+
+    max_drift = float(cfg.get("preflight_max_drift_pct", 1.0))
+    if guard_price > 0 and max_drift > 0:
+        drift = abs(price - guard_price) / guard_price * 100.0
+        if drift > max_drift:
+            result.checks.append(
+                GuardCheck(
+                    "drift",
+                    "드리프트",
+                    False,
+                    f"가드시세 {guard_price:,}→{price:,}원 ({drift:.2f}% > {max_drift:g}%)",
+                )
+            )
+        else:
+            result.checks.append(
+                GuardCheck("drift", "드리프트", True, f"{drift:.2f}% ≤ {max_drift:g}%")
+            )
+
+    keys = cfg.get("preflight_keys") or ["chase", "book", "vwap", "strength"]
+    if not isinstance(keys, list):
+        keys = ["chase", "book", "vwap", "strength"]
+    keyset = {str(k).strip().lower() for k in keys}
+
+    from api.ka10003 import fetch_trade_strength
+    from api.ka10004 import fetch_order_book
+    from api.ka10080 import fetch_today_minutes
+    from trading.stock_recommender import load_daily_frame
+
+    minutes = _safe(fetch_today_minutes, host, code) if keyset & {"chase", "vwap", "volume"} else None
+    strength = _safe(fetch_trade_strength, host, code) if "strength" in keyset else None
+    book = _safe(fetch_order_book, host, code) if "book" in keyset else None
+    daily = _safe(load_daily_frame, host, code, 130) if "chase" in keyset else None
+    amount = max(qty, 1) * price
+
+    runners: list[tuple[str, str, object]] = []
+    if "strength" in keyset:
+        runners.append(("strength", "체결강도", lambda: check_strength(strength, cfg)))
+    if "book" in keyset:
+        runners.append(("book", "호가", lambda: check_book(book, amount, cfg)))
+    if "vwap" in keyset:
+        runners.append(("vwap", "VWAP", lambda: check_vwap(minutes, price, cfg)))
+    if "chase" in keyset:
+        if daily is None:
+            runners.append(("chase", "추격", None))
+        else:
+            runners.append(("chase", "추격", lambda: check_chase(daily, minutes, price, now, cfg)))
+
+    for key, label, fn in runners:
+        if fn is None:
+            # 일봉 실패 — preflight 는 fail-open
+            result.checks.append(GuardCheck(key, label, None, "일봉 조회 실패 — fail-open", hard=False))
+            continue
+        try:
+            chk = fn()
+            # preflight 확인불가는 주문 막지 않음
+            if chk.ok is None:
+                chk = GuardCheck(chk.key, chk.label, None, chk.detail + " — fail-open", hard=False)
+            result.checks.append(chk)
+        except Exception as exc:
+            result.checks.append(GuardCheck(key, label, None, f"오류 fail-open: {exc}", hard=False))
+
+    result.price = price
     return result

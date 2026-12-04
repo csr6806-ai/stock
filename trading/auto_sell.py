@@ -617,13 +617,88 @@ def _update_fills(host: str, execs: list[SellExecution]) -> None:
         ex.fill_amount = sum(abs_int(r.get("cntr_qty")) * abs_int(r.get("cntr_pric")) for r in mine)
 
 
+def _is_profit_pending(p: PendingSell) -> bool:
+    st = p.sell_type or ""
+    if "손절" in st or "악재" in st:
+        return False
+    return "익절" in st
+
+
+def freshness_invalidate(
+    order: PendingSell,
+    live_price: int,
+    *,
+    invalidate_pct: float,
+) -> str:
+    """A11: 진단가 대비 무효 사유(빈 문자열=유효). 손절계=반등, 익절계=되돌림."""
+    snap = int(order.price or 0)
+    live = int(live_price or 0)
+    if invalidate_pct <= 0 or snap <= 0 or live <= 0:
+        return ""
+    if _is_profit_pending(order):
+        drop = (snap - live) / snap * 100.0
+        if drop >= invalidate_pct:
+            return f"익절 되돌림 {drop:.1f}%≥{invalidate_pct:g}% (진단 {snap:,}→{live:,})"
+        return ""
+    recovery = (live - snap) / snap * 100.0
+    if recovery >= invalidate_pct:
+        return f"위험/손절 반등 {recovery:.1f}%≥{invalidate_pct:g}% (진단 {snap:,}→{live:,})"
+    return ""
+
+
+def filter_pending_freshness(host: str, orders: list[PendingSell]) -> tuple[list[PendingSell], list[str]]:
+    """실행 직전 live 시세로 무효 주문 제거. (유효 목록, 스킵 메모)."""
+    from utils.settings import get_auto_sell_settings
+
+    cfg = get_auto_sell_settings()
+    if not bool(cfg.get("execute_freshness", True)):
+        return list(orders), []
+    invalidate_pct = float(cfg.get("execute_invalidate_pct", cfg.get("defer_invalidate_pct", 3.0)))
+    kept: list[PendingSell] = []
+    notes: list[str] = []
+    for o in orders:
+        live = 0
+        try:
+            from api.ka10001 import fn_ka10001
+
+            info = fn_ka10001(host, o.code)
+            raw = str(info.get("cur_prc") or "").replace(",", "").strip().lstrip("+-")
+            live = int(float(raw)) if raw else 0
+        except Exception as exc:
+            print(f"[auto_sell] freshness quote fail {o.code}: {exc}", flush=True)
+            kept.append(o)  # fail-open
+            continue
+        reason = freshness_invalidate(o, live, invalidate_pct=invalidate_pct)
+        if reason:
+            notes.append(f"{o.label}: {reason}")
+            print(f"[auto_sell] freshness skip {o.code}: {reason}", flush=True)
+            continue
+        if live > 0:
+            o.price = live
+        kept.append(o)
+    return kept, notes
+
+
 def execute_pending(
     host: str, orders: list[PendingSell], on_fail: Callable[[SellExecution], None] | None = None
 ) -> list[SellExecution]:
-    """take_pending 으로 꺼낸 주문 실행. 장 시간 외면 AutoSellError (주문 없음)."""
+    """take_pending 으로 꺼낸 주문 실행. 장 시간 외면 AutoSellError (주문 없음).
+
+    A11: execute_freshness 로 진단 대비 반등/되돌림 무효화.
+    """
     closed = market_closed_reason()
     if closed:
         raise AutoSellError(f"{closed} 대기 매도를 취소했습니다.")
+    orders, fresh_notes = filter_pending_freshness(host, orders)
+    if fresh_notes:
+        try:
+            from telegram.tel_send import send_message
+
+            send_message("매도 실행 freshness 스킵\n" + "\n".join(f"* {n}" for n in fresh_notes[:12]))
+        except Exception as exc:
+            print(f"[auto_sell] freshness TG: {exc}", flush=True)
+    if not orders:
+        return []
     held = {h.code: h for h in fetch_holdings(host)}
     execs = []
     for o in orders:

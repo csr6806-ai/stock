@@ -17,6 +17,7 @@ from utils import settings as st
 def _trail_cfg(**extra) -> dict:
     return {
         "confirm_sec": 60,
+        "tp_confirm_sec": 0,  # A12 off — 기존 즉시 익절 테스트 유지
         "breakeven_pct": 0.3,
         "trail_k": [1.2, 1.0, 0.8],
         "trail_tiers_pct": [10.0, 20.0],

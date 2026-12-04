@@ -47,7 +47,7 @@ TOTAL_USAGE = (
     "사용법: recmtotal {조건식번호} [최대종목수] [눌림|추세] [news]\n"
     f"  예: recmtotal 1 · recmtotal 1 20 추세 · recmtotal 1 news (기본 {recm_total.DEFAULT_MAX_STOCKS}종목, "
     f"최대 {recm_total.MAX_STOCKS_LIMIT}종목 · 수급55%+차트25%+섹터5%+시황5%+유동성5%+재료5%, news = AI ±30)\n"
-    "  순위: 총점→수급→유동성 · 규칙: 추매불가·CHASE/WEAK_RR/PLAN_FAIL soft demote\n"
+    "  순위: 총점→수급→유동성 · 규칙: 추매불가·CHASE/WEAK_RR/PLAN_FAIL · live시세·세션·신호TTL\n"
     "  채점 후 Gemini: CIO·바스켓·구성비판 · 진입타이밍 · 실보유충돌 · 계획RR (주문 없음)"
 )
 LEGACY_NOTICE = (

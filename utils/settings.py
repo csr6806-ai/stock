@@ -273,6 +273,7 @@ def get_auto_buy_settings() -> dict:
         "basket_gate": basket,
         "buy_concentration_warn_pct": max(1.0, float(merged.get("buy_concentration_warn_pct", 40))),
         "buy_timing": buy_timing,
+        "timing_wait_soften": bool(merged.get("timing_wait_soften", True)),
         "scale_in_gemini": scale_in,
         "limit_followup": bool(merged.get("limit_followup", True)),
     }
@@ -381,6 +382,13 @@ def get_recmtotal_settings() -> dict:
         "rule_entry_filter": bool(merged.get("rule_entry_filter", True)),
         "chase_gap_pct": max(0.0, float(merged.get("chase_gap_pct", eg.get("gap_pct", 4.0)))),
         "min_plan_rr": max(0.0, float(merged.get("min_plan_rr", eg.get("min_rr", 1.5)))),
+        # R10–R12 타이밍
+        "live_entry_check": bool(merged.get("live_entry_check", True)),
+        "live_check_top_n": max(1, int(merged.get("live_check_top_n", 5))),
+        "session_act_gate": bool(merged.get("session_act_gate", True)),
+        "close_guard_min": max(0, int(merged.get("close_guard_min", 20))),
+        "signal_max_age_sec": max(0, int(merged.get("signal_max_age_sec", 900))),
+        "stale_demote": bool(merged.get("stale_demote", True)),
     }
 
 
@@ -406,6 +414,11 @@ def get_auto_sell_settings() -> dict:
         "defer_ttl_hours": max(1, int(merged.get("defer_ttl_hours", 18))),
         "defer_rediagnose": bool(merged.get("defer_rediagnose", True)),
         "defer_invalidate_pct": max(0.0, float(merged.get("defer_invalidate_pct", 3.0))),
+        "execute_freshness": bool(merged.get("execute_freshness", True)),
+        "execute_invalidate_pct": max(
+            0.0, float(merged.get("execute_invalidate_pct", merged.get("defer_invalidate_pct", 3.0)))
+        ),
+        "execute_rediagnose": bool(merged.get("execute_rediagnose", False)),
         "gemini_action": gemini_action,
         "sell_rank": sell_rank,
         "urgency_sort": bool(merged.get("urgency_sort", True)),
@@ -426,6 +439,10 @@ def get_exit_policy() -> dict:
     if mode not in ("partial_trail", "full"):
         mode = "partial_trail"
     block["final_take_mode"] = mode
+    try:
+        block["tp_confirm_sec"] = max(0.0, float(block.get("tp_confirm_sec", 15)))
+    except (TypeError, ValueError):
+        block["tp_confirm_sec"] = 15.0
     return block
 
 
@@ -484,6 +501,58 @@ def get_portfolio_advisor() -> dict:
         block["winner_ladder_min_pct"] = 8.0
     block["soft_exit_rule_seed"] = bool(block.get("soft_exit_rule_seed", True))
     block["soft_exit_urgency_sort"] = bool(block.get("soft_exit_urgency_sort", True))
+    block["soft_exit_ack_state"] = bool(block.get("soft_exit_ack_state", True))
+    try:
+        block["soft_exit_suppress_hours"] = max(0, int(block.get("soft_exit_suppress_hours", 24)))
+    except (TypeError, ValueError):
+        block["soft_exit_suppress_hours"] = 24
+    # WR13 테이프 · WR14 near-close / 장외
+    block["soft_exit_tape_confirm"] = bool(block.get("soft_exit_tape_confirm", True))
+    block["soft_exit_tape_fail_open"] = bool(block.get("soft_exit_tape_fail_open", False))
+    try:
+        block["soft_exit_volume_burst_ratio"] = float(block.get("soft_exit_volume_burst_ratio", 1.2))
+    except (TypeError, ValueError):
+        block["soft_exit_volume_burst_ratio"] = 1.2
+    try:
+        block["soft_exit_min_change_pct"] = float(block.get("soft_exit_min_change_pct", 0.8))
+    except (TypeError, ValueError):
+        block["soft_exit_min_change_pct"] = 0.8
+    raw_nc = str(block.get("soft_exit_near_close_from", "14:40") or "14:40")
+    block["soft_exit_near_close_from"] = raw_nc
+    try:
+        block["soft_exit_near_close_extra_sec"] = max(0, int(block.get("soft_exit_near_close_extra_sec", 600)))
+    except (TypeError, ValueError):
+        block["soft_exit_near_close_extra_sec"] = 600
+    closed = str(block.get("soft_exit_when_closed", "off") or "off").strip().lower()
+    block["soft_exit_when_closed"] = closed if closed in ("off", "advisory") else "off"
+    # WR15 freshness · WR16 escalate
+    block["soft_exit_freshness"] = bool(block.get("soft_exit_freshness", True))
+    block["soft_exit_freshness_fail_open"] = bool(block.get("soft_exit_freshness_fail_open", True))
+    try:
+        block["soft_exit_invalidate_pct"] = float(block.get("soft_exit_invalidate_pct", 3.0))
+    except (TypeError, ValueError):
+        block["soft_exit_invalidate_pct"] = 3.0
+    try:
+        block["soft_exit_max_age_sec"] = max(0, int(block.get("soft_exit_max_age_sec", 900)))
+    except (TypeError, ValueError):
+        block["soft_exit_max_age_sec"] = 900
+    block["soft_exit_escalate_enabled"] = bool(block.get("soft_exit_escalate_enabled", True))
+    try:
+        block["soft_exit_escalate_after"] = max(1, int(block.get("soft_exit_escalate_after", 1)))
+    except (TypeError, ValueError):
+        block["soft_exit_escalate_after"] = 1
+    try:
+        block["soft_exit_worsen_pct"] = float(block.get("soft_exit_worsen_pct", 1.0))
+    except (TypeError, ValueError):
+        block["soft_exit_worsen_pct"] = 1.0
+    try:
+        block["soft_exit_reoffer_cooldown_min"] = max(0, int(block.get("soft_exit_reoffer_cooldown_min", 30)))
+    except (TypeError, ValueError):
+        block["soft_exit_reoffer_cooldown_min"] = 30
+    try:
+        block["soft_exit_critical_cooldown_min"] = max(0, int(block.get("soft_exit_critical_cooldown_min", 10)))
+    except (TypeError, ValueError):
+        block["soft_exit_critical_cooldown_min"] = 10
     return block
 
 

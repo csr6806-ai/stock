@@ -7,6 +7,7 @@
     3. 손절 골든타임 (-15% < 수익률 ≤ -8%)   → 전량 손절
     4. 손절 놓침(-15%↓) / 심층 침체(≤ -30%)  → 점수·구간별 반등 탈출 / 전량 정리 / 심층 관리
     5. HOLD/STRONG_HOLD + 정체(N일·저수익) → 정체 보유 조언 (WR6 overlay)
+    6. 승자보호·비중과다·시황 tighten 오버레이 (WR7·WR10·WR11)
   종합 점수는 watch analyze 와 같은 recmtotal 채점 (수급 55 · 차트 25 · 섹터·시황·유동성·재료 각 5%, 0~100).
 """
 
@@ -25,6 +26,7 @@ MISSED_STOP_EXIT = "missed_stop_exit"
 REBOUND_EXIT = "rebound_exit"
 DEEP_LOSS_HOLD = "deep_loss_hold"
 STAGNANT_EXIT = "stagnant_exit"
+TRAIL_PROTECT = "trail_protect"
 
 STAGE_GOLDEN_STOP = "손절 골든타임"
 STAGE_MISSED_STOP = "손절 놓침 구간"
@@ -36,6 +38,7 @@ ACTION_ORDER = (
     REBOUND_EXIT,
     DEEP_LOSS_HOLD,
     FULL_TAKE,
+    TRAIL_PROTECT,
     PARTIAL_TAKE,
     STAGNANT_EXIT,
     REDUCE,
@@ -98,6 +101,7 @@ class ActionRules:
             REBOUND_EXIT: "반등 시 탈출",
             DEEP_LOSS_HOLD: "심층 손실 관리",
             STAGNANT_EXIT: f"정체 보유({self.stagnant_days}일)",
+            TRAIL_PROTECT: "잔량 보호",
         }
 
     def text(self) -> str:
@@ -458,20 +462,67 @@ def analyze_external_account(
     by_code = {i.chart.code: i for i in screen.total.ranked}
     notes = _score_notes(screen)
     out = AccountAnalysis(pf, rules)
+    from trading.external_account import holding_days
+    from trading.external_watch_state import get_account_state
+    from trading.watch_real_rules import (
+        apply_concentration_overlay,
+        apply_regime_overlay,
+        apply_winner_protect,
+        enrich_protect_note,
+    )
+
+    state = get_account_state(getattr(pf, "account", "") or "")
     for p in pf.evaluated:
         item = by_code.get(p.holding.code)
         score = item.total if item else None
         action = determine_position_action(p.return_pct, score, rules)
-        from trading.external_account import holding_days
-
         action = apply_stagnant_overlay(action, p.return_pct, holding_days(p.holding), rules)
+        code = p.holding.code
+        st = state.get(code) or {}
+        peak = st.get("peak_pnl_pct")
+        try:
+            peak_f = float(peak) if peak is not None else None
+        except (TypeError, ValueError):
+            peak_f = None
+        atr = 0.0
+        if item is not None:
+            m = getattr(item.chart, "metrics", None) or {}
+            try:
+                atr = float(m.get("atr_pct") or 0)
+            except (TypeError, ValueError):
+                atr = 0.0
+        action = apply_winner_protect(
+            action,
+            p.return_pct,
+            peak_pnl_pct=peak_f,
+            partial_stage=int(st.get("partial_stage") or 0),
+            atr_pct=atr,
+            rules=rules,
+        )
+        action = enrich_protect_note(action, avg_price=float(p.holding.avg_price), atr_pct=atr)
+        weight = pf.weight_pct(p)
+        action = apply_concentration_overlay(action, weight, rules=rules)
+        market_state = ""
+        market_panic = False
+        if item is not None:
+            market_panic = bool(getattr(item.chart, "market_panic", False))
+            market_state = str(getattr(item.chart, "regime_label", "") or "")
+        action = apply_regime_overlay(
+            action,
+            p.return_pct,
+            market_state=market_state,
+            market_panic=market_panic,
+            rules=rules,
+        )
         guide = None
-        if p.return_pct <= rules.hard_stop_pct:
+        hard = rules.hard_stop_pct
+        # Bear tighten 시 가이드도 맞춰 노출
+        if p.return_pct <= hard:
             guide = build_missed_stop_guide(
                 return_pct=p.return_pct,
                 price=float(p.price),
                 avg_price=float(p.holding.avg_price),
-                weight_pct=pf.weight_pct(p),
+                weight_pct=weight,
                 total_score=score,
                 rules=rules,
                 chart=chart_context_from_item(item),
@@ -481,7 +532,7 @@ def analyze_external_account(
         out.rows.append(
             PositionAnalysis(
                 p,
-                pf.weight_pct(p),
+                weight,
                 action,
                 item,
                 "" if item else notes.get(p.holding.code, "채점 결과 없음"),

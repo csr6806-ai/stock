@@ -509,6 +509,61 @@ async def cascade_orders(
             c.skip = f"진입 필터 차단 — {c.guard.brief}"
             c.qty = 0
             continue
+        # A8: 유동성·RR 근접완화 통과 → 배정 ½
+        if c.guard.soft_passes:
+            from utils.settings import get_entry_guard
+
+            soft_scale = max(0.1, min(1.0, float(get_entry_guard().get("near_miss_scale", 0.5))))
+            soft_qty = max(0, int(c.qty * soft_scale))
+            labels = "·".join(x.label for x in c.guard.soft_passes)
+            if soft_qty < 1:
+                c.skip = f"진입 필터 근접완화({labels}) 후 ½배정 < 1주"
+                c.qty = 0
+                continue
+            note = f"근접완화 {labels} 배정×{soft_scale:g} ({c.qty}→{soft_qty}주)"
+            c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+            c.qty = soft_qty
+            c.gemini_scale = min(c.gemini_scale, soft_scale)
+        # A10: 주문 직전 preflight — 드리프트·microstructure 재검증
+        from trading.entry_guard import check_preflight
+        from utils.settings import get_entry_guard as _get_eg
+
+        eg_cfg = _get_eg()
+        if bool(eg_cfg.get("preflight_enabled", True)):
+            fresh_px, fresh_up = await asyncio.to_thread(_quote, host, c.code)
+            pf = await asyncio.to_thread(
+                check_preflight,
+                host,
+                c.code,
+                price,
+                c.qty,
+                name=c.name,
+                upper=fresh_up or upper,
+                fresh_price=fresh_px,
+                fresh_upper=fresh_up or upper,
+            )
+            if pf.verdict == "block":
+                c.skip = f"preflight 차단 — {pf.brief}"
+                c.qty = 0
+                continue
+            if pf.soft_passes:
+                pf_scale = max(0.1, min(1.0, float(eg_cfg.get("preflight_soft_scale", 0.5))))
+                soft_qty = max(0, int(c.qty * pf_scale))
+                labels = "·".join(x.label for x in pf.soft_passes)
+                if soft_qty < 1:
+                    c.skip = f"preflight 근접({labels}) 후 ½배정 < 1주"
+                    c.qty = 0
+                    continue
+                note = f"preflight근접 {labels} ×{pf_scale:g} ({c.qty}→{soft_qty}주)"
+                c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+                c.qty = soft_qty
+            if fresh_px > 0:
+                c.price = fresh_px
+                c.order_price = (
+                    min(price_plus_ticks(fresh_px, limit_ticks), fresh_up or upper or 10**12)
+                    if limit_ticks > 0
+                    else 0
+                )
         if share < rem:
             c.note = c.cut_note()
         if risk_note:
@@ -660,6 +715,64 @@ def _buy_from_total(
     result.deposit = check_deposit(host, budget)
     asyncio.run(cascade_orders(host, result.ranked, budget, cfg["limit_ticks"], portfolio, strategy))
     prepare_panic_pending(result, cfg["limit_ticks"], label)
+
+
+def skip_bucket(skip: str) -> str:
+    """미주문 사유 → 집계 버킷."""
+    s = skip or ""
+    if s.startswith("진입 필터"):
+        return "진입필터"
+    if s.startswith("AI REJECT") or s.startswith("AI CAUTION"):
+        return "AI게이트"
+    if "타이밍 WAIT" in s or s.startswith("AI 타이밍"):
+        return "AI타이밍"
+    if "바스켓" in s:
+        return "AI바스켓"
+    if "추매 HALT" in s or "분할 HALT" in s:
+        return "AI회차"
+    if "Panic" in s or "패닉" in s:
+        return "패닉"
+    if "잔액" in s or "배정" in s or "비중" in s or "한도" in s:
+        return "예산·비중"
+    if "현재가" in s or "조회" in s:
+        return "시세"
+    return "기타"
+
+
+def summarize_skips(candidates: list[BuyCandidate]) -> str:
+    """주문 없는 후보 버킷 집계 — '진입필터 3 · AI게이트 3'."""
+    from collections import Counter
+
+    counts: Counter[str] = Counter()
+    for c in candidates:
+        if c.ordered or c.error:
+            continue
+        if not c.skip:
+            continue
+        counts[skip_bucket(c.skip)] += 1
+    if not counts:
+        return ""
+    order = ("진입필터", "AI게이트", "AI타이밍", "AI바스켓", "AI회차", "패닉", "예산·비중", "시세", "기타")
+    parts = [f"{k} {counts[k]}" for k in order if counts.get(k)]
+    parts += [f"{k} {n}" for k, n in counts.items() if k not in order]
+    return " · ".join(parts)
+
+
+def skip_tip(result: AutoBuyResult) -> str:
+    """전원 미주문일 때 운영 힌트 한 줄."""
+    buckets = summarize_skips(result.ranked)
+    if not buckets:
+        return ""
+    tips: list[str] = []
+    if "AI게이트" in buckets and result.min_score < 60:
+        tips.append(f"min_score={result.min_score} → 경계 후보↑ · `auto score 60` 권장")
+    if "AI타이밍" in buckets:
+        tips.append("고득점 WAIT는 ½배정(완화) · 끄려면 buy_timing=advisory|off")
+    if "진입필터" in buckets:
+        tips.append("유동성·RR 근접은 ½배정 · 스프레드·추격은 하드 유지")
+    if "AI바스켓" in buckets:
+        tips.append("섹터 집중 skip · basket_gate=advisory 면 표시만")
+    return " · ".join(tips[:3])
 
 
 def _rank_tag(c: BuyCandidate) -> str:
@@ -818,6 +931,9 @@ def format_report(result: AutoBuyResult) -> str:
     if failed:
         target += f" / 실패 {len(failed)}"
     lines.append(target)
+    skip_summary = summarize_skips(result.ranked)
+    if skip_summary:
+        lines.append(f"* SKIP 요약: {skip_summary}")
     if result.gemini_gate_summary:
         lines.append(f"* AI 매수 게이트: {result.gemini_gate_summary}")
     if result.tranche_gate_summary:
@@ -831,6 +947,10 @@ def format_report(result: AutoBuyResult) -> str:
     for bl in (result.basket_gate_lines or [])[:4]:
         if bl and bl not in (result.basket_gate_summary or ""):
             lines.append(f"  - {bl}")
+    if not ordered and result.ranked:
+        tip = skip_tip(result)
+        if tip:
+            lines.append(f"> {tip}")
     lines.append(
         f"* 평가 비중: {weights_text()}"
         + (" + AI 뉴스" if result.news else "")

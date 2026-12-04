@@ -42,23 +42,24 @@ class PartialTakeTest(unittest.TestCase):
 
 
 class SoftExitRuleTest(unittest.TestCase):
-    def _row(self, code: str, kind: str, pnl: float, name: str = "") -> SimpleNamespace:
+    def _row(self, code: str, kind: str, pnl: float, name: str = "", change_pct: float | None = -1.5) -> SimpleNamespace:
         action = SimpleNamespace(kind=kind, reason=f"{kind} reason", label=kind)
         holding = SimpleNamespace(code=code, name=name or code)
-        position = SimpleNamespace(holding=holding, return_pct=pnl)
+        position = SimpleNamespace(holding=holding, return_pct=pnl, price=10000, change_pct=change_pct)
         return SimpleNamespace(position=position, action=action, item=None, weight_pct=10.0)
 
     def test_seed_and_urgency(self) -> None:
         analysis = SimpleNamespace(
             rows=[
-                self._row("A", PARTIAL_TAKE, 10.0),
+                self._row("A", PARTIAL_TAKE, 10.0, change_pct=1.5),
                 self._row("B", FULL_STOP, -9.0),
-                self._row("C", STAGNANT_EXIT, 0.5),
+                self._row("C", STAGNANT_EXIT, 0.5, change_pct=-1.5),
             ],
             diagnosis=None,
             portfolio=SimpleNamespace(account="한투"),
         )
-        seeded = seed_soft_exits_from_actions(analysis)
+        with mock.patch("trading.watch_real_rules.session_phase", return_value="active"):
+            seeded = seed_soft_exits_from_actions(analysis)
         self.assertEqual(len(seeded), 3)
         ordered = sort_soft_exit_urgency(seeded)
         self.assertEqual(ordered[0].code, "B")
@@ -85,7 +86,9 @@ class SoftExitRuleTest(unittest.TestCase):
             "soft_exit_timeout_sec": 120,
             "soft_exit_rank": "off",
         }
-        with mock.patch("utils.settings.get_portfolio_advisor", return_value=cfg):
+        with mock.patch("utils.settings.get_portfolio_advisor", return_value=cfg), mock.patch(
+            "trading.watch_real_rules.session_phase", return_value="active"
+        ):
             text = offer_from_analysis(analysis)
         self.assertIn("소프트 청산 체크리스트", text)
         self.assertIn("[매도]", text)
@@ -94,7 +97,7 @@ class SoftExitRuleTest(unittest.TestCase):
 class StagnantTest(unittest.TestCase):
     def test_holding_days(self) -> None:
         h = Holding("005930", "삼성", 1, 1000.0, opened_at="2026-11-27")
-        self.assertEqual(holding_days(h, today="2026-12-02"), 5)
+        self.assertEqual(holding_days(h, today="2026-12-02", business_days=False), 5)
 
     def test_merge_keeps_opened_at(self) -> None:
         a = Holding("005930", "삼성", 10, 1000.0, opened_at="2026-01-01")

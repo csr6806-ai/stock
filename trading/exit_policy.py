@@ -188,6 +188,14 @@ def confirm_sec(cfg: dict | None = None) -> float:
     return float(_cfg(cfg).get("confirm_sec", 60))
 
 
+def tp_confirm_sec(cfg: dict | None = None) -> float:
+    """A12: 익절선(tp1/tp2) 터치 유지 확인 초. 0이면 즉시."""
+    try:
+        return max(0.0, float(_cfg(cfg).get("tp_confirm_sec", 15)))
+    except (TypeError, ValueError):
+        return 15.0
+
+
 # ---------------------------------------------------------------------------
 # 보유 기간 (시간 손절용)
 # ---------------------------------------------------------------------------

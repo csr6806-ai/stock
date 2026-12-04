@@ -179,16 +179,6 @@
   ],
   "012450": [
     {
-      "event_type": "CAPEX",
-      "title": "대전사업장 생산 재개",
-      "date": "2026-11-26",
-      "status": "RELEASED",
-      "source": "ai",
-      "seen": "2026-12-02",
-      "date_text": "지난달 26일",
-      "anticipated": false
-    },
-    {
       "event_type": "CONTRACT",
       "title": "한화에어로스페이스(주) (정정)단일판매ㆍ공급계약체결",
       "date": "2026-11-27",
@@ -226,6 +216,16 @@
       "source": "ai",
       "seen": "2026-11-30",
       "date_text": "이르면 다음 달 초",
+      "anticipated": false
+    },
+    {
+      "event_type": "CONTRACT",
+      "title": "한화에어로스페이스(주) (정정)단일판매ㆍ공급계약체결",
+      "date": "2026-12-04",
+      "status": "RELEASED",
+      "source": "disclosure",
+      "seen": "2026-12-04",
+      "date_text": "",
       "anticipated": false
     },
     {

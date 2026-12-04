@@ -217,6 +217,9 @@ class SettingsTest(unittest.TestCase):
         self.assertIn("rule_entry_filter", cfg)
         self.assertIn("chase_gap_pct", cfg)
         self.assertIn("min_plan_rr", cfg)
+        self.assertIn("live_entry_check", cfg)
+        self.assertIn("session_act_gate", cfg)
+        self.assertIn("signal_max_age_sec", cfg)
 
 
 if __name__ == "__main__":

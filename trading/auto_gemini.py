@@ -454,9 +454,17 @@ def apply_buy_timing_gate(
                 ok += 1
             continue
         if action == "WAIT":
-            wait += 1
-            c.skip = f"AI 타이밍 WAIT — {rationale or '추격 대기'}"
-            c.qty = 0
+            # A9: 고득점 confirm WAIT → 전량 SKIP 대신 SCALE½ (과다 차단 완화)
+            soften = bool(cfg.get("timing_wait_soften", True))
+            if soften:
+                scale += 1
+                c.gemini_scale = min(c.gemini_scale, 0.5)
+                note = f"AI 타이밍 WAIT→½ — {rationale}" if rationale else "AI 타이밍 WAIT→½"
+                c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+            else:
+                wait += 1
+                c.skip = f"AI 타이밍 WAIT — {rationale or '추격 대기'}"
+                c.qty = 0
         elif action == "SCALE":
             scale += 1
             c.gemini_scale = min(c.gemini_scale, 0.5)
@@ -465,8 +473,9 @@ def apply_buy_timing_gate(
         else:
             ok += 1
     tag = "advisory" if mode == "advisory" else "confirm"
+    soft = " · WAIT→½" if mode == "confirm" and bool(cfg.get("timing_wait_soften", True)) else ""
     result.timing_gate_summary = (
-        f"고득점타이밍 {tag} · {len(targets)}종목 → OK {ok} · SCALE {scale} · WAIT {wait}"
+        f"고득점타이밍 {tag}{soft} · {len(targets)}종목 → OK {ok} · SCALE {scale} · WAIT {wait}"
     )
 
 

@@ -1,9 +1,11 @@
-"""recmtotal 규칙 고도화 — R7 유동성 순위 · R8 추매 불가 · R9 진입/계획 필터.
+"""recmtotal 규칙 고도화 — R7~R12 (유동성·추매·진입 · live·세션·TTL).
 
 주문 없음. 소프트 재순위·태그·signal_log 판정만.
 """
 
 from __future__ import annotations
+
+from datetime import datetime
 
 from utils.settings import get_entry_guard, get_recmtotal_settings
 
@@ -129,8 +131,19 @@ def apply_rule_entry_filters(result) -> None:
         result.rule_summary = f"{prev} · {bit}".strip(" ·") if prev else bit
 
 
-# 페널티 클수록 뒤로 (매수불가 > 계획실패 > 약한 RR > 추격)
-_DEMOTE_WEIGHT = (("매수불가", 40), ("PLAN_FAIL", 30), ("WEAK_RR", 20), ("CHASE", 10))
+# 페널티 클수록 뒤로 (매수불가 > 계획실패 > 약한 RR > 추격·live·세션)
+_DEMOTE_WEIGHT = (
+    ("매수불가", 40),
+    ("PLAN_FAIL", 30),
+    ("WEAK_RR", 20),
+    ("CHASE_LIVE", 18),
+    ("PREMIUM", 16),
+    ("CHASE", 10),
+    ("NO_ACT", 12),
+    ("GAP_WAIT", 11),
+    ("CLOSE_GUARD", 9),
+    ("STALE", 8),
+)
 
 
 def _soft_demote(ranked: list, notes: dict[str, str]) -> list:
@@ -145,8 +158,250 @@ def _soft_demote(ranked: list, notes: dict[str, str]) -> list:
     return sorted(ranked, key=key)
 
 
+def _append_note(notes: dict[str, str], code: str, tag: str) -> None:
+    notes[code] = f"{notes[code]} · {tag}".strip(" ·") if notes.get(code) else tag
+
+
+def _parse_quote(info: dict) -> tuple[int, float | None]:
+    """(현재가, 등락률%)."""
+
+    def to_int(raw) -> int:
+        text = str(raw or "").replace(",", "").strip().lstrip("+-")
+        try:
+            return int(float(text)) if text else 0
+        except ValueError:
+            return 0
+
+    def to_float(raw) -> float | None:
+        text = str(raw or "").replace(",", "").strip().lstrip("+")
+        try:
+            return float(text) if text else None
+        except ValueError:
+            return None
+
+    return to_int(info.get("cur_prc")), to_float(info.get("flu_rt"))
+
+
+def apply_live_entry_check(result, host: str | None = None) -> None:
+    """R12: 리포트 직전 live 시세로 plan premium·당일 추격 재검증."""
+    cfg = get_recmtotal_settings()
+    if not cfg.get("live_entry_check", True):
+        return
+    if not host:
+        print(f"{LOG} live: host 없음 — skip", flush=True)
+        return
+    eg = get_entry_guard()
+    prem_cap = float(eg.get("plan_max_premium_pct", 2.0))
+    max_chg = float(eg.get("max_change_pct", 8.0))
+    chase_gap = float(cfg.get("chase_gap_pct", eg.get("gap_pct", 4.0)))
+    top_n = int(cfg.get("live_check_top_n", 5))
+    from utils.settings import get_auto_buy_settings
+
+    min_score = get_auto_buy_settings()["min_score"]
+    notes = dict(getattr(result, "rule_notes", None) or {})
+    n_block = n_skip = 0
+    checked = 0
+    for i in result.ranked:
+        if checked >= top_n:
+            break
+        if i.total < min_score:
+            continue
+        if getattr(i, "log_action", "") == "buy_block":
+            continue
+        checked += 1
+        code = i.chart.code
+        try:
+            from api.ka10001 import fn_ka10001
+
+            info = fn_ka10001(host, code)
+            live, flu = _parse_quote(info if isinstance(info, dict) else {})
+        except Exception as exc:
+            print(f"{LOG} live quote {code}: {exc}", flush=True)
+            live, flu = 0, None
+        if live <= 0:
+            _append_note(notes, code, "LIVE_SKIP")
+            n_skip += 1
+            continue
+        plan = getattr(i.chart, "plan", None) or {}
+        entry = float(plan.get("entry") or 0)
+        metrics = getattr(i.chart, "metrics", None) or {}
+        tags: list[str] = []
+        if entry > 0:
+            prem = (live / entry - 1.0) * 100.0
+            if prem > prem_cap:
+                tags.append(f"PREMIUM({prem:+.1f}%>+{prem_cap:g}%)")
+        if flu is not None and flu >= max_chg:
+            tags.append(f"CHASE_LIVE(등락{flu:+.1f}%≥+{max_chg:g}%)")
+        # 일봉 MA20 갭이 이미 높고 live가 close 이상이면 추격 강화
+        gap_ma = float(metrics.get("gap_ma20") or 0)
+        close = float(metrics.get("close") or 0)
+        if gap_ma >= chase_gap and close > 0 and live >= close:
+            tags.append(f"CHASE_LIVE(gap_ma20={gap_ma:+.1f}%·live≥close)")
+        if tags:
+            tag = " · ".join(tags)
+            _append_note(notes, code, tag)
+            i.log_action = "buy_block"
+            i.log_note = tag[:80]
+            n_block += 1
+        else:
+            stamp = f"live={live:,}"
+            if flu is not None:
+                stamp += f"({flu:+.1f}%)"
+            _append_note(notes, code, stamp)
+            if not getattr(i, "log_action", ""):
+                i.log_action = "buy_ok"
+                i.log_note = stamp
+    result.rule_notes = notes
+    if n_block:
+        result.ranked = _soft_demote(result.ranked, notes)
+    bits = []
+    if n_block:
+        bits.append(f"LIVE차단 {n_block}")
+    if n_skip:
+        bits.append(f"LIVE스킵 {n_skip}")
+    if bits:
+        prev = result.rule_summary or ""
+        bit = " · ".join(bits)
+        result.rule_summary = f"{prev} · {bit}".strip(" ·") if prev else bit
+
+
+def session_act_phase(now: datetime | None = None, eg: dict | None = None) -> str:
+    """R11: closed | gap_wait | early | active | close_guard."""
+    from utils.market_hours import is_market_open
+
+    eg = eg or get_entry_guard()
+    now = now or datetime.now()
+    if not is_market_open():
+        return "closed"
+
+    def _hm(hhmm: str) -> tuple[int, int]:
+        h, m = str(hhmm).split(":")
+        return int(h), int(m)
+
+    def _before(hhmm: str) -> bool:
+        try:
+            return (now.hour, now.minute) < _hm(hhmm)
+        except ValueError:
+            return False
+
+    start = str(eg.get("start", "09:10") or "09:10")
+    end = str(eg.get("end", "15:15") or "15:15")
+    # entry_guard 매수 허용창 밖
+    if _before(start) or not _before(end):
+        if _before(start) and _before(str(eg.get("gap_wait_until", "10:00") or "10:00")):
+            return "gap_wait"
+        return "closed"
+    if _before(str(eg.get("gap_wait_until", "10:00") or "10:00")):
+        return "gap_wait"
+    if _before(str(eg.get("early_until", "10:30") or "10:30")):
+        return "early"
+    close_min = int(get_recmtotal_settings().get("close_guard_min", 20))
+    try:
+        eh, em = _hm(end)
+        end_m = eh * 60 + em
+    except ValueError:
+        end_m = 15 * 60 + 15
+    now_m = now.hour * 60 + now.minute
+    if close_min > 0 and now_m >= end_m - close_min:
+        return "close_guard"
+    return "active"
+
+
+def apply_session_act_gate(result, *, now: datetime | None = None) -> None:
+    """R11: entry_guard 시계와 buy_ok 정렬."""
+    from utils.settings import get_auto_buy_settings
+
+    cfg = get_recmtotal_settings()
+    if not cfg.get("session_act_gate", True):
+        return
+    eg = get_entry_guard()
+    phase = session_act_phase(now, eg)
+    result.timing_phase = phase
+    notes = dict(getattr(result, "rule_notes", None) or {})
+    min_score = get_auto_buy_settings()["min_score"]
+    min_pace = float(eg.get("min_value_pace", 0.5))
+    n = 0
+    for i in result.ranked:
+        if i.total < min_score:
+            continue
+        if getattr(i, "log_action", "") == "buy_block":
+            continue
+        # buy_ok 이거나 점수만 충족한 후보
+        if getattr(i, "log_action", "") not in ("buy_ok", "observe", ""):
+            continue
+        code = i.chart.code
+        note = notes.get(code, "")
+        tag = ""
+        action = ""
+        if phase == "closed":
+            tag, action = "NO_ACT(장외)", "observe"
+        elif phase == "gap_wait":
+            if "CHASE" in note or "PREMIUM" in note:
+                tag, action = "GAP_WAIT(추격)", "buy_block"
+            else:
+                tag, action = "GAP_WAIT", "observe"
+        elif phase == "close_guard":
+            liq = getattr(i.chart, "liquidity", None)
+            pace = getattr(liq, "pace", None) if liq is not None else None
+            if pace is None and liq is not None:
+                pace = getattr(liq, "value_pace", None)
+            if pace is not None and float(pace) < min_pace:
+                tag, action = f"CLOSE_GUARD(pace={float(pace):.2f}<{min_pace:g})", "observe"
+            else:
+                tag, action = "CLOSE_GUARD", "observe"
+        if not tag:
+            continue
+        _append_note(notes, code, tag)
+        i.log_action = action
+        i.log_note = tag[:80]
+        n += 1
+    result.rule_notes = notes
+    prev = result.rule_summary or ""
+    bit = f"세션:{phase}" + (f" {n}건" if n else "")
+    result.rule_summary = f"{prev} · {bit}".strip(" ·") if prev else bit
+    if n:
+        result.ranked = _soft_demote(result.ranked, notes)
+
+
+def apply_signal_freshness(result, *, now: datetime | None = None) -> None:
+    """R10: 배치 연령 초과 시 STALE · buy_ok→observe."""
+    cfg = get_recmtotal_settings()
+    max_age = int(cfg.get("signal_max_age_sec", 900))
+    if max_age <= 0:
+        return
+    now = now or datetime.now()
+    run_at = getattr(result, "run_at", None) or now
+    age = max(0.0, (now - run_at).total_seconds())
+    result.signal_age_sec = int(age)
+    if age <= max_age:
+        return
+    result.signal_stale = True
+    if not cfg.get("stale_demote", True):
+        prev = result.rule_summary or ""
+        bit = f"STALE({int(age)}s>{max_age}s)"
+        result.rule_summary = f"{prev} · {bit}".strip(" ·") if prev else bit
+        return
+    notes = dict(getattr(result, "rule_notes", None) or {})
+    n = 0
+    for i in result.ranked:
+        if getattr(i, "log_action", "") != "buy_ok":
+            continue
+        code = i.chart.code
+        tag = f"STALE(재채점권고·{int(age)}s)"
+        _append_note(notes, code, tag)
+        i.log_action = "observe"
+        i.log_note = tag[:80]
+        n += 1
+    result.rule_notes = notes
+    if n:
+        result.ranked = _soft_demote(result.ranked, notes)
+    prev = result.rule_summary or ""
+    bit = f"STALE demote {n} ({int(age)}s>" + f"{max_age}s)"
+    result.rule_summary = f"{prev} · {bit}".strip(" ·") if prev else bit
+
+
 def apply_recmtotal_rules(result) -> None:
-    """Gemini enrich 직전 규칙 패스."""
+    """Gemini enrich 직전 규칙 패스 (R7–R9)."""
     try:
         apply_scale_operability(result)
     except Exception as exc:
@@ -155,3 +410,19 @@ def apply_recmtotal_rules(result) -> None:
         apply_rule_entry_filters(result)
     except Exception as exc:
         print(f"{LOG} entry: {exc}", flush=True)
+
+
+def apply_recmtotal_timing_rules(result, host: str | None = None, *, now: datetime | None = None) -> None:
+    """Gemini enrich 이후 타이밍 패스 (R12→R11→R10)."""
+    try:
+        apply_live_entry_check(result, host=host)
+    except Exception as exc:
+        print(f"{LOG} live: {exc}", flush=True)
+    try:
+        apply_session_act_gate(result, now=now)
+    except Exception as exc:
+        print(f"{LOG} session: {exc}", flush=True)
+    try:
+        apply_signal_freshness(result, now=now)
+    except Exception as exc:
+        print(f"{LOG} freshness: {exc}", flush=True)

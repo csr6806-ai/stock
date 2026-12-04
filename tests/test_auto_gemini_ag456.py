@@ -28,7 +28,7 @@ class BuyTimingGateTest(unittest.TestCase):
             {"code": "A", "action": "WAIT", "rationale": "추격"},
             {"code": "B", "action": "SCALE", "rationale": "축소"},
         ]
-        cfg = {"buy_timing": "confirm", "auto_place_above": 65}
+        cfg = {"buy_timing": "confirm", "auto_place_above": 65, "timing_wait_soften": False}
         with (
             mock.patch("trading.auto_gemini.post_gemini", return_value=({}, None)),
             mock.patch(
