@@ -156,6 +156,65 @@ def sort_pending_urgency(pending: list[PendingSell]) -> list[PendingSell]:
     return [p for _, p in indexed]
 
 
+def apply_sell_pending_budget(
+    pending: list[PendingSell],
+    holdings: list[Holding] | None = None,
+    *,
+    equity: float | None = None,
+    cap_pct: float | None = None,
+) -> tuple[list[PendingSell], list[PendingSell], float, float]:
+    """A15: 임계 우선 · 중위 평가금액/equity ≤ cap%. returns (kept, deferred, used_pct, cap)."""
+    cfg = get_auto_sell_settings()
+    if not bool(cfg.get("sell_budget_gate", True)):
+        return list(pending), [], 0.0, 0.0
+    if cap_pct is None:
+        try:
+            cap_pct = float(cfg.get("sell_budget_pct", 40))
+        except (TypeError, ValueError):
+            cap_pct = 40.0
+    cap = max(0.0, float(cap_pct))
+    if equity is None:
+        equity = 0.0
+        for h in holdings or []:
+            px = int(getattr(h, "price", 0) or 0)
+            qty = int(getattr(h, "qty", 0) or 0)
+            if px > 0 and qty > 0:
+                equity += px * qty
+        if equity <= 0:
+            for p in pending:
+                if p.price > 0 and p.held_qty > 0:
+                    equity += p.price * p.held_qty
+    if equity <= 0 or cap <= 0:
+        return list(pending), [], 0.0, cap
+    kept: list[PendingSell] = []
+    deferred: list[PendingSell] = []
+    used = 0.0
+    for p in pending:
+        notional = max(0, int(p.qty)) * max(0, int(p.price))
+        cost_pct = notional / equity * 100.0
+        # urgency 미설정 시 산출. full(step_to 기본값)만으로 임계 취급하지 않음
+        tier = int(p.urgency_tier) if p.urgency_tier is not None else urgency_tier(p)
+        if p.urgency_tier != tier:
+            p.urgency_tier = tier
+        critical = tier <= 1 or any(
+            k in (p.sell_type or "") for k in ("절대 손절", "개별 악재", "최후 손절", "최종 익절")
+        )
+        if critical:
+            kept.append(p)
+            used += cost_pct
+            continue
+        if used + cost_pct <= cap + 1e-9:
+            kept.append(p)
+            used += cost_pct
+        else:
+            deferred.append(p)
+            print(
+                f"[auto_sell] budget defer {p.code} need={cost_pct:.1f}% used={used:.1f}/{cap:g}%",
+                flush=True,
+            )
+    return kept, deferred, used, cap
+
+
 def apply_review_to_pending(
     pending: list[PendingSell], review: ReviewResult | None, mode: str
 ) -> tuple[list[PendingSell], list[PendingSell]]:
@@ -215,6 +274,9 @@ class DiagnosisResult:
     gemini_excluded: list[PendingSell] = field(default_factory=list)  # soft REJECT 로 pending 제외
     rebalance: RebalancePlan | None = None  # 시황 연동 주식 비중 초과 시 리밸런싱 계획
     run_at: datetime = field(default_factory=datetime.now)
+    budget_used_pct: float = 0.0  # A15
+    budget_cap_pct: float = 0.0  # A15
+    budget_deferred: list[PendingSell] = field(default_factory=list)  # A15
 
 
 @dataclass
@@ -452,7 +514,17 @@ def run_diagnosis(
                 print(f"[auto_sell] sell-rank SKIP: {exc}", flush=True)
             if get_auto_sell_settings().get("urgency_sort", True):
                 result.pending = sort_pending_urgency(result.pending)
-            set_pending(result.pending, result.timeout_sec, on_expire)  # 검토가 끝난 뒤 승인 시간을 잰다
+            # A15: 중위 매도 승인 예산
+            try:
+                kept, deferred, used, cap = apply_sell_pending_budget(result.pending, holdings)
+                result.pending = kept
+                result.budget_deferred = deferred
+                result.budget_used_pct = used
+                result.budget_cap_pct = cap
+            except Exception as exc:
+                print(f"[auto_sell] sell budget: {exc}", flush=True)
+            if result.pending:
+                set_pending(result.pending, result.timeout_sec, on_expire)  # 검토가 끝난 뒤 승인 시간을 잰다
     elif result.pending and result.closed:
         from trading.deferred_sell import save_deferred
 

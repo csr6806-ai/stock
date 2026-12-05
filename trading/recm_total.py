@@ -7,7 +7,7 @@
   종합 = 수급×55% + 차트×25% + 섹터×5% + 시황×5% + 유동성×5% + 재료×5%
          (+ 뉴스·추매 extras) · 본점수 < 65 이면 섹터 가중 ½ (Threshold Guard)
          · Panic 시장 50점 상한 · 치명적 악재 0점 차단
-순위: 종합 점수 → 수급 점수 → 20일 평균 거래대금(유동성) · 규칙 필터(추매불가·진입/계획·live·세션·TTL) soft demote.
+순위: 종합 점수 → 수급 점수 → 20일 평균 거래대금(유동성) · 규칙 필터(추매불가·진입/계획·live·테이프·진입밴드·세션·섹터과밀·TTL) soft demote.
 """
 
 from __future__ import annotations
@@ -175,6 +175,7 @@ class TotalResult:
     timing_phase: str = ""  # R11 session phase
     signal_age_sec: int = 0  # R10
     signal_stale: bool = False
+    live_quotes: dict[str, int] = field(default_factory=dict)  # R12/R14 code→live 원
     run_at: datetime = field(default_factory=datetime.now)
 
     @property
@@ -270,7 +271,7 @@ def run_total(
     except Exception as exc:
         print(f"[recmtotal] Gemini 보강 실패: {exc}", flush=True)
         result.cio_summary = f"Gemini 보강 오류 — {exc}"[:80]
-    # R12→R11→R10: live·세션·신호 TTL (Gemini 이후 · signal_log 직전)
+    # R12→R13→R14→R11→R15→R10: live·테이프·진입밴드·세션·섹터과밀·TTL (Gemini 이후)
     try:
         from trading.recm_total_rules import apply_recmtotal_timing_rules
 

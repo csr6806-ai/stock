@@ -20,7 +20,7 @@ import threading
 from collections.abc import Callable
 
 from telegram.commands.recm_cmd import start_locked
-from telegram.tel_send import edit_message, send_message, send_message_get_id
+from telegram.tel_send import edit_message, flush_outbound, send_message, send_message_get_id
 from trading.external_account import (
     ExternalAccountError,
     Lot,
@@ -144,6 +144,8 @@ def _placeholder_job(account: str, placeholder: str, build: Callable[[], str], f
         message_id = send_message_get_id(placeholder)
 
         def _deliver(text: str) -> None:
+            # progress·훅이 비동기 큐로 보낸 메시지가 edit 보다 늦게 나가 리포트 중간에 끼지 않게 먼저 비움
+            flush_outbound()
             if message_id:
                 edit_message(message_id, text)
             else:
@@ -201,13 +203,9 @@ def _analyze(account_query: str) -> str:
     def _build() -> str:
         pf = calculate_external_portfolio(account, host)
         def _progress(msg: str) -> None:
+            # 텔레그램으로는 보내지 않음 — send_message(비동기)와 edit_message(동기)가
+            # 섞이면 최종 리포트 중간에 [watch] 진행 문구가 끼어 든다. 콘솔만 남김.
             print(f"[watch-real-anal] {msg}", flush=True)
-            try:
-                from telegram.tel_send import send_message
-
-                send_message(f"[{account}] {msg}")
-            except Exception:
-                pass
 
         from trading.watch_real_hooks import after_anal
 

@@ -282,6 +282,16 @@ def format_diagnosis(result: DiagnosisResult) -> list[str]:
             bold("[1] Auto Sell 매도 진단 리포트"),
             _DIVIDER,
             esc(f"* 계좌: {get_trading_mode_label()} · {result.run_at:%m/%d %H:%M} · 총 {len(opps)}종목"),
+            *(
+                [
+                    esc(
+                        f"* 매도예산: {result.budget_used_pct:.1f}/{result.budget_cap_pct:g}% "
+                        f"(defer {len(result.budget_deferred)}건)"
+                    )
+                ]
+                if getattr(result, "budget_cap_pct", 0) > 0
+                else []
+            ),
             esc(
                 f"* 기준: [FULL] 3/3 전량({TRIGGER}점↑/절대손절) · [2/3] 누적 "
                 f"({WATCH_HIGH}~{TRIGGER - 1}점) · [1/3] 누적 ({WATCH}~{WATCH_HIGH - 1}점) · "

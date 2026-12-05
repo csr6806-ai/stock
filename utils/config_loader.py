@@ -139,16 +139,48 @@ def _apply(binding: _Binding, params: ScoringParams) -> None:
         binding.derive(binding.namespace)
 
 
+# 섹션 별칭 — 브리핑/문서의 market_analysis ≈ 모듈 market_analyzer
+# (짧은 약칭 market/recm 은 resolve 전용 · JSON 저장 키로 쓰지 않음)
+_SECTION_ALIASES = {
+    "market_analysis": "market_analyzer",
+    "market": "market_analyzer",
+    "recm": "recm_scoring",
+}
+_PERSIST_ALIASES = frozenset({"market_analysis"})  # scoring_params.json 에 미러할 별칭
+
+
+def _merged_section_data(data: dict, section: str, defaults: dict) -> dict:
+    """본 섹션 + 별칭(market_analysis 등)을 합친다. 별칭이 있으면 덮어쓴다."""
+    base = data.get(section) if isinstance(data.get(section), dict) else {}
+    merged = {**{k: _to_json(v) for k, v in defaults.items()}, **base}
+    for alias, canon in _SECTION_ALIASES.items():
+        if canon != section:
+            continue
+        extra = data.get(alias)
+        if isinstance(extra, dict):
+            merged = {**merged, **{k: v for k, v in extra.items() if not str(k).startswith("_")}}
+    return merged
+
+
 def bind(section: str, namespace: dict, keys: Iterable[str], *, derive: Callable[[dict], None] | None = None) -> ScoringParams:
     """모듈 상수(namespace[key] = 코드 기본값)를 JSON 값으로 교체하고 등록. 파일에 섹션이 없으면 기본값으로 채워 저장."""
     with _lock:
         defaults = {k: namespace[k] for k in keys}
         data = load_json(PARAMS_FILE)
-        section_data = data.get(section)
-        if not isinstance(section_data, dict) or any(k not in section_data for k in defaults):
-            section_data = {**{k: _to_json(v) for k, v in defaults.items()}, **(section_data if isinstance(section_data, dict) else {})}
-            if PARAMS_FILE.parent.is_dir():  # 드라이브가 끊긴 순간 빈 내용으로 다른 섹션을 덮어쓰지 않게
-                save_json(PARAMS_FILE, {**data, section: section_data})
+        section_data = _merged_section_data(data, section, defaults)
+        # 본 섹션·별칭 모두 기본 키를 갖추게 저장 (브리핑의 market_analysis 포함)
+        to_save = dict(data)
+        need_save = False
+        alias_keys = [a for a, c in _SECTION_ALIASES.items() if c == section and a in _PERSIST_ALIASES]
+        for store_key in (section, *alias_keys):
+            cur = to_save.get(store_key) if isinstance(to_save.get(store_key), dict) else {}
+            filled = {**{k: _to_json(v) for k, v in defaults.items()}, **cur}
+            if cur != filled or store_key not in to_save:
+                to_save[store_key] = filled
+                need_save = True
+        if need_save and PARAMS_FILE.parent.is_dir():
+            save_json(PARAMS_FILE, to_save)
+            section_data = _merged_section_data(to_save, section, defaults)
         params = ScoringParams(section, defaults, section_data)
         binding = _Binding(namespace, defaults, derive, params)
         _apply(binding, params)
@@ -169,7 +201,8 @@ def reload_params() -> dict[str, dict[str, tuple]]:
         changes: dict[str, dict[str, tuple]] = {}
         for section, binding in _registry.items():
             before = binding.params.values()
-            params = ScoringParams(section, binding.defaults, data.get(section))
+            raw = _merged_section_data(data, section, binding.defaults)
+            params = ScoringParams(section, binding.defaults, raw)
             _apply(binding, params)
             diff = {k: (before[k], v) for k, v in params.values().items() if before[k] != v}
             if diff:
@@ -195,10 +228,14 @@ def maybe_reload() -> bool:
     return True
 
 
+def canonical_section(name: str) -> str:
+    key = name.strip().lower()
+    return _SECTION_ALIASES.get(key, key)
+
+
 def same_section(section: str, name: str) -> bool:
-    """recm_scoring ← 'recm_scoring' · 'recm' (첫 단어 약칭)."""
-    name = name.strip().lower()
-    return section.lower() == name or section.split("_")[0] == name
+    """recm_scoring ← 'recm_scoring' · 'recm' · market_analyzer ← 'market_analysis'."""
+    return canonical_section(section) == canonical_section(name)
 
 
 def resolve(target: str) -> tuple[str, str]:

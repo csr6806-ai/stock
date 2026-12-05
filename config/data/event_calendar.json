@@ -281,6 +281,16 @@
       "seen": "2026-12-02",
       "date_text": "12월 1일",
       "anticipated": false
+    },
+    {
+      "event_type": "PARTNERSHIP",
+      "title": "2026 지역사회공헌 인정제 인정패 수여식",
+      "date": "2026-12-01",
+      "status": "RELEASED",
+      "source": "ai",
+      "seen": "2026-12-04",
+      "date_text": "지난 1일",
+      "anticipated": false
     }
   ]
 }

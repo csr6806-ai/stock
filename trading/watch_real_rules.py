@@ -1,4 +1,4 @@
-"""watch real anal 규칙 고도화 WR7~WR14 — 승자보호·비중·시황·타이밍 보조.
+"""watch real anal 규칙 고도화 WR7~WR20 — 승자보호·비중·시황·타이밍·규모·예산·점수게이트.
 
 주문 없음. position_action 오버레이 + soft-exit/state 연동.
 """
@@ -412,3 +412,94 @@ def rebound_dwell_ready(
 def pulse_timer_ready(since: str, confirm_sec: float, *, now: datetime | None = None) -> bool:
     """WR17: partial/trail 펄스 confirm."""
     return floor_confirm_ready(since, now=now, confirm_sec=confirm_sec)
+
+
+# ---------------------------------------------------------------------------
+# WR18 size ladder · WR20 score conflict
+# ---------------------------------------------------------------------------
+
+_SIZE_FULL = frozenset({FULL_STOP, MISSED_STOP_EXIT, FULL_TAKE})
+_SCORE_MID = frozenset({REDUCE, STAGNANT_EXIT})
+
+
+def soft_exit_size_hint(
+    kind: str,
+    held_qty: int,
+    *,
+    partial_stage: int = 0,
+    rules=None,
+    stage_boost: float | None = None,
+    concentration: bool = False,
+) -> tuple[float, int, str]:
+    """WR18: (ratio, sell_qty, note). held_qty≤0 이면 qty=0."""
+    from trading.position_action import ActionRules
+    from utils.settings import get_portfolio_advisor, get_position_action
+
+    r = rules or ActionRules.from_settings()
+    pacfg = get_position_action()
+    cfg = get_portfolio_advisor()
+    if stage_boost is None:
+        try:
+            stage_boost = float(cfg.get("soft_exit_stage_boost", 0.25))
+        except (TypeError, ValueError):
+            stage_boost = 0.25
+    trail_r = float(pacfg.get("trail_protect_ratio", 0.5))
+    conc_r = float(pacfg.get("concentration_sell_ratio", r.partial_sell_ratio))
+    if kind in _SIZE_FULL:
+        ratio = 1.0
+    elif kind == PARTIAL_TAKE:
+        ratio = float(r.partial_sell_ratio)
+        stage = max(0, int(partial_stage or 0))
+        if stage >= 1:
+            ratio = min(1.0, ratio + stage * float(stage_boost))
+    elif kind == TRAIL_PROTECT:
+        ratio = trail_r
+    elif kind == REBOUND_EXIT:
+        ratio = float(r.rebound_exit_ratio)
+    elif kind == REDUCE:
+        ratio = conc_r if concentration else float(r.partial_sell_ratio)
+    elif kind == STAGNANT_EXIT:
+        ratio = float(r.partial_sell_ratio)
+    else:
+        ratio = float(r.partial_sell_ratio)
+    ratio = max(0.0, min(1.0, ratio))
+    qty = int(held_qty or 0)
+    if qty <= 0:
+        return ratio, 0, f"{ratio:.0%}"
+    if ratio >= 0.999:
+        sell = qty
+    else:
+        sell = max(1, int(round(qty * ratio)))
+        sell = min(sell, qty)
+    return ratio, sell, f"{sell}주({ratio:.0%})"
+
+
+def soft_exit_score_gate(
+    kind: str,
+    score: int | None,
+    *,
+    reason: str = "",
+    hold_score: int | None = None,
+    collapse_max: int | None = None,
+) -> tuple[bool, str, int]:
+    """WR20: (allow_seed, note, urgency_escalate).
+
+    mid-tier + 고점수 → 시드 억제. 붕괴 점수 → escalate 1.
+    비중(concentration) 사유는 고점수여도 통과.
+    """
+    from trading.position_action import ActionRules
+
+    if kind not in _SCORE_MID:
+        return True, "", 0
+    if "비중" in (reason or ""):
+        return True, "", 0
+    r = ActionRules.from_settings()
+    hold = int(hold_score if hold_score is not None else r.hold_score)
+    collapse = int(collapse_max if collapse_max is not None else r.collapse_max_score)
+    if score is None:
+        return True, "", 0
+    if int(score) >= hold:
+        return False, f"SCORE_HOLD({score}≥{hold})", 0
+    if int(score) <= collapse:
+        return True, f"SCORE_COLLAPSE({score}≤{collapse})", 1
+    return True, "", 0

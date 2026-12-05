@@ -157,7 +157,12 @@
     "soft_exit_escalate_after": 1,
     "soft_exit_worsen_pct": 1.0,
     "soft_exit_reoffer_cooldown_min": 30,
-    "soft_exit_critical_cooldown_min": 10
+    "soft_exit_critical_cooldown_min": 10,
+    "soft_exit_size_hint": true,
+    "soft_exit_stage_boost": 0.25,
+    "soft_exit_budget_gate": true,
+    "soft_exit_budget_weight_pct": 35,
+    "soft_exit_score_gate": true
   },
   "auto_buy": {
     "cond_seq": "0",
@@ -175,7 +180,12 @@
     "buy_timing": "confirm",
     "timing_wait_soften": true,
     "scale_in_gemini": "confirm",
-    "limit_followup": true
+    "limit_followup": true,
+    "sector_crowd_gate": true,
+    "crowd_keep_n": 2,
+    "buy_signal_max_age_sec": 900,
+    "buy_stale_demote": true,
+    "buy_stale_scale": 0.5
   },
   "login_renewal": {
     "enabled": true,
@@ -203,7 +213,9 @@
     "execute_rediagnose": false,
     "gemini_action": "soft",
     "sell_rank": "advisory",
-    "urgency_sort": true
+    "urgency_sort": true,
+    "sell_budget_gate": true,
+    "sell_budget_pct": 40
   },
   "auto_position_advisor": {
     "enabled": true,
@@ -341,7 +353,13 @@
     "session_act_gate": true,
     "close_guard_min": 20,
     "signal_max_age_sec": 900,
-    "stale_demote": true
+    "stale_demote": true,
+    "tape_confirm": true,
+    "tape_min_strength": 95,
+    "entry_zone_gate": true,
+    "entry_zone_below_pct": 3.0,
+    "sector_crowd_gate": true,
+    "crowd_keep_n": 2
   },
   "watchlist": {
     "min_score": 60,

@@ -612,13 +612,33 @@ def _detail(st: MarketStatus) -> list[str]:
 
 
 class MarketAnalyzer:
-    """KOSPI·KOSDAQ 시황 수집기. analyze() 는 CACHE_SEC 안에서는 마지막 결과를 재사용한다."""
+    """KOSPI·KOSDAQ 시황 수집기. analyze() 는 CACHE_SEC 안에서는 마지막 결과를 재사용한다.
+
+    임계값은 scoring_params.json 의 market_analyzer / market_analysis 에서 로드
+    (utils.settings.get_market_analysis_params · 누락 시 모듈 상수 fallback).
+    """
 
     def __init__(self, cache_sec: float = CACHE_SEC) -> None:
         self.cache_sec = cache_sec
         self._lock = threading.Lock()
         self._cached: dict[str, MarketStatus] = {}
         self._at = 0.0
+        self.params = self._load_params()
+
+    @staticmethod
+    def _load_params() -> dict:
+        try:
+            from utils.settings import get_market_analysis_params
+
+            return get_market_analysis_params()
+        except Exception as exc:
+            print(f"[market] params load fallback: {exc}", flush=True)
+            return {k: globals()[k] for k in PARAM_KEYS if k in globals()}
+
+    def refresh_params(self) -> dict:
+        """Hot-reload 후 캐시된 params 스냅샷 갱신."""
+        self.params = self._load_params()
+        return self.params
 
     def analyze(self, host: str, *, refresh: bool = False) -> dict[str, MarketStatus]:
         """{"0": KOSPI, "10": KOSDAQ}. 지수 조회에 실패한 시장은 빠진다 (보정 없음)."""
@@ -654,6 +674,7 @@ def get_market_status(host: str, *, refresh: bool = False) -> dict[str, MarketSt
     config_loader.maybe_reload()
     if config_loader.version() != _params_version[0]:
         _params_version[0] = config_loader.version()
+        _analyzer.refresh_params()
         refresh = True
     return _analyzer.analyze(host, refresh=refresh)
 

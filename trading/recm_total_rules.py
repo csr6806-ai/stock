@@ -1,4 +1,4 @@
-"""recmtotal 규칙 고도화 — R7~R12 (유동성·추매·진입 · live·세션·TTL).
+"""recmtotal 규칙 고도화 — R7~R15 (유동성·추매·진입 · live·테이프·진입밴드·세션·섹터과밀·TTL).
 
 주문 없음. 소프트 재순위·태그·signal_log 판정만.
 """
@@ -131,16 +131,21 @@ def apply_rule_entry_filters(result) -> None:
         result.rule_summary = f"{prev} · {bit}".strip(" ·") if prev else bit
 
 
-# 페널티 클수록 뒤로 (매수불가 > 계획실패 > 약한 RR > 추격·live·세션)
+# 페널티 클수록 뒤로 (매수불가 > 계획실패 > 약한 RR > 추격·live·세션·테이프·과밀)
 _DEMOTE_WEIGHT = (
     ("매수불가", 40),
+    ("BELOW_STOP", 35),
     ("PLAN_FAIL", 30),
     ("WEAK_RR", 20),
     ("CHASE_LIVE", 18),
     ("PREMIUM", 16),
-    ("CHASE", 10),
+    ("TAPE_WAIT", 14),
+    ("DIP_WAIT", 13),
+    ("ZONE_HIGH", 13),
     ("NO_ACT", 12),
     ("GAP_WAIT", 11),
+    ("CROWD", 10),
+    ("CHASE", 10),
     ("CLOSE_GUARD", 9),
     ("STALE", 8),
 )
@@ -199,6 +204,7 @@ def apply_live_entry_check(result, host: str | None = None) -> None:
 
     min_score = get_auto_buy_settings()["min_score"]
     notes = dict(getattr(result, "rule_notes", None) or {})
+    quotes = dict(getattr(result, "live_quotes", None) or {})
     n_block = n_skip = 0
     checked = 0
     for i in result.ranked:
@@ -222,6 +228,7 @@ def apply_live_entry_check(result, host: str | None = None) -> None:
             _append_note(notes, code, "LIVE_SKIP")
             n_skip += 1
             continue
+        quotes[code] = live
         plan = getattr(i.chart, "plan", None) or {}
         entry = float(plan.get("entry") or 0)
         metrics = getattr(i.chart, "metrics", None) or {}
@@ -251,6 +258,7 @@ def apply_live_entry_check(result, host: str | None = None) -> None:
             if not getattr(i, "log_action", ""):
                 i.log_action = "buy_ok"
                 i.log_note = stamp
+    result.live_quotes = quotes
     result.rule_notes = notes
     if n_block:
         result.ranked = _soft_demote(result.ranked, notes)
@@ -400,6 +408,200 @@ def apply_signal_freshness(result, *, now: datetime | None = None) -> None:
     result.rule_summary = f"{prev} · {bit}".strip(" ·") if prev else bit
 
 
+def apply_tape_confirm(result) -> None:
+    """R13: buy_ok에 유동성 pace·체결강도·스프레드 게이트 (추가 TR 없음)."""
+    from utils.settings import get_auto_buy_settings
+
+    cfg = get_recmtotal_settings()
+    if not cfg.get("tape_confirm", True):
+        return
+    eg = get_entry_guard()
+    min_pace = float(eg.get("min_value_pace", 0.5))
+    min_str = float(cfg.get("tape_min_strength", 95))
+    max_spread = int(eg.get("max_spread_ticks", 3))
+    min_score = get_auto_buy_settings()["min_score"]
+    notes = dict(getattr(result, "rule_notes", None) or {})
+    n_wait = n_ok = n_skip = 0
+    for i in result.ranked:
+        if i.total < min_score or getattr(i, "log_action", "") != "buy_ok":
+            continue
+        code = i.chart.code
+        liq = getattr(i.chart, "liquidity", None)
+        if liq is None:
+            _append_note(notes, code, "TAPE_SKIP")
+            n_skip += 1
+            continue
+        tags: list[str] = []
+        pace = getattr(liq, "pace", None)
+        strength = getattr(liq, "strength", None)
+        spread = getattr(liq, "spread_ticks", None)
+        if pace is not None and float(pace) < min_pace:
+            tags.append(f"TAPE_WAIT(pace={float(pace):.2f}<{min_pace:g})")
+        if strength is not None and float(strength) < min_str:
+            tags.append(f"TAPE_WAIT(strength={float(strength):.0f}<{min_str:g})")
+        if spread is not None and int(spread) > max_spread:
+            tags.append(f"TAPE_WAIT(spread={int(spread)}틱>{max_spread})")
+        if tags:
+            tag = " · ".join(tags)
+            _append_note(notes, code, tag)
+            i.log_action = "observe"
+            i.log_note = tag[:80]
+            n_wait += 1
+        elif pace is None and strength is None and spread is None:
+            _append_note(notes, code, "TAPE_SKIP")
+            n_skip += 1
+        else:
+            _append_note(notes, code, "TAPE_OK")
+            n_ok += 1
+    result.rule_notes = notes
+    if n_wait:
+        result.ranked = _soft_demote(result.ranked, notes)
+    bits = []
+    if n_wait:
+        bits.append(f"TAPE대기 {n_wait}")
+    if n_ok:
+        bits.append(f"TAPE통과 {n_ok}")
+    if n_skip:
+        bits.append(f"TAPE스킵 {n_skip}")
+    if bits:
+        prev = result.rule_summary or ""
+        bit = " · ".join(bits)
+        result.rule_summary = f"{prev} · {bit}".strip(" ·") if prev else bit
+
+
+def _ref_price(result, item) -> float:
+    """R14용 기준가: live_quotes → metrics.close."""
+    code = item.chart.code
+    quotes = getattr(result, "live_quotes", None) or {}
+    live = quotes.get(code)
+    if live and live > 0:
+        return float(live)
+    metrics = getattr(item.chart, "metrics", None) or {}
+    close = float(metrics.get("close") or 0)
+    return close if close > 0 else 0.0
+
+
+def apply_entry_zone_gate(result) -> None:
+    """R14: live/close ↔ plan.entry 근접만 buy_ok 유지."""
+    from utils.settings import get_auto_buy_settings
+
+    cfg = get_recmtotal_settings()
+    if not cfg.get("entry_zone_gate", True):
+        return
+    eg = get_entry_guard()
+    below = float(cfg.get("entry_zone_below_pct", 3.0))
+    above = float(eg.get("plan_max_premium_pct", 2.0))
+    min_score = get_auto_buy_settings()["min_score"]
+    notes = dict(getattr(result, "rule_notes", None) or {})
+    n_zone = n_dip = n_high = n_stop = 0
+    for i in list(result.ranked):
+        if i.total < min_score:
+            continue
+        if getattr(i, "log_action", "") != "buy_ok":
+            continue
+        code = i.chart.code
+        plan = getattr(i.chart, "plan", None) or {}
+        entry = float(plan.get("entry") or 0)
+        stop = float(plan.get("stop") or 0)
+        if entry <= 0:
+            continue
+        px = _ref_price(result, i)
+        if px <= 0:
+            continue
+        if stop > 0 and px <= stop:
+            tag = f"BELOW_STOP(px={px:,.0f}≤stop={stop:,.0f})"
+            _append_note(notes, code, tag)
+            i.log_action = "buy_block"
+            i.log_note = tag[:80]
+            n_stop += 1
+            continue
+        dist = (px / entry - 1.0) * 100.0
+        if -below <= dist <= above:
+            _append_note(notes, code, f"ENTRY_ZONE(dist={dist:+.1f}%)")
+            n_zone += 1
+            continue
+        if dist < -below:
+            tag = f"DIP_WAIT(dist={dist:+.1f}%<-{below:g}%)"
+            _append_note(notes, code, tag)
+            i.log_action = "observe"
+            i.log_note = tag[:80]
+            n_dip += 1
+        else:
+            tag = f"ZONE_HIGH(dist={dist:+.1f}%>+{above:g}%)"
+            _append_note(notes, code, tag)
+            i.log_action = "observe"
+            i.log_note = tag[:80]
+            n_high += 1
+    result.rule_notes = notes
+    if n_dip or n_high or n_stop:
+        result.ranked = _soft_demote(result.ranked, notes)
+    bits = []
+    if n_zone:
+        bits.append(f"진입밴드 {n_zone}")
+    if n_dip:
+        bits.append(f"DIP대기 {n_dip}")
+    if n_high:
+        bits.append(f"ZONE높음 {n_high}")
+    if n_stop:
+        bits.append(f"손절이하 {n_stop}")
+    if bits:
+        prev = result.rule_summary or ""
+        bit = " · ".join(bits)
+        result.rule_summary = f"{prev} · {bit}".strip(" ·") if prev else bit
+
+
+def _sector_name(item) -> str:
+    fit = getattr(item.chart, "sector_fit", None)
+    if fit is None:
+        return "미분류"
+    sector = getattr(fit, "sector", None)
+    name = getattr(sector, "name", None) if sector is not None else None
+    return str(name).strip() if name else "미분류"
+
+
+def apply_sector_crowd(result) -> None:
+    """R15: 섹터당 buy_ok 상한 · 초과분 observe."""
+    from utils.settings import get_auto_buy_settings
+
+    cfg = get_recmtotal_settings()
+    if not cfg.get("sector_crowd_gate", True):
+        return
+    keep_n = max(1, int(cfg.get("crowd_keep_n", 2)))
+    min_score = get_auto_buy_settings()["min_score"]
+    groups: dict[str, list] = {}
+    for i in result.ranked:
+        if getattr(i, "log_action", "") != "buy_ok":
+            continue
+        if i.total < min_score:
+            continue
+        groups.setdefault(_sector_name(i), []).append(i)
+    notes = dict(getattr(result, "rule_notes", None) or {})
+    n = 0
+    for sector, items in groups.items():
+        if len(items) <= keep_n:
+            continue
+        ordered = sorted(
+            items,
+            key=lambda x: (x.total, getattr(x.sd, "total", 0), avg_value20(x)),
+            reverse=True,
+        )
+        for rank, i in enumerate(ordered, 1):
+            if rank <= keep_n:
+                continue
+            code = i.chart.code
+            tag = f"CROWD({sector}·{rank}/{len(ordered)}·keep{keep_n})"
+            _append_note(notes, code, tag)
+            i.log_action = "observe"
+            i.log_note = tag[:80]
+            n += 1
+    result.rule_notes = notes
+    if n:
+        result.ranked = _soft_demote(result.ranked, notes)
+        prev = result.rule_summary or ""
+        bit = f"섹터과밀 demote {n}"
+        result.rule_summary = f"{prev} · {bit}".strip(" ·") if prev else bit
+
+
 def apply_recmtotal_rules(result) -> None:
     """Gemini enrich 직전 규칙 패스 (R7–R9)."""
     try:
@@ -413,15 +615,27 @@ def apply_recmtotal_rules(result) -> None:
 
 
 def apply_recmtotal_timing_rules(result, host: str | None = None, *, now: datetime | None = None) -> None:
-    """Gemini enrich 이후 타이밍 패스 (R12→R11→R10)."""
+    """Gemini enrich 이후 타이밍 패스 (R12→R13→R14→R11→R15→R10)."""
     try:
         apply_live_entry_check(result, host=host)
     except Exception as exc:
         print(f"{LOG} live: {exc}", flush=True)
     try:
+        apply_tape_confirm(result)
+    except Exception as exc:
+        print(f"{LOG} tape: {exc}", flush=True)
+    try:
+        apply_entry_zone_gate(result)
+    except Exception as exc:
+        print(f"{LOG} zone: {exc}", flush=True)
+    try:
         apply_session_act_gate(result, now=now)
     except Exception as exc:
         print(f"{LOG} session: {exc}", flush=True)
+    try:
+        apply_sector_crowd(result)
+    except Exception as exc:
+        print(f"{LOG} crowd: {exc}", flush=True)
     try:
         apply_signal_freshness(result, now=now)
     except Exception as exc:

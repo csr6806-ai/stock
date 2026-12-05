@@ -183,8 +183,8 @@ class RealModulesTest(unittest.TestCase):
     def test_registered_sections(self) -> None:
         self.assertIn("recm_scoring", cl.sections())
         self.assertIn("market_analyzer", cl.sections())
-        self.assertEqual(len(self.rs.PARAMS.values()), 55)
-        self.assertEqual(len(self.ma.PARAMS.values()), 44)
+        self.assertEqual(len(self.rs.PARAMS.values()), len(self.rs.PARAMS.defaults))
+        self.assertEqual(len(self.ma.PARAMS.values()), len(self.ma.PARAMS.defaults))
         self.assertIn("LOOKBACK_DAYS", self.rs.PARAMS.values())
         self.assertIn("TREND_UP_PTS", self.ma.PARAMS.values())
         self.assertNotIn("FLOW_BUY_PTS", self.ma.PARAMS.values())  # 파생 별칭

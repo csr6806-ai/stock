@@ -276,6 +276,12 @@ def get_auto_buy_settings() -> dict:
         "timing_wait_soften": bool(merged.get("timing_wait_soften", True)),
         "scale_in_gemini": scale_in,
         "limit_followup": bool(merged.get("limit_followup", True)),
+        # A13–A14
+        "sector_crowd_gate": bool(merged.get("sector_crowd_gate", True)),
+        "crowd_keep_n": max(1, int(merged.get("crowd_keep_n", 2))),
+        "buy_signal_max_age_sec": max(0, int(merged.get("buy_signal_max_age_sec", 900))),
+        "buy_stale_demote": bool(merged.get("buy_stale_demote", True)),
+        "buy_stale_scale": max(0.1, min(1.0, float(merged.get("buy_stale_scale", 0.5)))),
     }
 
 
@@ -346,7 +352,7 @@ def get_us_watch_settings() -> dict:
 
 
 def get_recmtotal_settings() -> dict:
-    """recmtotal Gemini 고도화 {gemini_cio, basket_advisory, component_critique, entry_timing…}."""
+    """recmtotal Gemini·규칙 타이밍 {gemini_cio… · tape/entry_zone/crowd R13–R15}."""
     defaults = load_json(DEFAULT_FILE).get("recmtotal", {})
     merged = {**defaults, **load_settings().get("recmtotal", {})}
     cio = str(merged.get("gemini_cio", "advisory") or "off").strip().lower()
@@ -382,13 +388,19 @@ def get_recmtotal_settings() -> dict:
         "rule_entry_filter": bool(merged.get("rule_entry_filter", True)),
         "chase_gap_pct": max(0.0, float(merged.get("chase_gap_pct", eg.get("gap_pct", 4.0)))),
         "min_plan_rr": max(0.0, float(merged.get("min_plan_rr", eg.get("min_rr", 1.5)))),
-        # R10–R12 타이밍
+        # R10–R15 타이밍
         "live_entry_check": bool(merged.get("live_entry_check", True)),
         "live_check_top_n": max(1, int(merged.get("live_check_top_n", 5))),
         "session_act_gate": bool(merged.get("session_act_gate", True)),
         "close_guard_min": max(0, int(merged.get("close_guard_min", 20))),
         "signal_max_age_sec": max(0, int(merged.get("signal_max_age_sec", 900))),
         "stale_demote": bool(merged.get("stale_demote", True)),
+        "tape_confirm": bool(merged.get("tape_confirm", True)),
+        "tape_min_strength": max(0.0, float(merged.get("tape_min_strength", 95))),
+        "entry_zone_gate": bool(merged.get("entry_zone_gate", True)),
+        "entry_zone_below_pct": max(0.0, float(merged.get("entry_zone_below_pct", 3.0))),
+        "sector_crowd_gate": bool(merged.get("sector_crowd_gate", True)),
+        "crowd_keep_n": max(1, int(merged.get("crowd_keep_n", 2))),
     }
 
 
@@ -422,6 +434,9 @@ def get_auto_sell_settings() -> dict:
         "gemini_action": gemini_action,
         "sell_rank": sell_rank,
         "urgency_sort": bool(merged.get("urgency_sort", True)),
+        # A15
+        "sell_budget_gate": bool(merged.get("sell_budget_gate", True)),
+        "sell_budget_pct": max(0.0, float(merged.get("sell_budget_pct", 40))),
     }
 
 
@@ -458,6 +473,27 @@ def get_scoring_params() -> dict:
 
     params = getattr(rs, "PARAMS", None)
     return dict(params.values()) if params is not None else {}
+
+
+def get_market_analysis_params() -> dict:
+    """시황 임계값 — scoring_params.json 의 market_analyzer (+ 별칭 market_analysis).
+
+    모듈 상수 fallback: 파일·섹션·키 누락 시 trading.market_analyzer 코드 기본값.
+    """
+    from utils import config_loader
+
+    config_loader.maybe_reload()
+    sec = config_loader.sections().get("market_analyzer")
+    if sec is not None:
+        return dict(sec.values())
+    import trading.market_analyzer as ma  # bind 등록
+
+    params = getattr(ma, "PARAMS", None)
+    if params is not None:
+        return dict(params.values())
+    # 최후: PARAM_KEYS 모듈 상수
+    keys = getattr(ma, "PARAM_KEYS", ())
+    return {k: getattr(ma, k) for k in keys if hasattr(ma, k)}
 
 
 def get_entry_guard() -> dict:
@@ -553,6 +589,18 @@ def get_portfolio_advisor() -> dict:
         block["soft_exit_critical_cooldown_min"] = max(0, int(block.get("soft_exit_critical_cooldown_min", 10)))
     except (TypeError, ValueError):
         block["soft_exit_critical_cooldown_min"] = 10
+    # WR18 size · WR19 budget · WR20 score gate
+    block["soft_exit_size_hint"] = bool(block.get("soft_exit_size_hint", True))
+    try:
+        block["soft_exit_stage_boost"] = float(block.get("soft_exit_stage_boost", 0.25))
+    except (TypeError, ValueError):
+        block["soft_exit_stage_boost"] = 0.25
+    block["soft_exit_budget_gate"] = bool(block.get("soft_exit_budget_gate", True))
+    try:
+        block["soft_exit_budget_weight_pct"] = float(block.get("soft_exit_budget_weight_pct", 35))
+    except (TypeError, ValueError):
+        block["soft_exit_budget_weight_pct"] = 35.0
+    block["soft_exit_score_gate"] = bool(block.get("soft_exit_score_gate", True))
     return block
 
 

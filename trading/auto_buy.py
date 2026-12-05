@@ -207,6 +207,9 @@ class AutoBuyResult:
     basket_gate_summary: str = ""  # AG3 바스켓 집중
     basket_gate_lines: list[str] = field(default_factory=list)
     run_at: datetime = field(default_factory=datetime.now)
+    signal_age_sec: int = 0  # A14
+    signal_stale: bool = False  # A14
+    crowd_summary: str = ""  # A13
 
     @property
     def spent(self) -> int:
@@ -712,6 +715,15 @@ def _buy_from_total(
     from trading.auto_gemini import enrich_auto_buy_gemini
 
     enrich_auto_buy_gemini(result, portfolio, cfg, progress=progress)
+    # A13→A14: 섹터과밀 · 신호 TTL (cascade 직전)
+    try:
+        apply_cascade_sector_crowd(result, cfg)
+    except Exception as exc:
+        print(f"[{label}] sector crowd: {exc}", flush=True)
+    try:
+        apply_buy_signal_freshness(result, cfg)
+    except Exception as exc:
+        print(f"[{label}] signal TTL: {exc}", flush=True)
     result.deposit = check_deposit(host, budget)
     asyncio.run(cascade_orders(host, result.ranked, budget, cfg["limit_ticks"], portfolio, strategy))
     prepare_panic_pending(result, cfg["limit_ticks"], label)
@@ -720,7 +732,7 @@ def _buy_from_total(
 def skip_bucket(skip: str) -> str:
     """미주문 사유 → 집계 버킷."""
     s = skip or ""
-    if s.startswith("진입 필터"):
+    if s.startswith("진입 필터") or s.startswith("preflight"):
         return "진입필터"
     if s.startswith("AI REJECT") or s.startswith("AI CAUTION"):
         return "AI게이트"
@@ -730,6 +742,10 @@ def skip_bucket(skip: str) -> str:
         return "AI바스켓"
     if "추매 HALT" in s or "분할 HALT" in s:
         return "AI회차"
+    if "섹터과밀" in s or "CROWD" in s:
+        return "섹터과밀"
+    if "STALE" in s or "재채점" in s:
+        return "신호TTL"
     if "Panic" in s or "패닉" in s:
         return "패닉"
     if "잔액" in s or "배정" in s or "비중" in s or "한도" in s:
@@ -737,6 +753,64 @@ def skip_bucket(skip: str) -> str:
     if "현재가" in s or "조회" in s:
         return "시세"
     return "기타"
+
+
+def _sector_name(c: BuyCandidate) -> str:
+    sec = getattr(c.sector, "sector", None) if c.sector is not None else None
+    name = getattr(sec, "name", None) if sec is not None else None
+    return str(name).strip() if name else "미분류"
+
+
+def apply_cascade_sector_crowd(result: AutoBuyResult, cfg: dict | None = None) -> int:
+    """A13: 신규 매수 후보 섹터당 crowd_keep_n만 유지. returns demoted count."""
+    cfg = cfg or get_auto_buy_settings()
+    if not bool(cfg.get("sector_crowd_gate", True)):
+        return 0
+    keep_n = max(1, int(cfg.get("crowd_keep_n", 2)))
+    groups: dict[str, list[BuyCandidate]] = {}
+    for c in result.ranked:
+        if c.skip or c.held_qty > 0:
+            continue
+        groups.setdefault(_sector_name(c), []).append(c)
+    n = 0
+    for sector, items in groups.items():
+        if len(items) <= keep_n:
+            continue
+        ordered = sorted(items, key=lambda x: (x.score, x.sd_score, x.avg_value), reverse=True)
+        for rank, c in enumerate(ordered, 1):
+            if rank <= keep_n:
+                continue
+            c.skip = f"섹터과밀 CROWD({sector}·{rank}/{len(ordered)}·keep{keep_n})"
+            c.qty = 0
+            n += 1
+    if n:
+        result.crowd_summary = f"섹터과밀 demote {n} (keep{keep_n})"
+    return n
+
+
+def apply_buy_signal_freshness(result: AutoBuyResult, cfg: dict | None = None, *, now: datetime | None = None) -> None:
+    """A14: 채점 배치 연령 초과 시 신규 SKIP · 추매 soft scale."""
+    cfg = cfg or get_auto_buy_settings()
+    max_age = int(cfg.get("buy_signal_max_age_sec", 900))
+    now = now or datetime.now()
+    age = max(0.0, (now - result.run_at).total_seconds())
+    result.signal_age_sec = int(age)
+    if max_age <= 0 or age <= max_age:
+        return
+    result.signal_stale = True
+    if not bool(cfg.get("buy_stale_demote", True)):
+        return
+    scale = max(0.1, min(1.0, float(cfg.get("buy_stale_scale", 0.5))))
+    for c in result.ranked:
+        if c.skip:
+            continue
+        if c.held_qty <= 0:
+            c.skip = f"STALE(재채점권고·{int(age)}s>{max_age}s)"
+            c.qty = 0
+        else:
+            c.gemini_scale = min(c.gemini_scale, scale)
+            note = f"STALE추매×{scale:g}({int(age)}s)"
+            c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
 
 
 def summarize_skips(candidates: list[BuyCandidate]) -> str:
@@ -752,7 +826,19 @@ def summarize_skips(candidates: list[BuyCandidate]) -> str:
         counts[skip_bucket(c.skip)] += 1
     if not counts:
         return ""
-    order = ("진입필터", "AI게이트", "AI타이밍", "AI바스켓", "AI회차", "패닉", "예산·비중", "시세", "기타")
+    order = (
+        "진입필터",
+        "AI게이트",
+        "AI타이밍",
+        "AI바스켓",
+        "AI회차",
+        "섹터과밀",
+        "신호TTL",
+        "패닉",
+        "예산·비중",
+        "시세",
+        "기타",
+    )
     parts = [f"{k} {counts[k]}" for k in order if counts.get(k)]
     parts += [f"{k} {n}" for k, n in counts.items() if k not in order]
     return " · ".join(parts)
@@ -919,6 +1005,13 @@ def format_report(result: AutoBuyResult) -> str:
         f"* 설정 예산: {result.budget:,}원",
         f"* 최종 집행: {spent:,}원 (잔액: {result.budget - spent:,}원)",
     ]
+    if result.signal_age_sec or result.signal_stale:
+        age_bit = f"신호연령 {result.signal_age_sec}s"
+        if result.signal_stale:
+            age_bit += " · STALE"
+        lines.append(f"* {age_bit}")
+    if result.crowd_summary:
+        lines.append(f"* {result.crowd_summary}")
     if result.portfolio is not None:
         p = result.portfolio
         lines.append(

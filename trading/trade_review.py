@@ -13,6 +13,8 @@
                      신호 = 주문 전 매수 기준 점수(auto buy min_score) 이상을 처음 기록한 행 → 지연 시간 · Score Drift
                      (주문 시점 점수 − 신호 점수) · 진입가 괴리(진입가 ÷ 신호 시점 가격 − 1, 추격 매수) 구간별 승률·수익률.
                      행 단위 데이터셋은 logs/review/entry_latency.csv (export_latency_dataset · Alpha Decay 학습용).
+  [11] 섹터 주도주/순환매 : order_journal 진입 '섹터' 점수 구간(80+·50~79·50미만) 승률·수익률 · 섹터 내 대장주 성과
+                     · Sector Decay(진입 대비 청산 섹터 점수 하락) 보유 일수·손익 · sector_map.json 업종명 보정.
   근거 연결       : trade_journal(주문 근거) 에서 같은 종목코드·구분·같은 날, 체결 시각 + JOURNAL_GRACE_SEC 이전의
                      가장 늦은 기록을 진입·청산 근거로 붙인다 (근거는 주문 응답 뒤에 남아 체결 감지보다 몇 초 늦을 수 있음).
                      연결 여부는 저널 행을 찾았는지로 판정 (수동 주문처럼 사유 칸이 비어도 연결) · 연결률(journal_coverage)은
@@ -170,12 +172,14 @@ class RoundTrip:
     exit_reason: str = ""
     code: str = ""  # 종목코드 · 확인 못 하면 UNKNOWN_CODE
     entry_scores: dict[str, float] = field(default_factory=dict)  # 진입 근거의 {종합, 수급, 차트, …}
+    exit_scores: dict[str, float] = field(default_factory=dict)  # 청산 근거 점수 (복기 [11] Sector Decay)
     smart: SmartMoneyCheck | None = None  # attach_smart_money 로 채움
     entry_order_time: datetime | None = None  # 첫 매수분의 주문 근거 일시 (order_journal)
     latency: EntryLatency | None = None  # attach_entry_latency 로 채움
     hold_eff: HoldEfficiency | None = None  # attach_holding_efficiency 로 채움
     entry_linked: bool = False  # 진입 주문 근거 행을 찾음
     exit_linked: bool = False  # 청산 주문 근거 행을 찾음
+    sector_name: str = ""  # sector_map · 종목 메타 업종명 (복기 [11])
 
     @property
     def price_drift_pct(self) -> float | None:
@@ -405,6 +409,7 @@ def build_round_trips(fills: list[Fill], journal: list[dict], mode_tag: str, sin
             RoundTrip(
                 f.name, qty, first.time, cost / qty, f.time, f.price, first.strategy, f.strategy,
                 first.reason, exit_hit.reason if exit_hit else "", code, dict(first.scores),
+                exit_scores=dict(exit_hit.scores) if exit_hit else {},
                 entry_order_time=first.order_time, entry_linked=first.linked, exit_linked=exit_hit is not None,
             )
         )
@@ -923,6 +928,155 @@ def smart_money_lines(review: TradeReview) -> list[str]:
     return out
 
 
+# ---------------------------------------------------------------------------
+# [11] 섹터 주도주 / 순환매
+# ---------------------------------------------------------------------------
+
+SECTOR_FIELD = "섹터"
+SECTOR_LEADER_BUCKETS = (
+    (80.0, 101.0, "주도 섹터(80+)"),
+    (50.0, 80.0, "순환매(50-79)"),
+    (0.0, 50.0, "섹터 이탈(50미만)"),
+)
+
+
+def _load_sector_overrides() -> dict[str, str]:
+    from pathlib import Path
+
+    from utils.file_io import load_json
+
+    path = Path(__file__).resolve().parent.parent / "config" / "data" / "sector_map.json"
+    data = load_json(path)
+    ov = data.get("overrides") if isinstance(data, dict) else None
+    return {str(k): str(v) for k, v in (ov or {}).items()} if isinstance(ov, dict) else {}
+
+
+def resolve_trip_sector_name(trip: RoundTrip, overrides: dict[str, str] | None = None) -> str:
+    """sector_map overrides → lookup_stock_meta.sector. 실패 시 빈 문자열."""
+    if trip.sector_name:
+        return trip.sector_name
+    code = (trip.code or "").strip()
+    if not code or code == UNKNOWN_CODE:
+        return ""
+    overrides = overrides if overrides is not None else _load_sector_overrides()
+    if code in overrides:
+        return overrides[code]
+    try:
+        from utils.stock_lookup import lookup_stock_meta
+
+        meta = lookup_stock_meta(code) or {}
+        return str(meta.get("sector") or "").strip()
+    except Exception:
+        return ""
+
+
+def attach_sector_names(review: TradeReview) -> None:
+    """복기 [11]용 업종명 부착 (sector_map + 종목 메타)."""
+    overrides = _load_sector_overrides()
+    for t in review.trips:
+        if not t.sector_name:
+            t.sector_name = resolve_trip_sector_name(t, overrides)
+
+
+def _sector_bucket_label(score: float) -> str:
+    for lo, hi, label in SECTOR_LEADER_BUCKETS:
+        if lo <= score < hi:
+            return label
+    return SECTOR_LEADER_BUCKETS[-1][2]
+
+
+def _sector_perf_line(label: str, trips: list[RoundTrip]) -> str:
+    s = trip_stats(trips)
+    if s is None:
+        return f"* {label} 승률: - (표본 0)"
+    return f"* {label} 승률: {s.win_rate:.0f}% (수익률 {s.avg_pct:+.1f}% · n={s.n})"
+
+
+def sector_rotation_lines(review: TradeReview) -> list[str]:
+    """[11] 섹터 주도주/순환매 — order_journal 섹터 점수 · sector_map 업종."""
+    from trading.report_format import SEP, section_title
+    from trading.trade_journal import TOTAL_FIELD
+
+    attach_sector_names(review)
+    out = [*section_title(11, "섹터 주도주/순환매 분석")]
+    scored = [t for t in review.trips if SECTOR_FIELD in t.entry_scores]
+    if not scored:
+        return out + [
+            "> 진입 근거의 섹터 점수가 없습니다 (auto buy·watch buy 점수 기록 이후 청산부터 집계).",
+        ]
+    out.append(f"* 섹터 점수 연결 {len(scored)}/{len(review.trips)}건 (order_journal · sector_map)")
+    for lo, hi, label in SECTOR_LEADER_BUCKETS:
+        bucket = [t for t in scored if lo <= t.entry_scores[SECTOR_FIELD] < hi]
+        out.append(_sector_perf_line(label, bucket) if bucket else f"* {label} 승률: - (표본 0)")
+
+    # 대장주: 같은 업종명 안에서 진입 종합 점수가 최고인 건
+    by_sec: dict[str, list[RoundTrip]] = defaultdict(list)
+    for t in scored:
+        name = t.sector_name or "(미분류)"
+        by_sec[name].append(t)
+    leaders, followers = [], []
+    for group in by_sec.values():
+        if len(group) == 1:
+            leaders.append(group[0])
+            continue
+        best = max(group, key=lambda x: x.entry_scores.get(TOTAL_FIELD, x.entry_scores.get(SECTOR_FIELD, 0)))
+        for t in group:
+            (leaders if t is best else followers).append(t)
+    out += [SEP, "[섹터 내 대장주 vs 그 외]"]
+    out.append(_sector_perf_line("대장주(업종 내 최고 종합)", leaders) if leaders else "* 대장주: -")
+    out.append(_sector_perf_line("그 외", followers) if followers else "* 그 외: -")
+
+    # Sector Decay: 진입 섹터 > 청산 섹터
+    decay = []
+    for t in scored:
+        ent = t.entry_scores.get(SECTOR_FIELD)
+        ex = t.exit_scores.get(SECTOR_FIELD) if t.exit_scores else None
+        if ent is None or ex is None:
+            continue
+        if ex < ent:
+            decay.append((t, float(ent) - float(ex)))
+    out += [SEP, "[Sector Decay (진입→청산 섹터 점수 하락)]"]
+    if not decay:
+        out.append("> 청산 근거에 섹터 점수가 있는 하락 표본이 없습니다.")
+        peak_drag = None
+    else:
+        avg_hold = sum(t.hold_days for t, _ in decay) / len(decay)
+        avg_pnl = sum(t.pnl_pct for t, _ in decay) / len(decay)
+        avg_drop = sum(d for _, d in decay) / len(decay)
+        out.append(
+            f"* 표본 {len(decay)}건 · 평균 점수하락 {avg_drop:.1f}점 · 평균 보유 {avg_hold:.1f}일 · 평균 손익 {avg_pnl:+.1f}%"
+        )
+        # 피크 후 청산 지연 감점 ≈ decay 표본 평균 손익 − 비decay(고섹터 유지) 평균
+        strong = [t for t in scored if t.entry_scores[SECTOR_FIELD] >= 80]
+        non_decay = [
+            t for t in strong
+            if (ex := t.exit_scores.get(SECTOR_FIELD) if t.exit_scores else None) is not None
+            and ex >= t.entry_scores[SECTOR_FIELD]
+        ]
+        if non_decay and decay:
+            peak_drag = avg_pnl - (sum(t.pnl_pct for t in non_decay) / len(non_decay))
+        else:
+            peak_drag = avg_pnl  # 비교군 없으면 decay 평균을 감점 대용
+
+    xs = [t.entry_scores[SECTOR_FIELD] for t in scored]
+    ys = [t.pnl_pct for t in scored]
+    corr = correlation(xs, ys)
+    out.append(SEP)
+    if corr is None:
+        out.append(f"> 섹터 점수-수익률 상관계수: - (n={len(scored)} · 표본 부족)")
+    else:
+        out.append(f"> 섹터 점수-수익률 상관계수: {corr:+.2f} (n={len(scored)})")
+    if peak_drag is None:
+        out.append("> 섹터 피크 후 청산 지연 감점: - (decay 표본 없음)")
+    else:
+        out.append(f"> 섹터 피크 후 청산 지연 감점: {peak_drag:+.1f}%")
+    out.append(
+        "> 주도=진입 섹터≥80 · 순환매=50~79 · 이탈=<50 · 대장주=같은 업종(sector_map) 내 진입 종합 최고"
+        " · Decay=청산 섹터 점수 < 진입 섹터 점수"
+    )
+    return out
+
+
 def format_review_report(review: TradeReview, signals: list[dict], *, returns_note: str = "") -> str:
     from trading.report_format import SEP, section_title
     from trading.signal_log import BUY_DECISION_SOURCES, HORIZONS, SCORE_SOURCES, SELL_DECISION_SOURCES, SOURCE_LABELS
@@ -1018,6 +1172,7 @@ def format_review_report(review: TradeReview, signals: list[dict], *, returns_no
     if review.trips and not review.hold_eff_checked:
         attach_holding_efficiency(review, None)
     lines += ["", *holding_efficiency_lines(review)]
+    lines += ["", *sector_rotation_lines(review)]
     lines += [SEP, "> AI 해설이 필요하면 anss {일수} (체결 로그 AI 분석)"]
     return "\n".join(lines)
 

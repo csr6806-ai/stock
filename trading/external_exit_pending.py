@@ -63,10 +63,23 @@ class SoftExitItem:
     action_kind: str = ""
     seed_price: int = 0  # WR15
     seeded_at: float = 0.0  # WR15 epoch sec
+    held_qty: int = 0  # WR18
+    suggest_ratio: float = 0.0  # WR18
+    suggest_qty: int = 0  # WR18
+    weight_pct: float = 0.0  # WR18/19
+    size_note: str = ""  # WR18 표시용
+    score_note: str = ""  # WR20
+    urgency_boost: int = 0  # WR20 SCORE_COLLAPSE
 
     @property
     def label(self) -> str:
         return f"{self.name}({self.code})"
+
+    @property
+    def budget_weight(self) -> float:
+        """WR19: 이번 시드가 소모하는 평가비중(비율×보유비중)."""
+        ratio = self.suggest_ratio if self.suggest_ratio > 0 else 1.0
+        return max(0.0, float(self.weight_pct or 0.0) * ratio)
 
 
 @dataclass
@@ -74,6 +87,8 @@ class SoftExitPending:
     account: str
     items: list[SoftExitItem] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
+    budget_used_pct: float = 0.0  # WR19
+    budget_cap_pct: float = 0.0  # WR19
 
     @property
     def empty(self) -> bool:
@@ -83,7 +98,7 @@ class SoftExitPending:
 def seed_soft_exits_from_actions(analysis) -> list[SoftExitItem]:
     """기계적 액션 → SoftExitItem (Gemini 불필요).
 
-    WR9 ack suppress · WR12 실행창 · WR13 테이프 · WR14 세션 게이트.
+    WR9 ack suppress · WR12 실행창 · WR13 테이프 · WR14 세션 · WR18 규모 · WR20 점수게이트.
     """
     from trading.external_watch_state import (
         get_account_state,
@@ -93,6 +108,8 @@ def seed_soft_exits_from_actions(analysis) -> list[SoftExitItem]:
     from trading.watch_real_rules import (
         soft_exit_allowed_by_session,
         soft_exit_in_exec_window,
+        soft_exit_score_gate,
+        soft_exit_size_hint,
         tape_confirm_ok,
         estimate_volume_ratio,
         session_phase,
@@ -103,6 +120,9 @@ def seed_soft_exits_from_actions(analysis) -> list[SoftExitItem]:
     hours = int(cfg.get("soft_exit_suppress_hours", 24) or 0)
     account = getattr(getattr(analysis, "portfolio", None), "account", "") or ""
     use_suppress = bool(cfg.get("soft_exit_ack_state", True)) and hours > 0
+    size_on = bool(cfg.get("soft_exit_size_hint", True))
+    score_on = bool(cfg.get("soft_exit_score_gate", True))
+    rules = getattr(analysis, "rules", None)
     state = get_account_state(account) if account else {}
     phase = session_phase()
     now_ts = time.time()
@@ -121,6 +141,17 @@ def seed_soft_exits_from_actions(analysis) -> list[SoftExitItem]:
         row = state.get(h.code) or {}
         price = int(getattr(p, "price", 0) or 0)
         pnl = float(p.return_pct)
+        reason = getattr(r.action, "reason", "") or getattr(r.action, "label", kind)
+        # WR20: 점수↔액션 충돌
+        score_note = ""
+        urg_boost = 0
+        if score_on:
+            allow_sc, score_note, urg_boost = soft_exit_score_gate(
+                kind, getattr(r, "total_score", None), reason=reason
+            )
+            if not allow_sc:
+                print(f"[soft-exit] score skip {h.code} {kind}: {score_note}", flush=True)
+                continue
         # WR16: ignore 쿨다운 / 재촉구
         allow, esc_note = soft_exit_reoffer_gate(
             row, tag=tag, kind=kind, pnl_pct=pnl, cfg=cfg
@@ -148,7 +179,6 @@ def seed_soft_exits_from_actions(analysis) -> list[SoftExitItem]:
         if not tape_ok:
             print(f"[soft-exit] tape skip {h.code} {kind}: {tape_note}", flush=True)
             continue
-        reason = getattr(r.action, "reason", "") or getattr(r.action, "label", kind)
         note = f" · {tape_note}" if tape_note else ""
         win_note = ""
         if kind == REBOUND_EXIT and in_window:
@@ -157,16 +187,36 @@ def seed_soft_exits_from_actions(analysis) -> list[SoftExitItem]:
             win_note = " · 방어선확인"
         if esc_note:
             note += f" · {esc_note}"
+        if score_note:
+            note += f" · {score_note}"
+        held_qty = int(getattr(h, "qty", 0) or 0)
+        weight = float(getattr(r, "weight_pct", 0) or 0)
+        stage = int(row.get("partial_stage") or 0)
+        conc = "비중" in reason
+        ratio, sell_qty, size_note = 0.0, 0, ""
+        if size_on:
+            ratio, sell_qty, size_note = soft_exit_size_hint(
+                kind, held_qty, partial_stage=stage, rules=rules, concentration=conc
+            )
+            if size_note:
+                note += f" · 권고 {size_note}"
         out.append(
             SoftExitItem(
                 h.code,
                 h.name or h.code,
                 tag,
-                f"{tag} {reason}{win_note}{note}"[:160],
+                f"{tag} {reason}{win_note}{note}"[:200],
                 pnl,
                 action_kind=kind,
                 seed_price=price,
                 seeded_at=now_ts,
+                held_qty=held_qty,
+                suggest_ratio=ratio,
+                suggest_qty=sell_qty,
+                weight_pct=weight,
+                size_note=size_note,
+                score_note=score_note,
+                urgency_boost=urg_boost,
             )
         )
     return out
@@ -208,21 +258,31 @@ def extract_soft_exits(analysis) -> list[SoftExitItem]:
 
 
 def merge_soft_exits(ai_items: list[SoftExitItem], rule_items: list[SoftExitItem]) -> list[SoftExitItem]:
-    """코드 중복 시 AI bullet 우선, 규칙 시드로 보강."""
+    """코드 중복 시 AI bullet 우선, 규칙 시드로 보강(규모·비중 필드 유지)."""
     by_code: dict[str, SoftExitItem] = {it.code: it for it in rule_items}
     for it in ai_items:
         prev = by_code.get(it.code)
         if prev is None:
             by_code[it.code] = it
             continue
-        # AI 문구 우선, action_kind·urgency 보강
         it.action_kind = it.action_kind or prev.action_kind
+        if not it.held_qty and prev.held_qty:
+            it.held_qty = prev.held_qty
+            it.suggest_ratio = prev.suggest_ratio
+            it.suggest_qty = prev.suggest_qty
+            it.weight_pct = prev.weight_pct
+            it.size_note = prev.size_note
+        if not it.seed_price and prev.seed_price:
+            it.seed_price = prev.seed_price
+            it.seeded_at = prev.seeded_at
+        if prev.urgency_boost and not it.urgency_boost:
+            it.urgency_boost = prev.urgency_boost
         by_code[it.code] = it
     return list(by_code.values())
 
 
 def soft_exit_urgency_tier(item: SoftExitItem, *, escalate: int = 0) -> int:
-    """0=최우선 … 4=후순위. WR14 near_close · WR16 escalate 시 상향."""
+    """0=최우선 … 4=후순위. WR14 near_close · WR16 escalate · WR20 score 시 상향."""
     from trading.watch_real_rules import near_close_urgency_boost, session_phase
 
     kind = item.action_kind or ""
@@ -237,23 +297,62 @@ def soft_exit_urgency_tier(item: SoftExitItem, *, escalate: int = 0) -> int:
     else:
         tier = _TAG_URGENCY.get(item.tag, 4)
     tier = near_close_urgency_boost(tier, phase=session_phase())
-    if escalate > 0:
-        tier = max(0, tier - int(escalate))
+    boost = int(escalate or 0) + int(getattr(item, "urgency_boost", 0) or 0)
+    if boost > 0:
+        tier = max(0, tier - boost)
     return tier
 
 
 def sort_soft_exit_urgency(items: list[SoftExitItem]) -> list[SoftExitItem]:
-    """결정론적 긴급 정렬. 같은 티어 안에서는 수익률 낮은 순. WR16 재촉구 반영."""
+    """결정론적 긴급 정렬. 같은 티어 안에서는 수익률 낮은 순. WR16/WR20 재촉구 반영."""
     indexed = list(enumerate(items))
     for _, it in indexed:
-        esc = 0
-        if "재촉구" in (it.bullet or ""):
-            esc = 1
+        esc = 1 if "재촉구" in (it.bullet or "") else 0
         it.urgency_tier = soft_exit_urgency_tier(it, escalate=esc)
         if not it.rank_note or it.rank_note.startswith("U"):
             it.rank_note = f"U{it.urgency_tier}"
     indexed.sort(key=lambda t: (t[1].urgency_tier, t[1].pnl_pct, t[0]))
     return [it for _, it in indexed]
+
+
+_BUDGET_CRITICAL = frozenset({FULL_STOP, MISSED_STOP_EXIT, FULL_TAKE})
+
+
+def apply_soft_exit_budget(
+    items: list[SoftExitItem], *, cap_pct: float | None = None
+) -> tuple[list[SoftExitItem], float, float]:
+    """WR19: 임계 우선 · 중위는 weight×ratio 누적 ≤ cap. returns (kept, used, cap)."""
+    from utils.settings import get_portfolio_advisor
+
+    cfg = get_portfolio_advisor()
+    if not bool(cfg.get("soft_exit_budget_gate", True)):
+        return items, 0.0, 0.0
+    if cap_pct is None:
+        try:
+            cap_pct = float(cfg.get("soft_exit_budget_weight_pct", 35))
+        except (TypeError, ValueError):
+            cap_pct = 35.0
+    cap = max(0.0, float(cap_pct))
+    if cap <= 0:
+        return items, 0.0, cap
+    kept: list[SoftExitItem] = []
+    used = 0.0
+    for it in items:
+        kind = it.action_kind or ""
+        cost = it.budget_weight
+        if kind in _BUDGET_CRITICAL or it.tag in ("[매도]", "[놓침청산]"):
+            kept.append(it)
+            used += cost
+            continue
+        if used + cost <= cap + 1e-9:
+            kept.append(it)
+            used += cost
+        else:
+            print(
+                f"[soft-exit] budget defer {it.code} {it.tag} need={cost:.1f}% used={used:.1f}/{cap:g}%",
+                flush=True,
+            )
+    return kept, used, cap
 
 
 def filter_soft_exit_freshness(
@@ -398,9 +497,14 @@ def format_checklist(pending: SoftExitPending, timeout_sec: int) -> str:
         f"[{pending.account}] 소프트 청산 체크리스트 {len(pending.items)}건 (주문 없음)",
         "> y = 확인(HTS에서 직접 실행) · 번호 = 해당만 · n = 취소",
     ]
+    if pending.budget_cap_pct > 0:
+        lines.append(
+            f"* 청산예산: {pending.budget_used_pct:.1f}/{pending.budget_cap_pct:g}%p (비중×권고비율)"
+        )
     for idx, it in enumerate(pending.items, 1):
         rank = f" · 순위: {it.rank_note}" if it.rank_note else ""
-        lines.append(f"{idx}. {it.tag} {it.label} {it.pnl_pct:+.1f}% — {it.bullet}{rank}")
+        size = f" · 권고 {it.size_note}" if it.size_note else ""
+        lines.append(f"{idx}. {it.tag} {it.label} {it.pnl_pct:+.1f}%{size} — {it.bullet}{rank}")
     lines.append(f"* {minutes}분 미입력 시 자동 취소 · 주문 API 호출 없음 (HTS 수동)")
     return "\n".join(lines)
 
@@ -410,7 +514,8 @@ def format_ack(pending: SoftExitPending, chosen: list[SoftExitItem]) -> str:
         f"[{pending.account}] 소프트 청산 확인 {len(chosen)}건 — HTS/MTS에서 직접 실행하세요",
     ]
     for it in chosen:
-        lines.append(f"* {it.tag} {it.label} {it.pnl_pct:+.1f}%")
+        size = f" · 권고 {it.size_note}" if it.size_note else ""
+        lines.append(f"* {it.tag} {it.label} {it.pnl_pct:+.1f}%{size}")
     lines.append("> 키움 auto sell 과 무관 · 타사 계좌는 수동 주문")
     return "\n".join(lines)
 
@@ -459,6 +564,9 @@ def offer_from_analysis(analysis) -> str:
         items = rank_soft_exits(items, analysis)
     except Exception as exc:
         print(f"[soft-exit] rank SKIP: {exc}", flush=True)
+    items, budget_used, budget_cap = apply_soft_exit_budget(items)
+    if not items:
+        return ""
     account = getattr(getattr(analysis, "portfolio", None), "account", "") or ""
     timeout = max(60, int(cfg.get("soft_exit_timeout_sec", 300)))
     if phase == "near_close":
@@ -466,7 +574,9 @@ def offer_from_analysis(analysis) -> str:
             timeout += max(0, int(cfg.get("soft_exit_near_close_extra_sec", 600)))
         except (TypeError, ValueError):
             timeout += 600
-    pending = SoftExitPending(account, items)
+    pending = SoftExitPending(
+        account, items, budget_used_pct=budget_used, budget_cap_pct=budget_cap
+    )
     if not set_pending(pending, timeout):
         return ""
     return format_checklist(pending, timeout)

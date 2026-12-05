@@ -9,7 +9,7 @@ from kis.kis_external_portfolio import analyze_external_account_kis, calculate_e
 from kis.kis_session import is_logged_in
 from telegram.commands import watch_real_cmd
 from telegram.commands.recm_cmd import start_locked
-from telegram.tel_send import edit_message, send_message, send_message_get_id
+from telegram.tel_send import edit_message, flush_outbound, send_message, send_message_get_id
 from trading.external_account import ExternalAccountError, manager
 from trading.portfolio_advisor import diagnose_account, diagnose_portfolio
 from trading.report_format import format_external_account_report, format_external_analysis_report
@@ -89,6 +89,7 @@ def _placeholder_job(account: str, placeholder: str, build: Callable[[], str], f
         message_id = send_message_get_id(placeholder)
 
         def _deliver(text: str) -> None:
+            flush_outbound()
             body = _relabel(text)
             if message_id:
                 edit_message(message_id, body)
@@ -147,11 +148,8 @@ def _analyze(account_query: str) -> str:
     count = len(manager.holdings(account))
 
     def _progress(msg: str) -> None:
+        # 텔레그램 진행 문구 생략 (비동기 send + 동기 edit 섞이면 리포트 중간에 끼어듦)
         print(f"[kis-watch-real-anal] {msg}", flush=True)
-        try:
-            send_message(f"[KIS · {account}] {msg}")
-        except Exception:
-            pass
 
     def _build() -> str:
         from trading.watch_real_hooks import after_anal
