@@ -44,6 +44,13 @@ def min_avg_trade_exclude_mil() -> float:
     from utils.settings import get_entry_guard
 
     return float(get_entry_guard().get("min_exclude_avg_value_mil", MIN_AVG_TRADE_VALUE_MIL))
+
+
+def propose_score_swaps(holdings, buys, **kwargs):
+    """교체 매매 후보 — swap_rebalance.propose_rebalance_swaps 재노출 (recm 경로 통합)."""
+    from trading.swap_rebalance import propose_rebalance_swaps
+
+    return propose_rebalance_swaps(holdings, buys, **kwargs)
 EXCLUDE_AUDIT = frozenset({"관리종목", "거래정지", "투자경고", "투자위험"})
 EXCLUDE_WARNING = {"2": "정리매매", "4": "투자위험", "5": "투자경고"}
 # 차트(눌림목 분석)

@@ -146,6 +146,42 @@ def build_plan(
     return ExitPlan(entry, stop, hard_floor, tp1, tp2, ap, (stop / entry - 1) * 100, known)
 
 
+def check_exit_plan_rr(
+    plan: ExitPlan | None = None,
+    *,
+    entry: int = 0,
+    stop: int = 0,
+    target: int = 0,
+    min_rr: float | None = None,
+    cfg: dict | None = None,
+) -> tuple[bool, float, str]:
+    """실제 청산 계획(stop·tp2) 기준 R:R이 entry_guard.min_rr 미만이면 경고.
+
+    returns (ok, rr, message). ok=False 면 청산 계획이 진입 가드 손익비를 훼손.
+    """
+    from trading.entry_guard import net_rr
+    from utils.settings import get_entry_guard
+
+    eg = get_entry_guard()
+    try:
+        need = float(min_rr if min_rr is not None else eg.get("min_rr", 2.0))
+    except (TypeError, ValueError):
+        need = 2.0
+    try:
+        cost = float(eg.get("rr_cost_buffer_pct", 0.3))
+    except (TypeError, ValueError):
+        cost = 0.3
+    if plan is not None:
+        entry, stop, target = int(plan.entry), int(plan.stop), int(plan.tp2)
+    entry, stop, target = int(entry), int(stop), int(target)
+    if entry <= 0 or stop <= 0 or target <= 0 or entry <= stop:
+        return False, 0.0, "청산 계획 가격 부족"
+    rr = net_rr(entry, stop, target, cost_buffer_pct=cost)
+    if rr + 1e-9 >= need:
+        return True, rr, f"청산계획 실질RR {rr:.2f} ≥ {need:g}"
+    return False, rr, f"청산계획 실질RR {rr:.2f} < {need:g} — 진입 가드 손익비 훼손 경고"
+
+
 def _price_up(value: float) -> int:
     return align_krx_price_up(math.ceil(round(value, 4)))
 
@@ -182,6 +218,41 @@ def in_open_guard(now: datetime | None = None, cfg: dict | None = None) -> bool:
     now = now or datetime.now()
     h, m = _hhmm(_cfg(cfg).get("open_guard_until", "09:10"))
     return (now.hour, now.minute) < (h, m)
+
+
+def sell_on_news_should_defer(
+    return_pct: float | None,
+    *,
+    now: datetime | None = None,
+    cfg: dict | None = None,
+    event_cfg: dict | None = None,
+) -> bool:
+    """셀온(재료 소멸) 분할 청산 — open_guard 중·하한(hard_floor) 미이탈이면 유예.
+
+    True = 이번 틱에서는 event_exit 시드하지 않음. hard_floor_pct 이하 손실이면 유예 해제.
+    """
+    from utils.settings import get_event_driven
+
+    ecfg = event_cfg if event_cfg is not None else get_event_driven()
+    if not bool(ecfg.get("exit_respect_open_guard", True)):
+        return False
+    if not in_open_guard(now, cfg):
+        return False
+    floor_pct, _ = final_levels_pct(cfg)
+    if return_pct is None:
+        return True
+    return float(return_pct) > -float(floor_pct)
+
+
+def event_exit_thirds(event_cfg: dict | None = None) -> int:
+    """settings event_driven.exit_thirds (1~3)."""
+    from utils.settings import get_event_driven
+
+    cfg = event_cfg if event_cfg is not None else get_event_driven()
+    try:
+        return max(1, min(3, int(cfg.get("exit_thirds", 1))))
+    except (TypeError, ValueError):
+        return 1
 
 
 def confirm_sec(cfg: dict | None = None) -> float:

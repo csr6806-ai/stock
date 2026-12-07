@@ -22,6 +22,7 @@ from realtime.condition_search_stream import (
     normalize_stk_cd,
 )
 from realtime.dostk_websocket import _ws_url
+from realtime.signal_debounce import get_debouncer, refresh_from_settings
 from realtime.ws_inbound_log import log_ws_inbound
 from utils.settings import get_jggs_stex_tp
 
@@ -289,6 +290,7 @@ class DostkWsEngine:
                         msg = data.get("return_msg") or "WebSocket 로그인 실패"
                         raise RuntimeError(msg)
                     self._logged_in = True
+                    refresh_from_settings().mark_reconnect()
                     print("[ws-engine] 로그인 성공", flush=True)
                     await self._ensure_recv_task()
                     return
@@ -299,6 +301,7 @@ class DostkWsEngine:
                 )
 
     async def _dispatch_cond_real(self, data: dict[str, Any], run: _CondSearchRun) -> None:
+        debouncer = get_debouncer()
         for row in data.get("data") or []:
             if not isinstance(row, dict):
                 continue
@@ -308,8 +311,13 @@ class DostkWsEngine:
             action = str(values.get("843", "")).upper()
             time_raw = str(values.get("20", "") or "")
             event = _real_event_label(action, time_raw)
-            if stk_raw:
-                run.on_code(cond_seq, normalize_stk_cd(str(stk_raw)), event)
+            if not stk_raw:
+                continue
+            code = normalize_stk_cd(str(stk_raw))
+            # 이탈은 상태 정리용으로 항상 통과
+            if action != "D" and not debouncer.allow(code, event=event, key=cond_seq):
+                continue
+            run.on_code(cond_seq, code, event)
 
     def _dispatch_quote_real(self, data: dict[str, Any], run: _TrstQuoteRun) -> None:
         for row in data.get("data") or []:
@@ -383,15 +391,24 @@ class DostkWsEngine:
                 return
             rows = data.get("data") or []
             codes: list[str] = []
+            debouncer = get_debouncer()
             for row in rows:
                 raw_code = extract_code_from_cnsr_row(row)
-                if raw_code:
-                    codes.append(normalize_stk_cd(raw_code))
+                if not raw_code:
+                    continue
+                code = normalize_stk_cd(raw_code)
+                # 재연결 직후 스냅샷 폭주 차단 — 목록 갱신용 on_snapshot 은 유지, on_code 조회 트리거만 억제
+                if debouncer.in_snapshot_suppress():
+                    debouncer.stats.snapshot_blocked += 1
+                    codes.append(code)
+                    continue
+                codes.append(code)
             if run.on_snapshot:
                 run.on_snapshot(cond_seq, codes)
             else:
                 for stk_cd in codes:
-                    run.on_code(cond_seq, stk_cd, "조회")
+                    if debouncer.allow(stk_cd, event="조회", key=cond_seq, is_snapshot=True):
+                        run.on_code(cond_seq, stk_cd, "조회")
             return
 
         if trnm == "CNSRCLR":

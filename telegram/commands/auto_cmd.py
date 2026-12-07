@@ -2,9 +2,11 @@
 
   auto buy {투자금액} [조건식번호] [news]  recmtotal 총점 min_score↑ 종목을 순위대로 예산 순차 매수, 접수 즉시 손절가 감시 등록
   auto score [점수]                        종합 점수 매수 하한 조회·변경 (auto_buy.min_score, 0~100)
+  auto trade [confirm|auto]                자동 매수·매도 수동승인/자동집행 (모의는 항상 자동)
   auto review                              보유 auto 포지션 Gemini 장중 리뷰 (주문 없음)
-  auto sell [종목코드|종목명] [news]       매도 관점 종합 점수 진단 → 70점 이상 종목 승인(y) 후 시장가 매도 (sell_cmd)
+  auto sell [종목코드|종목명] [news]       매도 관점 종합 점수 진단 → 승인(y) 또는 자동집행 후 시장가 매도 (sell_cmd)
   auto list                                자동 손절 감시 중인 종목
+  auto guard                               연패 워밍업 가드 상태
   auto del {종목코드}                      감시 해제 (보유 주식은 그대로)
   auto frac [reset {종목코드}]             3분할 매매 진행률 조회·초기화 (fractional_manager)
 앞의 '/' 는 있어도 없어도 된다 (/auto buy 1000000).
@@ -20,10 +22,16 @@ from telegram.tel_send import send_message
 from trading import auto_stop
 from trading.auto_buy import AutoBuyError, check_deposit, format_report, market_closed_reason, run_auto_buy
 from trading.fractional_manager import MAX_STEP, badge, manager as fractional
+from trading.safety_guard import format_warmup_status, warmup_status
 from telegram.commands.sell_cmd import handle_auto_sell
 from utils import session
 from utils.condition_names import condition_label
-from utils.settings import get_auto_buy_settings, set_auto_buy_min_score
+from utils.settings import (
+    auto_trade_status_text,
+    get_auto_buy_settings,
+    set_auto_buy_min_score,
+    set_auto_trade_confirm,
+)
 
 MIN_BUDGET = 10_000
 
@@ -33,10 +41,13 @@ USAGE = (
     "    (Gemini 게이트 + 지정가 follow-up(buy_time) · 매도 U티어 정렬 · 리밸런스 우량보호)\n"
     "    예: auto buy 1000000 · auto buy 1000000 0 1 2 (복수 조건 합집합, 콤마도 가능) · auto buy 1000000 news\n"
     "  auto score — 종합 점수 매수 하한 조회 · auto score {0~100} — 변경 (예: auto score 50)\n"
+    "  auto trade — 자동매매 승인 모드 조회 · auto trade confirm|auto — 수동승인/자동집행 변경\n"
+    "    (모의투자는 설정과 무관하게 y 없이 자동 집행 · 실전만 confirm/auto 적용)\n"
     "  auto review — 보유 포지션 Gemini 장중 리뷰 (주문 없음 · 스케줄 auto_position_advisor)\n"
-    "  auto sell [종목코드|종목명] [news] — 매도 종합 점수 진단, 70점 이상은 y 승인 후 시장가 매도 (생략 시 전체)\n"
+    "  auto sell [종목코드|종목명] [news] — 매도 종합 점수 진단, 승인(y) 또는 자동집행 후 시장가 매도 (생략 시 전체)\n"
     "  news — AI 뉴스·공시 반영 (buy: 총점 ±30·치명적 악재 차단 / sell: 악재 점수만큼 위험 가산)\n"
     "  auto list — 자동 손절 감시 종목\n"
+    "  auto guard — 연패 워밍업 가드 상태 (쿨다운 해제 후 축소 비중)\n"
     "  auto del {종목코드} — 자동 손절 감시 해제\n"
     "  auto frac — 3분할 매수·매도 진행률 (auto frac reset {종목코드} 로 초기화)"
 )
@@ -54,12 +65,17 @@ def handle_auto(command: str) -> str:
         return _handle_buy(parts[2:], news)
     if sub in ("score", "min", "minscore", "min_score") and len(parts) <= 3:
         return _handle_score(parts[2] if len(parts) == 3 else None)
+    if sub in ("trade", "confirm", "승인", "자동매매") and len(parts) <= 3:
+        # auto trade | auto trade auto|confirm | auto confirm [auto|confirm]
+        return _handle_trade(parts[2] if len(parts) == 3 else None)
     if sub in ("review", "adv", "advisor") and len(parts) == 2:
         return _handle_review()
     if sub == "sell" and len(parts) <= 3:
         return handle_auto_sell(parts[2] if len(parts) == 3 else None, news=news)
     if sub == "list" and len(parts) == 2:
         return _handle_list()
+    if sub in ("guard", "warmup", "안전") and len(parts) == 2:
+        return format_warmup_status()
     if sub in ("del", "remove") and len(parts) == 3:
         return _handle_del(parts[2])
     if sub == "frac" and len(parts) == 2:
@@ -85,6 +101,20 @@ def _handle_score(raw: str | None) -> str:
     except ValueError as exc:
         return f"[ERR] {exc}\n> 예: auto score 50"
     return f"auto buy 매수 하한 변경: {current}점 → {after}점 (즉시 반영)"
+
+
+def _handle_trade(raw: str | None) -> str:
+    """auto trade — 조회 / auto trade confirm|auto — 수동승인·자동집행 변경."""
+    if raw is None or not str(raw).strip():
+        return auto_trade_status_text()
+    after = set_auto_trade_confirm(raw)
+    if after is None:
+        return (
+            f"모드는 confirm(수동 승인) 또는 auto(자동 집행) 로 입력하세요. (입력: {raw})\n"
+            f"> 예: auto trade auto · auto trade confirm"
+        )
+    label = "자동 집행 (y 생략)" if after == "auto" else "수동 승인 (y/번호)"
+    return f"자동매매 승인 변경: {label}\n{auto_trade_status_text()}"
 
 
 def _handle_review() -> str:
@@ -150,9 +180,15 @@ def _handle_buy(args: list[str], news: bool = False) -> str:
     busy = start_locked("autobuy", _job)
     if busy:
         return busy
+    wu = warmup_status()
+    warmup_note = (
+        f"\n[연패 워밍업] 활성 — 잔여 {wu['remaining']}회 · 진입 비중 {wu['scale'] * 100:.0f}%"
+        if wu["active"]
+        else ""
+    )
     return (
         f"Auto Buy 시작 — {condition_labels(cond_seqs) if len(cond_seqs) > 1 else condition_label(cond_seqs[0])}"
-        f" · 조건 {cond_seq} · 예산 {budget:,}원 (D+2 추정예수금 {deposit:,}원)\n"
+        f" · 조건 {cond_seq} · 예산 {budget:,}원 (D+2 추정예수금 {deposit:,}원){warmup_note}\n"
         "시황 게이트(소속 시장 Panic → 일반 매수 차단 · Bear 비중 50%"
         f"{'' if cfg['panic_mode'] == 'block' else ' · Panic 시장은 패닉 추매 검토만 (panic mode ' + cfg['panic_mode'] + ')'}) → "
         f"recmtotal(수급55+차트25+섹터5+시황5+유동성5+재료5%{' + AI 뉴스' if news else ''}) 최대 {cfg['max_stocks']}종목 채점 → "

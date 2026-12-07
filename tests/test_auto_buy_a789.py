@@ -70,6 +70,7 @@ class NearMissTest(unittest.TestCase):
         cfg = {
             "plan_max_premium_pct": 2.0,
             "min_rr": 1.5,
+            "rr_strict": False,
             "near_miss_soften": True,
             "rr_near_miss": 0.2,
         }

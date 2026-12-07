@@ -4,7 +4,7 @@
 기준값은 settings safety_guard.
   1) 당일 손실 한도  kt00004 당일투자손익(tdy_lspft) ≤ −(총자산 × daily_loss_pct%) → 당일 매수 전면 중단
   2) 연속 손절       최근 매도 결과가 loss_streak 회 연속 손실 → 마지막 손실 후 loss_streak_pause_min 분 중단
-                    (중단 시간이 지나면 연속 횟수를 0부터 다시 센다)
+                    (중단 시간이 지나면 연속 횟수를 0부터 다시 세고, warmup_trades회·warmup_scale 비중 워밍업)
   3) 지수 급락       소속 시장 당일 등락 ≤ index_drop_pct, 또는 코스피·코스닥 중 하나라도 ≤ index_drop_any_pct
   4) 종목 이상       거래정지·정리매매 / 당일 등락 ≥ stock_surge_pct / 현재가 ≥ 상한가 × upper_limit_pct%
                     / VI 발동 중이거나 해제 후 vi_cooldown_min 분 이내 (ka10054)
@@ -310,6 +310,8 @@ def _load_state(now: datetime) -> dict:
         data.update(day=day, buys=0, buy_amount=0, alerts=[])
     data.setdefault("results", [])
     data.setdefault("streak_reset_at", "")
+    data.setdefault("warmup_remaining", 0)
+    data.setdefault("warmup_reason", "")
     return data
 
 
@@ -318,6 +320,107 @@ def _save_state(data: dict) -> None:
     tmp = _STATE_FILE.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(_STATE_FILE)
+
+
+def start_warmup(*, reason: str = "", now: datetime | None = None, cfg: dict | None = None) -> int:
+    """쿨다운 해제 직후 워밍업 잔여 횟수 초기화. returns remaining."""
+    cfg = cfg or get_safety_guard()
+    trades = max(0, int(cfg.get("warmup_trades", 2)))
+    now = now or datetime.now()
+    why = (reason or "연속 손절 쿨다운 해제")[:120]
+    with _lock:
+        state = _load_state(now)
+        state["warmup_remaining"] = trades
+        state["warmup_reason"] = why
+        _save_state(state)
+    if trades > 0:
+        scale = float(cfg.get("warmup_scale", 0.5))
+        _emit(logging.INFO, f"워밍업 시작 remaining={trades} scale={scale:g} reason={why}")
+    return trades
+
+
+def clear_warmup(*, now: datetime | None = None, why: str = "") -> None:
+    now = now or datetime.now()
+    with _lock:
+        state = _load_state(now)
+        if int(state.get("warmup_remaining") or 0) <= 0 and not state.get("warmup_reason"):
+            return
+        state["warmup_remaining"] = 0
+        state["warmup_reason"] = ""
+        _save_state(state)
+    _emit(logging.INFO, f"워밍업 종료{(' — ' + why) if why else ''}")
+
+
+def note_warmup_buy(*, now: datetime | None = None) -> int:
+    """워밍업 중 매수 1회 소비. returns 남은 횟수."""
+    now = now or datetime.now()
+    with _lock:
+        state = _load_state(now)
+        rem = int(state.get("warmup_remaining") or 0)
+        if rem <= 0:
+            return 0
+        rem -= 1
+        state["warmup_remaining"] = rem
+        if rem <= 0:
+            state["warmup_reason"] = ""
+        _save_state(state)
+    _emit(logging.INFO, f"워밍업 매수 소비 → remaining={rem}")
+    return rem
+
+
+def get_warmup_scale(*, now: datetime | None = None) -> float:
+    """워밍업 중이면 warmup_scale(기본 0.5), 아니면 1.0."""
+    cfg = get_safety_guard()
+    now = now or datetime.now()
+    with _lock:
+        state = _load_state(now)
+        rem = int(state.get("warmup_remaining") or 0)
+    if rem <= 0:
+        return 1.0
+    try:
+        return max(0.1, min(1.0, float(cfg.get("warmup_scale", 0.5))))
+    except (TypeError, ValueError):
+        return 0.5
+
+
+def warmup_status(*, now: datetime | None = None) -> dict:
+    """텔레그램/리포트용 {active, remaining, scale, reason}."""
+    cfg = get_safety_guard()
+    now = now or datetime.now()
+    with _lock:
+        state = _load_state(now)
+        rem = int(state.get("warmup_remaining") or 0)
+        reason = str(state.get("warmup_reason") or "")
+    scale = get_warmup_scale(now=now) if rem > 0 else 1.0
+    return {
+        "active": rem > 0,
+        "remaining": rem,
+        "scale": scale,
+        "reason": reason,
+        "warmup_trades": int(cfg.get("warmup_trades", 2)),
+    }
+
+
+def format_warmup_status(*, now: datetime | None = None) -> str:
+    st = warmup_status(now=now)
+    lines = [
+        _SEP,
+        "[1] 연패 워밍업 가드 상태",
+        _SEP,
+    ]
+    if st["active"]:
+        lines.append(
+            f"* 워밍업 모드: 활성 (잔여 {st['remaining']}회 / 진입 비중 {st['scale'] * 100:.0f}%)"
+        )
+    else:
+        lines.append("* 워밍업 모드: 비활성 (정상 비중 1.0)")
+    if st["reason"]:
+        lines.append(f"- 직전 쿨다운 사유: {st['reason']}")
+    else:
+        lines.append("- 직전 쿨다운 사유: 없음")
+    lines.append("> 요약: 쿨다운 해제 직후 축소 비중 진입으로 연속 손실 확대 방지")
+    lines.append(_SEP)
+    return "\n".join(lines)
 
 
 def record_buy_order(code: str, amount: int, *, now: datetime | None = None) -> None:
@@ -329,6 +432,7 @@ def record_buy_order(code: str, amount: int, *, now: datetime | None = None) -> 
         state["buy_amount"] = int(state["buy_amount"]) + max(int(amount), 0)
         _save_state(state)
     _emit(logging.INFO, f"매수 접수 집계 code={code} amount={amount:,} → 당일 {state['buys']}회 · {state['buy_amount']:,}원")
+    note_warmup_buy(now=now)
 
 
 def record_trade_result(code: str, *, loss: bool, now: datetime | None = None) -> None:
@@ -342,6 +446,8 @@ def record_trade_result(code: str, *, loss: bool, now: datetime | None = None) -
             ])[-MAX_RESULTS:]
             _save_state(state)
             streak, _ = loss_streak(state["results"], state["streak_reset_at"])
+        if not loss:
+            clear_warmup(now=now, why=f"익절 확정({code})")
         limit = int(get_safety_guard().get("loss_streak", 0))
         level = logging.WARNING if loss and limit > 0 and streak >= limit else logging.INFO
         _emit(level, f"매도 결과 code={code} {'손실' if loss else '이익'} → 연속 손실 {streak}회 (한도 {limit}회)")
@@ -402,6 +508,7 @@ def _run_checks(host: str, verdict: SafetyVerdict, cfg: dict, now: datetime, cou
             state["streak_reset_at"] = now.isoformat(timespec="seconds")
             _save_state(state)
         _emit(logging.INFO, f"연속 손절 중단 시간 경과 → 연속 횟수 초기화 ({streak_check.detail})")
+        start_warmup(reason=f"연속 손절 쿨다운 해제 — {streak_check.detail}", now=now, cfg=cfg)
 
     verdict.checks += [
         check_daily_loss(portfolio.day_pnl if portfolio else None, total_assets, cfg),

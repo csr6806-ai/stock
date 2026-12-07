@@ -99,14 +99,27 @@ def fetch_condition_stocks(cond_seq: str) -> list[tuple[str, str]]:
     return results
 
 
-def fetch_condition_stocks_multi(cond_seqs: list[str]) -> list[tuple[str, str]]:
-    """여러 조건식 결과 종목 합집합 (종목코드 기준 중복 제거, 먼저 나온 조건 우선)."""
-    seen: set[str] = set()
-    merged: list[tuple[str, str]] = []
+def fetch_condition_hits(cond_seqs: list[str]) -> list[tuple[str, str, list[str]]]:
+    """여러 조건식 합집합 + 종목별 출처 조건식 번호 목록.
+
+    반환: [(코드, 종목명, [걸린 조건식번호…])]. 같은 종목이 여러 식에 걸리면 seq 를 모두 남긴다.
+    """
+    by_code: dict[str, tuple[str, list[str]]] = {}
+    order: list[str] = []
     for seq in cond_seqs:
         for code, name in fetch_condition_stocks(seq):
-            if code in seen:
+            if code not in by_code:
+                by_code[code] = (name, [seq])
+                order.append(code)
                 continue
-            seen.add(code)
-            merged.append((code, name))
-    return merged
+            prev_name, seqs = by_code[code]
+            if seq not in seqs:
+                seqs.append(seq)
+            if name and not prev_name:
+                by_code[code] = (name, seqs)
+    return [(code, by_code[code][0], by_code[code][1]) for code in order]
+
+
+def fetch_condition_stocks_multi(cond_seqs: list[str]) -> list[tuple[str, str]]:
+    """여러 조건식 결과 종목 합집합 (종목코드 기준 중복 제거, 먼저 나온 조건 우선)."""
+    return [(code, name) for code, name, _ in fetch_condition_hits(cond_seqs)]

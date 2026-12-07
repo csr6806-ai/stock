@@ -78,14 +78,23 @@ class ConditionSearchStream:
         self._ws: WebSocketApp | None = None
         self._login_ok = False
         self._cnsrlst_done = False
+        from realtime.signal_debounce import refresh_from_settings
+
+        self._debouncer = refresh_from_settings()
 
     def _should_stop(self) -> bool:
         return self._stop_event.is_set()
 
-    def _emit(self, cond_seq: str, stk_cd: str, event: str) -> None:
+    def _emit(self, cond_seq: str, stk_cd: str, event: str, *, is_snapshot: bool = False) -> None:
         code = normalize_stk_cd(stk_cd)
-        if code:
-            self._on_code(cond_seq, code, event)
+        if not code:
+            return
+        # 이탈은 항상 통과(상태 정리용). 편입·조회·실시간은 디바운스.
+        if event not in ("이탈",) and not self._debouncer.allow(
+            code, event=event, key=str(cond_seq), is_snapshot=is_snapshot
+        ):
+            return
+        self._on_code(cond_seq, code, event)
 
     def _handle_cnsrreq_snapshot(self, data: dict[str, Any]) -> None:
         cond_seq = str(data.get("seq", "")).strip()
@@ -95,7 +104,7 @@ class ConditionSearchStream:
             raw = extract_code_from_cnsr_row(row)
             if not raw:
                 continue
-            self._emit(cond_seq, raw, "조회")
+            self._emit(cond_seq, raw, "조회", is_snapshot=True)
             count += 1
         print(f"[jggs] 조건식 {cond_seq} 조회 {count}건", flush=True)
         if count == 0 and rows:
@@ -183,6 +192,7 @@ class ConditionSearchStream:
             return
 
     def _on_open(self, ws: WebSocketApp) -> None:
+        self._debouncer.mark_reconnect()
         ws.send(json.dumps({"trnm": "LOGIN", "token": self._token}))
 
     def _on_error(self, _ws: WebSocketApp, error: Exception) -> None:

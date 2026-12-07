@@ -28,17 +28,25 @@ NO_CHANGES_TEXT = "수정된 파일이 없습니다."
 _GIT_FALLBACKS = (r"C:\Program Files\Git\cmd\git.exe", r"C:\Program Files (x86)\Git\cmd\git.exe")
 
 SENSITIVE_GLOBS = (
-    "config/config.py", "appkey.txt", "app_secret.txt", "*secret*", "*.env", ".env", ".env.*", "*.key", "*.pem",
-    "*.xlsx", "*.xls", "*.csv", "*.log", "*.bak", "logs/*",
+    "config/config.py", "appkey.txt", "app_secret.txt", "*secret*", "*credentials*",
+    "*token*.json", "*token*.txt", "*_token*", "kis_token*",
+    "*.env", ".env", ".env.*", "*.key", "*.pem", "*.p12", "*.pfx",
+    "*.xlsx", "*.xls", "*.csv", "*.log", "*.bak", "*.jsonl", "logs/*",
+    "snapshot/*", "patches/*", "changelog.jsonl", "manifest.json", "BALANCE_*", "*_lots.txt",
     "config/data/settings.json", "config/data/external_*", "config/data/samsung/*", "config/data/hantu/*",
+    "config/data/*_state.json", "config/data/watchlist.json",
     "init_samsung_portfolio.py", "init_hantu_portfolio.py",
+    "get_chat_id.py", "send-test.py", "chat-test.py",
 )
 SECRET_PATTERNS = {
     "텔레그램 봇 토큰": re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{30,}\b"),
     "Google API 키": re.compile(r"AIza[0-9A-Za-z_-]{30,}"),
     "OpenAI API 키": re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
+    "GitHub PAT": re.compile(r"\b(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"),
+    "한투 AppKey 형태": re.compile(r"\bP[ST][A-Za-z0-9]{20,}\b"),
 }
-_SECRET_MIN_LEN = 16
+# 계좌번호(8)·텔레그램 chat_id(약 10)까지 config.py 값 유출을 잡기 위해 8자부터 비교
+_SECRET_MIN_LEN = 8
 
 
 @dataclass

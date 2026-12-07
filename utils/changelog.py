@@ -30,7 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BASE_DIR = ROOT / "logs" / "changes"
 TRACK_DIRS = ("api", "kis", "trading", "telegram", "utils", "realtime", "overseas", "tests", "scripts", ".cursor/rules")
-TRACK_FILES = ("main.py", "command_guide.md", "config/data/settings-default.json", ".gitignore")
+TRACK_FILES = ("main.py", "command_guide.md", "config/data/settings-default.json", "config/config.example.py", ".gitignore")
 TRACK_SUFFIXES = (".py", ".md", ".mdc")
 
 KIND_HISTORY, KIND_BASELINE, KIND_MANUAL, KIND_AUTO = "history", "baseline", "manual", "auto"

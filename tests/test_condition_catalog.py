@@ -5,8 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from api.condition_catalog import normalize_cond_seq, parse_cond_seq_list
-from api.ka10172 import fetch_condition_stocks_multi
-from api.ka10172 import _cnsrreq_match
+from api.ka10172 import _cnsrreq_match, fetch_condition_hits, fetch_condition_stocks_multi
 
 
 class ConditionCatalogTest(unittest.TestCase):
@@ -24,6 +23,13 @@ class ConditionCatalogTest(unittest.TestCase):
 
     @patch("api.ka10172.fetch_condition_stocks")
     def test_fetch_multi_dedupes(self, mock_fetch) -> None:
+        mock_fetch.side_effect = [
+            [("005930", "삼성"), ("000660", "SK")],
+            [("000660", "SK2"), ("035420", "NAVER")],
+        ]
+        hits = fetch_condition_hits(["0", "1"])
+        self.assertEqual([(c, n) for c, n, _ in hits], [("005930", "삼성"), ("000660", "SK"), ("035420", "NAVER")])
+        self.assertEqual(hits[1][2], ["0", "1"])  # SK 는 두 조건식
         mock_fetch.side_effect = [
             [("005930", "삼성"), ("000660", "SK")],
             [("000660", "SK2"), ("035420", "NAVER")],

@@ -84,6 +84,12 @@ def run_watch_buy(
     )
     out.screen = screen
     total = screen.total
+    # MTF/페이스 보류 종목은 매수 후보에서 제외 (screen 단계에서 timing_hold)
+    hold_codes = {h.code for h in screen.hits if h.timing_hold}
+    if hold_codes:
+        total.ranked = [i for i in total.ranked if i.chart.code not in hold_codes]
+        if progress:
+            progress(f"[watch] MTF/페이스 보류 {len(hold_codes)}종목 매수 제외")
     out.below = [
         i for i in total.ranked if not passes_min_score(i, min_score, result.panic_mode) and not i.news_blocked
     ]

@@ -2,7 +2,7 @@
 
   시트 구조 (헤더 없음, 위에서부터):
     계좌번호 | 비용반영
-    7083932881-15 [연금저축 CMA] 최수린 | 반영
+    0000000000-00 [상품유형 예시] 홍길동 | 반영
     평가손익 | 총매수금액 | 추정자산 | 수익률 | 총평가금액 | 실현손익
     -3096255 | 37001975 | ...
     구분 | 종목명 | 평가손익 | 수익률 | 잔고 | 가능 | 손익분기 | 현재가 | 매수평균 | 매수금액 | 평가금액 | ...   ← 컬럼 헤더 (보통 5번째 줄)
@@ -42,7 +42,7 @@ class SamsungRow:
 @dataclass
 class SamsungSheet:
     path: Path
-    account: str = ""  # '7083932881-15 [연금저축 CMA] 최수린'
+    account: str = ""  # 예: '0000000000-00 [상품유형] 홍길동'
     total_cost: float | None = None  # 상단 총매수금액
     total_value: float | None = None  # 상단 총평가금액
     rows: list[SamsungRow] = field(default_factory=list)

@@ -67,10 +67,12 @@ class ConditionHit:
     misses: list[str] = field(default_factory=list)  # 미충족 조건의 짧은 현재 상태
     error: str = ""
     daily: pd.DataFrame | None = field(default=None, repr=False)
+    timing_hold: str = ""  # MTF 역배열·페이스 미달 보류 사유
+    pace: float | None = None
 
     @property
     def passed(self) -> bool:
-        return bool(self.signals) and not self.error
+        return bool(self.signals) and not self.error and not self.timing_hold
 
     @property
     def label(self) -> str:
@@ -188,6 +190,13 @@ async def filter_watchlist_conditions(
                 hit.error = f"일봉 데이터 부족 ({len(hit.daily)}일)"
             else:
                 hit.signals, hit.misses = evaluate_conditions(hit.daily)
+                from trading.mtf_filter import check_entry_timing
+
+                timing = check_entry_timing(hit.daily)
+                hit.pace = timing.pace
+                if hit.signals and not timing.ok:
+                    hit.timing_hold = timing.reason or "MTF/페이스 보류"
+                    hit.misses.append(hit.timing_hold)
         except Exception as exc:
             hit.error = f"일봉 조회 실패: {exc}"
         hits.append(hit)

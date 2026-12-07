@@ -278,10 +278,14 @@ def get_auto_buy_settings() -> dict:
         "limit_followup": bool(merged.get("limit_followup", True)),
         # A13–A14
         "sector_crowd_gate": bool(merged.get("sector_crowd_gate", True)),
-        "crowd_keep_n": max(1, int(merged.get("crowd_keep_n", 2))),
+        "crowd_keep_n": max(1, int(merged.get("crowd_keep_n", 3))),
+        "crowd_soften": bool(merged.get("crowd_soften", True)),
         "buy_signal_max_age_sec": max(0, int(merged.get("buy_signal_max_age_sec", 900))),
         "buy_stale_demote": bool(merged.get("buy_stale_demote", True)),
         "buy_stale_scale": max(0.1, min(1.0, float(merged.get("buy_stale_scale", 0.5)))),
+        "buy_stale_soften": bool(merged.get("buy_stale_soften", True)),
+        "basket_skip_to_half": bool(merged.get("basket_skip_to_half", True)),
+        "gemini_reject_soften": bool(merged.get("gemini_reject_soften", True)),
     }
 
 
@@ -295,6 +299,76 @@ def set_auto_buy_min_score(score: int) -> int:
     settings["auto_buy"] = {**current, "min_score": value}
     save_settings(settings)
     return get_auto_buy_settings()["min_score"]
+
+
+AUTO_TRADE_CONFIRM_MODES = ("confirm", "auto")
+_AUTO_TRADE_ALIASES = {
+    "confirm": "confirm",
+    "manual": "confirm",
+    "y": "confirm",
+    "승인": "confirm",
+    "수동": "confirm",
+    "auto": "auto",
+    "automatic": "auto",
+    "자동": "auto",
+}
+
+
+def get_auto_trade_confirm() -> str:
+    """실전 계좌 자동매매 승인 정책: confirm(y 승인) | auto(진단 후 즉시 주문). 기본 confirm."""
+    cfg = _merged_block("auto_trade")
+    raw = str(cfg.get("confirm", "confirm") or "confirm").strip().lower()
+    return raw if raw in AUTO_TRADE_CONFIRM_MODES else "confirm"
+
+
+def set_auto_trade_confirm(mode_raw: str) -> str | None:
+    """auto trade confirm|auto. 알 수 없으면 None."""
+    key = str(mode_raw or "").strip().lower()
+    mode = _AUTO_TRADE_ALIASES.get(key)
+    if mode is None:
+        return None
+    settings = load_settings()
+    block = settings.get("auto_trade") if isinstance(settings.get("auto_trade"), dict) else {}
+    settings["auto_trade"] = {**block, "confirm": mode}
+    save_settings(settings)
+    return mode
+
+
+def require_trade_confirm() -> bool:
+    """y 수동 승인이 필요한지. 모의투자는 항상 False · 실전은 auto_trade.confirm=confirm 일 때만 True."""
+    from utils import session
+
+    if session.get_trading_mode() != "real":
+        return False
+    return get_auto_trade_confirm() == "confirm"
+
+
+def auto_trade_status_text() -> str:
+    """텔레그램 안내용 현재 승인 모드."""
+    from utils import session
+    from utils.account import get_trading_mode_label
+
+    mode = session.get_trading_mode() or "paper"
+    setting = get_auto_trade_confirm()
+    label = get_trading_mode_label(mode)
+    if mode != "real":
+        return (
+            f"자동매매 승인: 자동 집행 (모의 · y 생략)\n"
+            f"* 계좌: {label}\n"
+            f"* 설정값 auto_trade.confirm={setting} (실전 전환 시 적용)\n"
+            f"> 변경: auto trade auto | auto trade confirm"
+        )
+    if setting == "auto":
+        return (
+            f"자동매매 승인: 자동 집행 (실전 · y 생략)\n"
+            f"* 계좌: {label}\n"
+            f"> 수동 승인으로: auto trade confirm"
+        )
+    return (
+        f"자동매매 승인: 수동 승인 (실전 · y/번호 필요)\n"
+        f"* 계좌: {label}\n"
+        f"> 자동 집행으로: auto trade auto"
+    )
 
 
 PANIC_MODES = ("block", "review", "approve")
@@ -318,6 +392,24 @@ def set_panic_mode(mode_raw: str) -> str | None:
     settings["auto_buy"] = {**settings.get("auto_buy", {}), "panic_mode": mode}
     save_settings(settings)
     return mode
+
+
+def get_realtime_timing() -> dict:
+    """실시간 스트림 디바운싱·MTF·데드크로스 선제 청산 (realtime_timing)."""
+    block = _merged_block("realtime_timing")
+    try:
+        block["debounce_sec"] = max(0, int(block.get("debounce_sec", 30)))
+    except (TypeError, ValueError):
+        block["debounce_sec"] = 30
+    block["suppress_reconnect_snapshot"] = bool(block.get("suppress_reconnect_snapshot", True))
+    block["mtf_require_daily_align"] = bool(block.get("mtf_require_daily_align", True))
+    try:
+        block["dead_cross_preempt_ratio"] = max(
+            0.0, min(1.0, float(block.get("dead_cross_preempt_ratio", 0.33)))
+        )
+    except (TypeError, ValueError):
+        block["dead_cross_preempt_ratio"] = 0.33
+    return block
 
 
 def get_watch_settings() -> dict:
@@ -387,7 +479,7 @@ def get_recmtotal_settings() -> dict:
         "scale_operability": bool(merged.get("scale_operability", True)),
         "rule_entry_filter": bool(merged.get("rule_entry_filter", True)),
         "chase_gap_pct": max(0.0, float(merged.get("chase_gap_pct", eg.get("gap_pct", 4.0)))),
-        "min_plan_rr": max(0.0, float(merged.get("min_plan_rr", eg.get("min_rr", 1.5)))),
+        "min_plan_rr": max(0.0, float(merged.get("min_plan_rr", eg.get("min_rr", 2.0)))),
         # R10–R15 타이밍
         "live_entry_check": bool(merged.get("live_entry_check", True)),
         "live_check_top_n": max(1, int(merged.get("live_check_top_n", 5))),
@@ -400,7 +492,7 @@ def get_recmtotal_settings() -> dict:
         "entry_zone_gate": bool(merged.get("entry_zone_gate", True)),
         "entry_zone_below_pct": max(0.0, float(merged.get("entry_zone_below_pct", 3.0))),
         "sector_crowd_gate": bool(merged.get("sector_crowd_gate", True)),
-        "crowd_keep_n": max(1, int(merged.get("crowd_keep_n", 2))),
+        "crowd_keep_n": max(1, int(merged.get("crowd_keep_n", 3))),
     }
 
 
@@ -498,17 +590,67 @@ def get_market_analysis_params() -> dict:
 
 def get_entry_guard() -> dict:
     """공통 진입 필터 기준 (trading/entry_guard.py). settings.json 의 entry_guard 가 기본값을 덮어쓴다."""
-    return _merged_block("entry_guard")
+    block = _merged_block("entry_guard")
+    try:
+        block["min_rr"] = max(0.0, float(block.get("min_rr", 2.0)))
+    except (TypeError, ValueError):
+        block["min_rr"] = 2.0
+    block["rr_strict"] = bool(block.get("rr_strict", True))
+    block["auto_soften"] = bool(block.get("auto_soften", True))
+    try:
+        block["rr_hard_min"] = max(0.0, float(block.get("rr_hard_min", 0.8)))
+    except (TypeError, ValueError):
+        block["rr_hard_min"] = 0.8
+    try:
+        block["rsi_hard_max"] = float(block.get("rsi_hard_max", 90.0))
+    except (TypeError, ValueError):
+        block["rsi_hard_max"] = 90.0
+    try:
+        block["chase_hard_pct"] = float(block.get("chase_hard_pct", 25.0))
+    except (TypeError, ValueError):
+        block["chase_hard_pct"] = 25.0
+    try:
+        block["rr_cost_buffer_pct"] = max(0.0, float(block.get("rr_cost_buffer_pct", 0.3)))
+    except (TypeError, ValueError):
+        block["rr_cost_buffer_pct"] = 0.3
+    try:
+        block["rr_max_atr_mult"] = max(0.0, float(block.get("rr_max_atr_mult", 4.0)))
+    except (TypeError, ValueError):
+        block["rr_max_atr_mult"] = 4.0
+    try:
+        block["rr_near_miss"] = max(0.0, float(block.get("rr_near_miss", 0.2)))
+    except (TypeError, ValueError):
+        block["rr_near_miss"] = 0.2
+    return block
 
 
 def get_safety_guard() -> dict:
     """매매 서킷브레이커 기준 (trading/safety_guard.py). settings.json 의 safety_guard 가 기본값을 덮어쓴다."""
-    return _merged_block("safety_guard")
+    block = _merged_block("safety_guard")
+    try:
+        block["warmup_trades"] = max(0, int(block.get("warmup_trades", 2)))
+    except (TypeError, ValueError):
+        block["warmup_trades"] = 2
+    try:
+        block["warmup_scale"] = max(0.1, min(1.0, float(block.get("warmup_scale", 0.5))))
+    except (TypeError, ValueError):
+        block["warmup_scale"] = 0.5
+    return block
 
 
 def get_portfolio_risk() -> dict:
     """섹터 과몰입·시황 연동 주식 비중 한도 (trading/portfolio_risk.py)."""
-    return _merged_block("portfolio_risk")
+    block = _merged_block("portfolio_risk")
+    try:
+        block["rebalance_min_score_diff"] = max(0, int(block.get("rebalance_min_score_diff", 10)))
+    except (TypeError, ValueError):
+        block["rebalance_min_score_diff"] = 10
+    try:
+        block["rebalance_min_excess_pct"] = max(0.0, float(block.get("rebalance_min_excess_pct", 2.0)))
+    except (TypeError, ValueError):
+        block["rebalance_min_excess_pct"] = 2.0
+    block["rebalance_enabled"] = bool(block.get("rebalance_enabled", True))
+    return block
 
 
 def get_expert_review() -> dict:
@@ -860,6 +1002,56 @@ def del_auto_sell_time(time_str: str) -> tuple[list[str], bool]:
     return set_auto_sell_schedule([t for t in current if t != normalized]), True
 
 
+def get_auto_buy_schedule() -> dict:
+    """정기 auto buy {enabled, schedule, budget, cond_seq, news}."""
+    defaults = load_json(DEFAULT_FILE).get("auto_buy_schedule", {})
+    merged = {**defaults, **load_settings().get("auto_buy_schedule", {})}
+    schedule = merged.get("schedule", [])
+    budget = int(merged.get("budget", 30_000_000) or 0)
+    return {
+        "enabled": bool(merged.get("enabled", True)),
+        "schedule": _sort_unique_times(schedule) if isinstance(schedule, list) else [],
+        "budget": max(10_000, budget),
+        "cond_seq": str(merged.get("cond_seq", "0,1,2") or "0,1,2").strip(),
+        "news": bool(merged.get("news", False)),
+    }
+
+
+def set_auto_buy_schedule(times: list[str]) -> list[str]:
+    settings = load_settings()
+    block = {**get_auto_buy_schedule(), "schedule": times, "enabled": True}
+    settings["auto_buy_schedule"] = block
+    save_settings(settings)
+    return get_auto_buy_schedule()["schedule"]
+
+
+def set_auto_buy_schedule_enabled(enabled: bool) -> dict:
+    settings = load_settings()
+    settings["auto_buy_schedule"] = {**get_auto_buy_schedule(), "enabled": enabled}
+    save_settings(settings)
+    return get_auto_buy_schedule()
+
+
+def add_auto_buy_schedule_time(time_str: str) -> tuple[list[str], bool]:
+    normalized = normalize_hhmm(time_str)
+    if normalized is None:
+        raise ValueError("invalid time")
+    current = get_auto_buy_schedule()["schedule"]
+    if normalized in current:
+        return current, False
+    return set_auto_buy_schedule(_sort_unique_times([*current, normalized])), True
+
+
+def del_auto_buy_schedule_time(time_str: str) -> tuple[list[str], bool]:
+    normalized = normalize_hhmm(time_str)
+    if normalized is None:
+        raise ValueError("invalid time")
+    current = get_auto_buy_schedule()["schedule"]
+    if normalized not in current:
+        return current, False
+    return set_auto_buy_schedule([t for t in current if t != normalized]), True
+
+
 def get_watch_real_schedule_full() -> dict:
     """{enabled, mode, account_modes, accounts: {계좌: [HH:MM]}}."""
     cfg = _merged_block("watch_real_schedule")
@@ -1019,6 +1211,7 @@ _SCHEDULE_RESET_KEYS = (
     "login_renewal",
     "nextday_pick",
     "auto_sell",
+    "auto_buy_schedule",
     "watch_real_schedule",
     "recm_perf_time",
     "daily_briefing",
@@ -1030,6 +1223,7 @@ _SCHEDULE_PARTIAL_MAP = {
     "morning": ["nextday_pick"],
     "pick": ["nextday_pick"],
     "sell": ["auto_sell"],
+    "buy": ["auto_buy_schedule"],
     "real": ["watch_real_schedule"],
     "perf": ["recm_perf_time"],
     "briefing": ["daily_briefing"],

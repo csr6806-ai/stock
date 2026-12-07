@@ -23,7 +23,8 @@ from utils.settings import get_nextday_pick, set_nextday_pick_enabled
 USAGE = (
     "사용법: pick [조건식번호] [후보수] (예: pick, pick 1 3)\n"
     "  pick on | off — 평일 자동 실행 켜기/끄기 · pick status — 설정 확인\n"
-    "  pick am — 오전 매수 후보(지금 시세로 새로 선정) 지금 실행 · pick am on | off — 평일 오전 자동 켜기/끄기"
+    "  pick am — 오전 매수 후보(지금 시세로 새로 선정) 지금 실행 · pick am on | off — 평일 오전 자동 켜기/끄기\n"
+    "  pick gap — 시초가 갭 대기 큐 현황 (VWAP·체결강도 재검증 / 만료 폐기)"
 )
 _LOCK_WAIT_SEC = 600
 
@@ -104,10 +105,38 @@ def _handle_morning(args: list[str]) -> str:
     )
 
 
+def _handle_gap() -> str:
+    """갭 대기 큐 재검증·현황."""
+    from trading.gap_queue import format_gap_filter_report, list_items, refresh_queue
+    from utils import session
+
+    host = session.get_host_url() or ""
+    if host:
+        refresh_queue(host)
+    else:
+        refresh_queue(None)
+    items = list_items(active_only=False)
+    active = [i for i in items if i.status in ("waiting", "ready")]
+    deferred = [(i.label, i.gap_pct) for i in active]
+    ready_n = sum(1 for i in active if i.status == "ready")
+    return format_gap_filter_report(
+        total=len(items),
+        immediate_n=ready_n,
+        deferred=deferred,
+        swaps=None,
+    ) + (
+        "\n" + "\n".join(f"- {i.label}: {i.status} · {i.detail}" for i in items[:12])
+        if items
+        else "\n대기 큐가 비어 있습니다."
+    )
+
+
 def handle_pick(args: list[str]) -> str:
     sub = args[0].lower() if args else ""
     if sub in ("am", "morning"):
         return _handle_morning(args[1:])
+    if sub in ("gap", "queue") and len(args) == 1:
+        return _handle_gap()
     if sub in ("on", "off") and len(args) == 1:
         set_nextday_pick_enabled(sub == "on")
         return _status()

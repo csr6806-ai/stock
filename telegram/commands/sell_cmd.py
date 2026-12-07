@@ -54,6 +54,8 @@ def handle_auto_sell(query: str | None, news: bool = False, *, event_check: bool
             return f"Auto Sell 취소: {err or f'종목을 찾을 수 없습니다 ({query})'}"
 
     def _job() -> None:
+        from utils.settings import require_trade_confirm
+
         try:
             result = auto_sell.run_diagnosis(
                 host, code, progress=send_message, on_expire=_on_expire, news=news, event_check=event_check
@@ -62,29 +64,58 @@ def handle_auto_sell(query: str | None, news: bool = False, *, event_check: bool
             send_message(f"Auto Sell 취소: {exc}")
             return
         send_html_blocks(format_diagnosis(result))
+        maybe_auto_execute_pending(host, result, label="Auto Sell")
 
     busy = start_locked("autosell", _job)
     if busy:
         return busy
+    from utils.settings import require_trade_confirm
+
     closed = market_closed_reason()
     note = f"\n장 시간 외라 진단만 합니다 ({closed})" if closed else ""
     if news:
         note += "\n* AI 뉴스·공시 분석 포함 (최대 약 2분 추가) — 악재 점수만큼 위험 트랙 가산"
     if news or event_check:
-        note += "\n* 재료 일정 점검 포함 — 재료 소멸(Sell on News) 종목은 최소 1/3 비중 축소 승인 대기"
+        note += "\n* 재료 일정 점검 포함 — 재료 소멸(Sell on News) 종목은 최소 1/3 비중 축소"
+    approve = "승인(y) 후 시장가 매도" if require_trade_confirm() else "자동 집행(y 생략) 후 시장가 매도"
     return (
         f"Auto Sell 진단 시작 — {code or '보유 전 종목'} 잔고·시세 대조 후 듀얼 트랙 분석 (종목당 약 3초)\n"
         f"익절 트랙(저항·과열·목표 수익률·이익 보존) / 위험 트랙(시황·섹터 상대 강도·1/5/20/60일 수급 패턴·손실 가속·지지 이탈·음봉 거래량, 비중 10%↑ ×1.2) 각 100점 → "
         f"어느 한쪽 {TRIGGER}점 이상 · 절대 손절(수익률 {HARD_STOP_RETURN_PCT:g}% 이하 + 위험 {HARD_STOP_RISK}점 이상) · "
         f"최후 손절선(수익률 -{final_levels_pct()[0]:g}% 이하) · 최종 익절선(수익률 +{final_levels_pct()[1]:g}% 이상)은 3/3(전량), "
         f"{WATCH_HIGH}~{TRIGGER - 1}점은 누적 2/3, {WATCH}~{WATCH_HIGH - 1}점은 누적 1/3(최소 1주)까지 "
-        f"이미 판 수량을 뺀 만큼 승인(y) 후 시장가 매도{note}"
+        f"이미 판 수량을 뺀 만큼 {approve}{note}"
     )
 
 
 def _on_expire(orders: list[PendingSell]) -> None:
     names = ", ".join(o.label for o in orders)
     send_message(f"Auto Sell 승인 대기 시간이 지나 매도 대기 {len(orders)}건을 자동 취소했습니다. ({names})")
+
+
+def maybe_auto_execute_pending(host: str, result: DiagnosisResult, *, label: str = "Auto Sell") -> None:
+    """모의 · auto trade auto 이면 진단 직후 y 없이 매도 집행. 호출 전에 format_diagnosis 를 보낸 뒤 쓴다."""
+    from utils.settings import require_trade_confirm
+
+    if require_trade_confirm() or result.closed or not result.pending or not auto_sell.has_pending():
+        return
+    from utils.account import get_trading_mode_label
+
+    orders = auto_sell.take_pending()
+    if not orders:
+        return
+    send_message(
+        f"[{get_trading_mode_label()}] 자동매매 — y 승인 생략, {len(orders)}종목 시장가 매도 집행합니다. ({label})"
+    )
+    try:
+        execs = auto_sell.execute_pending(host, orders)
+    except AutoSellError as exc:
+        send_message(f"{label} 자동 집행 취소: {exc}")
+        return
+    except Exception as exc:
+        send_message(f"{label} 자동 집행 오류: {exc}")
+        return
+    send_message(format_execution(execs))
 
 
 def handle_sell_confirmation(text: str, *, other_pending: bool = False) -> bool:
@@ -338,8 +369,14 @@ def format_diagnosis(result: DiagnosisResult) -> list[str]:
                 "* 승인 대기를 만들지 않았습니다. 장 시간에 auto sell 로 다시 진단해 주세요.",
             ]
     else:
+        from utils.settings import require_trade_confirm
+
         minutes = result.timeout_sec // 60
-        lines.append(f"> 아래 {len(result.pending)}건을 시장가로 매도하시겠습니까?")
+        auto_exec = not require_trade_confirm()
+        lines[1] = "[자동 매도 집행]" if auto_exec else "[승인 대기]"
+        lines.append(
+            f"> 아래 {len(result.pending)}건을 시장가로 {'자동 매도합니다 (y 생략).' if auto_exec else '매도하시겠습니까?'}"
+        )
         for idx, p in enumerate(result.pending, 1):
             qty_note = ""
             if p.orig_qty and p.orig_qty != p.qty:
@@ -359,10 +396,13 @@ def format_diagnosis(result: DiagnosisResult) -> list[str]:
                          + ", ".join(f"{p.label}" for p in result.gemini_excluded[:8]))
         if result.review is not None:
             lines.append(result.review.footer())
-        lines += [
-            selection_hint(len(result.pending), "매도"),
-            f"* {minutes}분 안에 입력하지 않거나 다른 명령을 입력하면 자동 취소됩니다.",
-        ]
+        if auto_exec:
+            lines.append("* 모의투자 또는 auto trade auto — 진단 직후 주문을 전송합니다.")
+        else:
+            lines += [
+                selection_hint(len(result.pending), "매도"),
+                f"* {minutes}분 안에 입력하지 않거나 다른 명령을 입력하면 자동 취소됩니다.",
+            ]
     blocks.append(esc("\n".join(lines)))
     return blocks
 

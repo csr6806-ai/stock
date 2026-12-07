@@ -24,8 +24,48 @@ _live_lists: dict[str, list[str]] = {}
 _stock_status: dict[str, dict[str, str]] = {}
 _cond_labels: dict[str, str] = {}
 _triggered_entries: set[tuple[str, str]] = set()
+# 조건검색 이탈 = 수급·모멘텀 약화 신호 (데드크로스 선제 청산과 AND)
+_supply_weak: dict[str, float] = {}  # code → monotonic ts
+_SUPPLY_WEAK_TTL_SEC = 1800  # 30분
+_supply_lock = threading.Lock()
 
 _WAIT_SEC = 30
+
+
+def mark_supply_weak(stk_cd: str, *, now: float | None = None) -> None:
+    import time as _time
+
+    code = str(stk_cd or "").strip()
+    if not code:
+        return
+    with _supply_lock:
+        _supply_weak[code] = _time.monotonic() if now is None else now
+
+
+def is_supply_weak(stk_cd: str, *, now: float | None = None, ttl_sec: float | None = None) -> bool:
+    import time as _time
+
+    code = str(stk_cd or "").strip()
+    if not code:
+        return False
+    now = _time.monotonic() if now is None else now
+    ttl = _SUPPLY_WEAK_TTL_SEC if ttl_sec is None else ttl_sec
+    with _supply_lock:
+        ts = _supply_weak.get(code)
+        if ts is None:
+            return False
+        if now - ts > ttl:
+            _supply_weak.pop(code, None)
+            return False
+        return True
+
+
+def clear_supply_weak(stk_cd: str | None = None) -> None:
+    with _supply_lock:
+        if stk_cd is None:
+            _supply_weak.clear()
+        else:
+            _supply_weak.pop(str(stk_cd), None)
 
 
 def _unique_cond_seqs() -> list[str]:
@@ -168,6 +208,8 @@ def _on_stock_event(cond_seq: str, stk_cd: str, event: str) -> None:
         if stk_cd in lst:
             lst.remove(stk_cd)
         status_map.pop(stk_cd, None)
+        mark_supply_weak(stk_cd)
+        print(f"[jggs] 수급 약화 표시: {format_stock_label(stk_cd)} (조건 이탈)", flush=True)
         if _mode == "test":
             lines = [_log_event(cond_seq, stk_cd, event)]
             lines.extend(_print_stock_list(cond_seq, "이탈 반영"))
@@ -238,6 +280,7 @@ def _supervisor_loop(cond_seqs: list[str]) -> None:
     _live_lists = {seq: [] for seq in cond_seqs}
     _stock_status = {seq: {} for seq in cond_seqs}
     _triggered_entries = set()
+    clear_supply_weak()
 
     try:
         while _armed and not stop_event.is_set():

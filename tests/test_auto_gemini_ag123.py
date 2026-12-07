@@ -110,9 +110,16 @@ class BasketGateTest(unittest.TestCase):
             apply_buy_basket_gate(
                 result,
                 portfolio,
-                {"basket_gate": "confirm", "buy_concentration_warn_pct": 40},
+                {
+                    "basket_gate": "confirm",
+                    "buy_concentration_warn_pct": 40,
+                    "basket_skip_to_half": True,
+                    "auto_place_above": 65,
+                },
             )
-        self.assertTrue(a.skip.startswith("AI 바스켓 skip"))
+        self.assertEqual(a.skip, "")
+        self.assertAlmostEqual(a.gemini_scale, 0.5)
+        self.assertIn("skip→½", a.note)
         self.assertEqual(b.gemini_scale, 0.5)
         self.assertIn("바스켓게이트", result.basket_gate_summary)
 

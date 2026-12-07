@@ -127,6 +127,7 @@ def _guard_reply(host_url: str, stk_cd: str, ord_qty: int, ord_uv: int | None, s
     issues = result.lines(only_issues=True)
     if result.verdict == "block":
         return f"[BLOCK] 진입 필터 차단 — {head}\n" + "\n".join(issues)
+    # warn 경로에서도 계획 RR 상세는 lines()에 포함됨
     review = review_orders(
         [ReviewItem(stk_cd, f"{stk_nm or stk_cd}({stk_cd})", SIDE_BUY, f"{ord_qty:,}주 @ {price:,}원 수동 매수", issues)],
         context="진입 필터 경고 항목을 무시하고 매수할지 사용자 확인 대기",

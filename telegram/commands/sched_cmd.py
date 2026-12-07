@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from utils.reservations import list_reservations
 from utils.settings import (
+    add_auto_buy_schedule_time,
     add_auto_sell_time,
     add_watch_real_time,
+    del_auto_buy_schedule_time,
     del_auto_sell_time,
     del_watch_real_time,
+    get_auto_buy_schedule,
     get_auto_sell_settings,
     get_daily_briefing,
     get_git_sync_time,
@@ -19,6 +22,8 @@ from utils.settings import (
     normalize_hhmm,
     parse_hhmm_list,
     reset_schedules,
+    set_auto_buy_schedule,
+    set_auto_buy_schedule_enabled,
     set_auto_sell_enabled,
     set_auto_sell_schedule,
     set_daily_briefing,
@@ -53,6 +58,10 @@ _ALIASES: dict[str, str] = {
     "autosell": "sell",
     "매도": "sell",
     "매도진단": "sell",
+    "buy": "buy",
+    "autobuy": "buy",
+    "매수": "buy",
+    "자동매수": "buy",
     "perf": "perf",
     "recmperf": "perf",
     "성과": "perf",
@@ -70,7 +79,7 @@ _ALIASES: dict[str, str] = {
 }
 
 _SINGLE_KEYS = frozenset({"renewal", "morning", "pick", "perf", "briefing", "gitsync"})
-_MULTI_KEYS = frozenset({"sell", "real"})
+_MULTI_KEYS = frozenset({"sell", "buy", "real"})
 
 
 def _resolve_target(raw: str) -> tuple[str | None, str | None]:
@@ -104,6 +113,7 @@ def handle_sched_list() -> str:
     renewal = get_login_renewal()
     pick = get_nextday_pick()
     sell = get_auto_sell_settings()
+    buy = get_auto_buy_schedule()
     real_full = get_watch_real_schedule_full()
     perf_time = get_recm_perf_time()
     briefing = get_daily_briefing()
@@ -120,6 +130,9 @@ def handle_sched_list() -> str:
         f"* [{'ON' if pick.get('morning_enabled') else 'OFF'}] 오전 매수 후보 (morning): 평일 {pick['morning_time']}",
         f"* [{'ON' if pick.get('enabled') else 'OFF'}] 내일의 매수 후보 (pick): 평일 {pick['time']}",
         f"* [{'ON' if sell.get('enabled', True) else 'OFF'}] 정기 매도 진단 (sell): 평일 {_fmt_times(sell.get('schedule') or [])}",
+        f"* [{'ON' if buy.get('enabled', True) else 'OFF'}] 정기 Auto Buy (buy): 평일 {_fmt_times(buy.get('schedule') or [])}"
+        f" · {int(buy.get('budget') or 0):,}원 · 조건 {buy.get('cond_seq') or '-'}"
+        + (" · news" if buy.get("news") else ""),
     ]
     if real_full.get("enabled", True) and real_full.get("accounts"):
         default_mode = real_full.get("mode", "eval")
@@ -161,7 +174,7 @@ def handle_sched_list() -> str:
         [
             _SEP,
             f"* 장 운영시간 (mkhr): {mk_start} ~ {mk_end} · 사용자 예약 (rsv): {rsv_n}건",
-            "> 변경: sched set {대상} {HH:MM} · 추가/삭제: sched add|del {sell|real.계좌} {HH:MM} · 토글: sched on|off {대상}",
+            "> 변경: sched set {대상} {HH:MM} · 추가/삭제: sched add|del {sell|buy|real.계좌} {HH:MM} · 토글: sched on|off {대상}",
             "> 고도화: `고도화 on|off|now` (interval은 settings elevate_cycle.interval_min)",
         ],
     )
@@ -197,6 +210,7 @@ def _target_label(key: str, account: str | None = None) -> str:
         "morning": "오전 매수 후보",
         "pick": "내일의 매수 후보",
         "sell": "정기 매도 진단",
+        "buy": "정기 Auto Buy",
         "real": "타사 계좌 점검",
         "perf": "추천·복기 성과 갱신",
         "briefing": "AI 시스템 브리핑",
@@ -263,6 +277,8 @@ def handle_sched(args: list[str]) -> str:
             set_nextday_pick_enabled(enabled, key="enabled")
         elif canon == "sell":
             set_auto_sell_enabled(enabled)
+        elif canon == "buy":
+            set_auto_buy_schedule_enabled(enabled)
         elif canon == "real":
             if account:
                 return "real.계좌 단위 on/off는 지원하지 않습니다. sched on|off real 또는 sched set real.{계좌} {시각} 을 사용하세요."
@@ -306,6 +322,8 @@ def handle_sched(args: list[str]) -> str:
                 return f"{canon} 은(는) 단일 시각 대상입니다. sched set {_label_for(canon)} {{HH:MM}} 을 사용하세요."
             if canon == "sell":
                 return _handle_add_del_sell(action, times_raw)
+            if canon == "buy":
+                return _handle_add_del_buy(action, times_raw)
             if canon == "real":
                 if not account:
                     return "사용법: sched add|del real.{{계좌명}} {{HH:MM}}"
@@ -315,7 +333,7 @@ def handle_sched(args: list[str]) -> str:
         "사용법:\n"
         "  sched | sched list — 전체 조회\n"
         "  sched set {대상} {HH:MM} — 시각 변경\n"
-        "  sched add|del sell|real.계좌 {HH:MM}\n"
+        "  sched add|del sell|buy|real.계좌 {HH:MM}\n"
         "  sched set real mode anal|eval · sched set real.{계좌} mode anal|eval\n"
         "  sched on|off {대상} · sched reset [{대상}]\n"
         "  sched set briefing weekends on|off"
@@ -375,6 +393,19 @@ def _handle_set(canon: str, account: str | None, times_raw: str) -> str:
         after_list = set_auto_sell_schedule(parsed)
         return _change_done(_target_label(canon), canon, before, _fmt_times(after_list))
 
+    if canon == "buy":
+        parsed = parse_hhmm_list(times_raw)
+        if parsed is None:
+            return "시각 형식이 올바르지 않습니다. 24시간제 HH:MM (00:00~23:59) 로 입력하세요."
+        before = _fmt_times(get_auto_buy_schedule().get("schedule") or [])
+        after_list = set_auto_buy_schedule(parsed)
+        cfg = get_auto_buy_schedule()
+        detail = (
+            f"{_fmt_times(after_list)} · {int(cfg['budget']):,}원 · 조건 {cfg['cond_seq']}"
+            + (" · news" if cfg.get("news") else "")
+        )
+        return _change_done(_target_label(canon), canon, before, detail)
+
     if canon == "real":
         tokens = times_raw.split()
         if tokens and tokens[0].lower() == "mode":
@@ -417,6 +448,22 @@ def _handle_add_del_sell(action: str, times_raw: str) -> str:
         if not removed:
             return f"목록에 없는 시각입니다: {single} (현재: {before})"
     return _change_done(_target_label("sell"), "sell", before, _fmt_times(after_list))
+
+
+def _handle_add_del_buy(action: str, times_raw: str) -> str:
+    single = normalize_hhmm(times_raw.strip())
+    if single is None:
+        return "시각 형식이 올바르지 않습니다. HH:MM 하나를 입력하세요."
+    before = _fmt_times(get_auto_buy_schedule().get("schedule") or [])
+    if action == "add":
+        after_list, added = add_auto_buy_schedule_time(single)
+        if not added:
+            return f"이미 등록된 시각입니다: {single} (현재: {before})"
+    else:
+        after_list, removed = del_auto_buy_schedule_time(single)
+        if not removed:
+            return f"목록에 없는 시각입니다: {single} (현재: {before})"
+    return _change_done(_target_label("buy"), "buy", before, _fmt_times(after_list))
 
 
 def _handle_add_del_real(account: str, action: str, times_raw: str) -> str:

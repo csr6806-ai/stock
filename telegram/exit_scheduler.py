@@ -1,8 +1,9 @@
 """정기 매도 진단·추천 성과 갱신 스케줄러 (평일) + AI 시스템 점검 브리핑 (daily_briefing.weekends 면 주말 포함 매일).
 
-  auto_sell.schedule(기본 09:15·10:30·13:30·14:50) : auto sell 진단 자동 실행 → 대상이 있으면 기존과 같이 y/n 승인 대기
+  auto_sell.schedule(기본 09:15·10:30·13:30·14:50) : auto sell 진단 자동 실행 → 실전 confirm 이면 y/n 승인, 모의·auto 면 즉시 매도
                                                    event_driven.exit_on_sell_news 면 재료 일정 점검 포함
                                                    (재료 소멸 보유 종목 → 최소 1/3 비중 축소 승인 대기)
+  auto_buy_schedule(기본 08:15~15:15 매시 :15)   : auto buy {budget} {cond_seq} 정기 실행 (평일·로그인·장중)
   recm_perf_time(기본 16:10)                      : recm_log.csv · review/signal_log.csv 의 5·10·20거래일 수익률(ret5/10/20) 채우기
   daily_briefing.time(기본 10:00)                 : AI 시스템 점검 브리핑 (telegram/daily_reviewer.py, 로그인 불필요)
   watch_real_schedule.accounts                    : 타사 계좌 정기 점검 — mode=eval|anal (account_modes)
@@ -21,6 +22,7 @@ from datetime import datetime
 
 from telegram.tel_send import send_message
 from utils.settings import (
+    get_auto_buy_schedule,
     get_auto_position_advisor,
     get_auto_sell_settings,
     get_daily_briefing,
@@ -56,6 +58,26 @@ def _run_sell_diagnosis(hhmm: str) -> None:
     send_message(f"[정기 매도 진단 {hhmm}] 보유 종목 auto sell 진단을 시작합니다.")
     reply = handle_auto_sell(None, event_check=event_check)
     if reply and not reply.startswith("Auto Sell 진단 시작"):
+        send_message(reply)
+
+
+def _run_auto_buy(hhmm: str) -> None:
+    """정기 auto buy — settings auto_buy_schedule (budget·cond_seq·news)."""
+    from telegram.commands.auto_cmd import handle_auto
+    from utils.market_hours import is_market_open
+
+    if not _logged_in_host() or not is_market_open():
+        print(f"[exit_scheduler] {hhmm} 정기 auto buy 건너뜀 (로그인·장 시간 아님)", flush=True)
+        return
+    cfg = get_auto_buy_schedule()
+    budget = int(cfg.get("budget") or 0)
+    cond = str(cfg.get("cond_seq") or "0").replace(",", " ")
+    news = " news" if cfg.get("news") else ""
+    cmd = f"auto buy {budget} {cond}{news}".strip()
+    print(f"[exit_scheduler] {hhmm} 정기 auto buy: {cmd}", flush=True)
+    send_message(f"[정기 Auto Buy {hhmm}] {cmd} 실행을 시작합니다.")
+    reply = handle_auto(cmd)
+    if reply:
         send_message(reply)
 
 
@@ -193,6 +215,8 @@ def _loop() -> None:
         try:
             sell_cfg = get_auto_sell_settings()
             schedule = sell_cfg["schedule"] if weekday and sell_cfg.get("enabled", True) else []
+            buy_cfg = get_auto_buy_schedule()
+            buy_schedule = buy_cfg["schedule"] if weekday and buy_cfg.get("enabled", True) else []
             perf_time = get_recm_perf_time() if weekday else ""
             real_jobs = get_watch_real_jobs() if weekday else []
             wr_log = get_watch_real_log() if weekday else {}
@@ -201,7 +225,8 @@ def _loop() -> None:
             git_time = get_git_sync_time()
         except Exception as exc:
             print(f"[exit_scheduler] 설정 읽기 실패: {exc}", flush=True)
-            schedule, perf_time, real_jobs, wr_log, auto_adv, briefing, git_time = (
+            schedule, buy_schedule, perf_time, real_jobs, wr_log, auto_adv, briefing, git_time = (
+                [],
                 [],
                 "",
                 [],
@@ -211,6 +236,7 @@ def _loop() -> None:
                 "",
             )
         jobs = [(t, "sell", _run_sell_diagnosis, (t,)) for t in schedule]
+        jobs += [(t, f"buy-{t}", _run_auto_buy, (t,)) for t in buy_schedule]
         jobs += [
             (t, f"real-{account}-{mode}", _run_watch_real, (account, t, mode))
             for account, t, mode in real_jobs

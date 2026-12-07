@@ -10,6 +10,12 @@
     "long": 20
   },
   "jggs_stex_tp": "A",
+  "realtime_timing": {
+    "debounce_sec": 30,
+    "suppress_reconnect_snapshot": true,
+    "mtf_require_daily_align": true,
+    "dead_cross_preempt_ratio": 0.33
+  },
   "trailing_stop": {
     "drawdown_pct": 3.5,
     "min_profit_pct": 5.0
@@ -43,6 +49,8 @@
     "daily_loss_pct": 3.0,
     "loss_streak": 3,
     "loss_streak_pause_min": 120,
+    "warmup_trades": 2,
+    "warmup_scale": 0.5,
     "index_drop_pct": -2.0,
     "index_drop_any_pct": -3.0,
     "stock_surge_pct": 15.0,
@@ -58,6 +66,7 @@
     "released_window_days": 2,
     "exit_on_sell_news": true,
     "exit_thirds": 1,
+    "exit_respect_open_guard": true,
     "traffic_baseline_days": 20,
     "traffic_min_recent": 5,
     "traffic_min_ratio": 3.0,
@@ -78,6 +87,7 @@
     "equity_bear_pct": 30.0,
     "rebalance_enabled": true,
     "rebalance_min_excess_pct": 2.0,
+    "rebalance_min_score_diff": 10,
     "rebalance_protect_score": 60,
     "rebalance_protect_return_pct": -3.0
   },
@@ -162,7 +172,14 @@
     "soft_exit_stage_boost": 0.25,
     "soft_exit_budget_gate": true,
     "soft_exit_budget_weight_pct": 35,
-    "soft_exit_score_gate": true
+    "soft_exit_score_gate": true,
+    "depth_brief": true,
+    "depth_ai_enrich": true,
+    "depth_sector_pct": 50,
+    "depth_peak_drawdown_pct": 3.0,
+    "cross_account_risk": true,
+    "cross_dup_min_accounts": 2,
+    "cross_sector_pct": 50
   },
   "auto_buy": {
     "cond_seq": "0",
@@ -182,10 +199,21 @@
     "scale_in_gemini": "confirm",
     "limit_followup": true,
     "sector_crowd_gate": true,
-    "crowd_keep_n": 2,
+    "crowd_keep_n": 3,
+    "crowd_soften": true,
     "buy_signal_max_age_sec": 900,
     "buy_stale_demote": true,
-    "buy_stale_scale": 0.5
+    "buy_stale_scale": 0.5,
+    "buy_stale_soften": true,
+    "basket_skip_to_half": true,
+    "gemini_reject_soften": true
+  },
+  "auto_buy_schedule": {
+    "enabled": true,
+    "schedule": ["08:15", "09:15", "10:15", "11:15", "12:15", "13:15", "14:15", "15:15"],
+    "budget": 30000000,
+    "cond_seq": "0,1,2",
+    "news": false
   },
   "login_renewal": {
     "enabled": true,
@@ -196,6 +224,9 @@
     "poll_sec": 3,
     "settle_sec": 8,
     "syntax_check": true
+  },
+  "auto_trade": {
+    "confirm": "confirm"
   },
   "auto_sell": {
     "enabled": true,
@@ -266,8 +297,16 @@
     "max_change_pct": 8.0,
     "gap_pct": 4.0,
     "gap_wait_until": "10:00",
+    "gap_queue_expire": "11:00",
     "plan_max_premium_pct": 2.0,
-    "min_rr": 1.5,
+    "min_rr": 2.0,
+    "rr_strict": true,
+    "auto_soften": true,
+    "rr_hard_min": 0.8,
+    "rsi_hard_max": 90.0,
+    "chase_hard_pct": 25.0,
+    "rr_cost_buffer_pct": 0.3,
+    "rr_max_atr_mult": 4.0,
     "near_miss_soften": true,
     "liquidity_near_miss_pct": 0.1,
     "rr_near_miss": 0.2,
@@ -347,7 +386,7 @@
     "scale_operability": true,
     "rule_entry_filter": true,
     "chase_gap_pct": 4.0,
-    "min_plan_rr": 1.5,
+    "min_plan_rr": 2.0,
     "live_entry_check": true,
     "live_check_top_n": 5,
     "session_act_gate": true,
@@ -359,7 +398,7 @@
     "entry_zone_gate": true,
     "entry_zone_below_pct": 3.0,
     "sector_crowd_gate": true,
-    "crowd_keep_n": 2
+    "crowd_keep_n": 3
   },
   "watchlist": {
     "min_score": 60,

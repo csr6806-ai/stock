@@ -44,14 +44,27 @@ class TestA13Crowd(unittest.TestCase):
         ]
         with patch(
             "trading.auto_buy.get_auto_buy_settings",
-            return_value={"sector_crowd_gate": True, "crowd_keep_n": 2},
+            return_value={"sector_crowd_gate": True, "crowd_keep_n": 2, "crowd_soften": True},
         ):
             n = apply_cascade_sector_crowd(result)
         self.assertEqual(n, 1)
         self.assertEqual(result.ranked[0].skip, "")
         self.assertEqual(result.ranked[1].skip, "")
-        self.assertIn("CROWD", result.ranked[2].skip)
+        self.assertEqual(result.ranked[2].skip, "")
+        self.assertAlmostEqual(result.ranked[2].gemini_scale, 0.5)
+        self.assertIn("CROWD", result.ranked[2].note)
         self.assertEqual(result.ranked[3].skip, "")
+
+    def test_hard_skip_when_not_softened(self) -> None:
+        result = AutoBuyResult(1_000_000, "0", 50)
+        result.ranked = [_cand("A", 80), _cand("B", 75), _cand("C", 70)]
+        with patch(
+            "trading.auto_buy.get_auto_buy_settings",
+            return_value={"sector_crowd_gate": True, "crowd_keep_n": 2, "crowd_soften": False},
+        ):
+            n = apply_cascade_sector_crowd(result)
+        self.assertEqual(n, 1)
+        self.assertIn("CROWD", result.ranked[2].skip)
         self.assertEqual(skip_bucket(result.ranked[2].skip), "섹터과밀")
 
 
@@ -69,14 +82,16 @@ class TestA14Freshness(unittest.TestCase):
                 "buy_signal_max_age_sec": 900,
                 "buy_stale_demote": True,
                 "buy_stale_scale": 0.5,
+                "buy_stale_soften": True,
             },
         ):
             apply_buy_signal_freshness(result)
         self.assertTrue(result.signal_stale)
-        self.assertIn("STALE", newbie.skip)
+        self.assertEqual(newbie.skip, "")
+        self.assertAlmostEqual(newbie.gemini_scale, 0.5)
+        self.assertIn("STALE", newbie.note)
         self.assertEqual(held.skip, "")
         self.assertAlmostEqual(held.gemini_scale, 0.5)
-        self.assertEqual(skip_bucket(newbie.skip), "신호TTL")
 
 
 class TestA15SellBudget(unittest.TestCase):

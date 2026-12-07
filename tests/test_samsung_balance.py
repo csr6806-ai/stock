@@ -37,9 +37,9 @@ class ParserTest(unittest.TestCase):
 
     def test_parse_and_verify_totals(self) -> None:
         path = self.dir / "a.xlsx"
-        _write(path, "7083932881-01 [종합] 최수린", 511312, [("LG", 5, 102600, 100914, 504572), ("ETF X", 1, 6540, 6740, 6740)])
+        _write(path, "0000000000-01 [종합] 홍길동", 511312, [("LG", 5, 102600, 100914, 504572), ("ETF X", 1, 6540, 6740, 6740)])
         sheet = parse_samsung_balance(path)
-        self.assertEqual(sheet.account, "7083932881-01 [종합] 최수린")
+        self.assertEqual(sheet.account, "0000000000-01 [종합] 홍길동")
         self.assertEqual([r.name for r in sheet.rows], ["LG", "ETF X"])
         self.assertTrue(sheet.cost_matches)
         self.assertAlmostEqual(sheet.rows[0].lot().avg_price, 504572 / 5)

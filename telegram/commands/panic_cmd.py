@@ -137,7 +137,8 @@ def _handle_bt(args: list[str]) -> str:
 
 
 def offer_pending(pending: panic_review.PanicPending | None) -> None:
-    """auto buy·watch buy 리포트 직후 호출. approve 모드·장중에만 승인 대기를 연다."""
+    """auto buy·watch buy 리포트 직후 호출. approve 모드·장중에만 승인 대기를 연다.
+    모의 · auto trade auto 이면 y 없이 즉시 매수 집행."""
     if pending is None:
         return
     if auto_sell.has_pending():
@@ -148,7 +149,7 @@ def offer_pending(pending: panic_review.PanicPending | None) -> None:
     timeout = get_auto_sell_settings()["confirm_timeout_sec"]
     review = review_orders(panic_review.review_items(pending), context="소속 시장 Panic (투매형) — 패닉 추매 검토")
     from trading.auto_gemini import apply_review_to_panic
-    from utils.settings import get_auto_buy_settings
+    from utils.settings import get_auto_buy_settings, require_trade_confirm
 
     mode = str(get_auto_buy_settings().get("panic_gemini_action", "soft") or "soft")
     kept, excluded = apply_review_to_panic(pending.orders, review, mode)
@@ -158,6 +159,14 @@ def offer_pending(pending: panic_review.PanicPending | None) -> None:
             "패닉 추매 AI soft 제외 후 승인 대상이 없습니다. "
             + (f"(AI제외 {len(excluded)}건)" if excluded else "")
         )
+        return
+    if not require_trade_confirm():
+        from utils.account import get_trading_mode_label
+
+        send_message(
+            f"[{get_trading_mode_label()}] 자동매매 — 패닉 추매 {len(pending.orders)}종목 y 승인 생략, 주문 전송합니다."
+        )
+        threading.Thread(target=_execute, args=(pending,), name="panic-auto", daemon=True).start()
         return
     if panic_review.set_pending(pending, timeout, _on_expire):  # 검토가 끝난 뒤 승인 시간을 잰다
         hint = selection_hint(len(pending.orders), "매수")

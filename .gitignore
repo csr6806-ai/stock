@@ -9,6 +9,9 @@ appkey.txt
 app_secret.txt
 *secret*
 *token*.txt
+*token*.json
+*_token*
+*credentials*
 *.key
 *.pem
 *.p12
@@ -16,6 +19,7 @@ app_secret.txt
 .env
 *.env
 .env.*
+*.jsonl
 
 # --- 런타임 설정·계좌·보유 데이터 (config/data 는 기본값·참조 데이터만 추적) ----
 config/data/*
@@ -26,6 +30,8 @@ config/data/settings.json
 config/data/external_*.json
 config/data/samsung/
 config/data/hantu/
+config/data/*_lots.txt
+*_lots.txt
 
 # --- 개인 계좌·잔고 스크립트 · 토큰 테스트 스크립트 ----------------------------
 init_samsung_portfolio.py
@@ -38,12 +44,17 @@ chat-test.py
 *.xlsx
 *.xls
 *.csv
+BALANCE_*
 
-# --- 로그 · 백업 ---------------------------------------------------------------
+# --- 로그 · 백업 · 변경이력 저장소 ---------------------------------------------
 logs/
 *.log
 *.bak
 *.tmp
+snapshot/
+patches/
+changelog.jsonl
+manifest.json
 
 # --- 파이썬 · 도구 임시 파일 ---------------------------------------------------
 __pycache__/

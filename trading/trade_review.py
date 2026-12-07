@@ -1,6 +1,8 @@
 """매매 복기 (복기 [일수]) — 체결 기록 · 주문 근거 · 추천 성과를 한 리포트로.
 
-  [1] 매매 복기     : 체결 CSV(logs/YYYYMMDD_{모드}.csv)를 종목별 선입선출(FIFO)로 매수 → 매도를 짝지어
+  [1] 기대값 복기   : 진입 종합 점수 구간(70~79·80~89·90+)·시황 국면별 기대값(승률×평균수익−패율×|평균손실|)
+                     · 셀온(재료 소멸) 분할 청산 건수·평균 방어 수익률 · 음수 구간은 진입 하한 상향 권고.
+  [전략·매매 복기] : 체결 CSV(logs/YYYYMMDD_{모드}.csv)를 종목별 선입선출(FIFO)로 매수 → 매도를 짝지어
                      청산 건마다 진입·청산 가격, 손익, 보유 기간, 진입 전략·근거, 청산 사유를 만든다.
                      승률 · 손익비(평균 수익 ÷ 평균 손실) · Profit Factor(총수익 ÷ 총손실) · 전략별 · 청산 사유별 · 베스트/워스트.
                      손익은 체결가 기준(수수료·세금 제외) — 계좌 실현손익은 일일 리포트(ka10074) 참고.
@@ -50,6 +52,8 @@ ENTRY_LOOKBACK_DAYS = 180
 TOP_N = 3
 SCORE_BUCKETS = ((70, 101, "70점 이상"), (60, 70, "60~69점"), (0, 60, "60점 미만"))
 TRIP_SCORE_BUCKETS = ((80, 101, "80+"), (60, 80, "60~79"), (0, 60, "60 미만"))
+# 기대값(Expectancy) 전용 구간 — 복기 [1] 스코어 구간별 기대값
+EXPECTANCY_SCORE_BUCKETS = ((70, 80, "70~79점"), (80, 90, "80~89점"), (90, 101, "90+점"))
 MIN_CORR_SAMPLES = 3
 CORR_HINT_MIN_SAMPLES = 10  # 이 미만이면 리포트에 참고용 경고
 UNKNOWN_CODE = "Unknown"
@@ -750,6 +754,102 @@ def trip_stats(trips: list[RoundTrip]) -> TripStats | None:
     )
 
 
+def expectancy_pct(stats: TripStats | None) -> float | None:
+    """승률×평균수익 − 패율×|평균손실|. 0건이면 None (폴백)."""
+    if stats is None or stats.n <= 0:
+        return None
+    win_p = stats.wins / stats.n
+    loss_p = 1.0 - win_p
+    return win_p * float(stats.avg_win_pct) - loss_p * abs(float(stats.avg_loss_pct))
+
+
+def _regime_label(market_100: float | None) -> str:
+    """진입 '시황' 점수 → 국면 라벨."""
+    if market_100 is None:
+        return "미분류"
+    if market_100 >= 60:
+        return "Bull"
+    if market_100 >= 40:
+        return "Neutral"
+    return "Bear"
+
+
+def is_sell_on_news_exit(trip: RoundTrip) -> bool:
+    text = f"{trip.exit_reason} {trip.exit_category} {trip.exit_strategy}"
+    return any(k in text for k in ("재료 소멸", "Sell on News", "셀온", "event_exit"))
+
+
+def expectancy_score_bands(
+    trips: list[RoundTrip],
+    *,
+    buckets: tuple[tuple[int, int, str], ...] | None = None,
+) -> list[tuple[str, TripStats | None, float | None]]:
+    """진입 종합 점수 구간별 (label, stats|None, expectancy|None)."""
+    from trading.trade_journal import TOTAL_FIELD
+
+    bands = buckets or EXPECTANCY_SCORE_BUCKETS
+    scored = [t for t in trips if TOTAL_FIELD in t.entry_scores]
+    out: list[tuple[str, TripStats | None, float | None]] = []
+    for lo, hi, label in bands:
+        bucket = [t for t in scored if lo <= t.entry_scores[TOTAL_FIELD] < hi]
+        stats = trip_stats(bucket)
+        out.append((label, stats, expectancy_pct(stats)))
+    return out
+
+
+def expectancy_by_regime(trips: list[RoundTrip]) -> list[tuple[str, TripStats | None, float | None]]:
+    """시황 점수 기반 국면별 기대값."""
+    from trading.trade_journal import TOTAL_FIELD
+
+    scored = [t for t in trips if TOTAL_FIELD in t.entry_scores]
+    groups: dict[str, list[RoundTrip]] = {"Bull": [], "Neutral": [], "Bear": [], "미분류": []}
+    for t in scored:
+        mkt = t.entry_scores.get("시황")
+        try:
+            mkt_f = float(mkt) if mkt is not None else None
+        except (TypeError, ValueError):
+            mkt_f = None
+        groups[_regime_label(mkt_f)].append(t)
+    out: list[tuple[str, TripStats | None, float | None]] = []
+    for label in ("Bull", "Neutral", "Bear", "미분류"):
+        stats = trip_stats(groups[label])
+        if stats is None and label == "미분류":
+            continue
+        out.append((label, stats, expectancy_pct(stats)))
+    return out
+
+
+def format_expectancy_block(review: TradeReview) -> list[str]:
+    """스코어 구간·국면별 기대값 + 셀온 분할 청산 요약."""
+    from trading.report_format import SEP, section_title
+
+    lines = [*section_title(1, "스코어 구간별 기대값 복기")]
+    son = [t for t in review.trips if is_sell_on_news_exit(t)]
+    if son:
+        avg = sum(t.pnl_pct for t in son) / len(son)
+        lines.append(f"* 셀온 분할 청산: {len(son)}건 (평균 방어 수익률 {avg:+.2f}%)")
+    else:
+        lines.append("* 셀온 분할 청산: 0건 (해당 기간 재료 소멸 청산 없음)")
+    for label, stats, exp in expectancy_score_bands(review.trips):
+        if exp is None:
+            lines.append(f"- {label} 구간 기대값: - (표본 0 · 폴백)")
+            continue
+        hint = " (진입 하한 상향 권고)" if exp < 0 else ""
+        n = stats.n if stats else 0
+        lines.append(f"- {label} 구간 기대값: {exp:+.2f}%{hint}" + (f" · n={n}" if n else ""))
+    regime_lines = []
+    for label, stats, exp in expectancy_by_regime(review.trips):
+        if exp is None:
+            continue
+        regime_lines.append(f"  · {label}: {exp:+.2f}% (n={stats.n})")
+    if regime_lines:
+        lines.append("* 시황 국면별 기대값:")
+        lines.extend(regime_lines)
+    lines.append("> 요약: 재료 소멸 분할 청산 연동 및 구간별 기대값 분석 완료")
+    lines.append(SEP)
+    return lines
+
+
 def correlation(xs: list[float], ys: list[float]) -> float | None:
     """피어슨 상관계수. 표본이 MIN_CORR_SAMPLES 미만이거나 한쪽 값이 모두 같으면 None."""
     if len(xs) < MIN_CORR_SAMPLES or len(xs) != len(ys):
@@ -1084,7 +1184,7 @@ def format_review_report(review: TradeReview, signals: list[dict], *, returns_no
     from utils.trade_log_paths import mode_label_from_tag
 
     days = (review.end - review.start).days + 1
-    lines = [*format_score_analysis(review), ""]
+    lines = [*format_expectancy_block(review), "", *format_score_analysis(review), ""]
     lines += section_title(2, f"매매 복기 (최근 {days}일 · {mode_label_from_tag(review.mode_tag)})")
     stats = trip_stats(review.trips)
     lines.append(

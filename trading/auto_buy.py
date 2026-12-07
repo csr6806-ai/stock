@@ -40,7 +40,7 @@ from datetime import datetime
 
 from api.ka10001 import fn_ka10001
 from api.kt00001 import fetch_d2_deposit
-from trading.safety_guard import guarded_buy
+from trading.safety_guard import get_warmup_scale, guarded_buy
 from trading import auto_stop
 from trading import market_analyzer
 from trading.market_analyzer import MarketStatus, get_market_status, market_panel_lines
@@ -117,6 +117,7 @@ class BuyCandidate:
     tranche_action: str = ""  # CONTINUE/HALF/HALT (AG2)
     timing_action: str = ""  # OK/WAIT/SCALE (AG4)
     scale_in_action: str = ""  # CONTINUE/HALF/HALT (AG5)
+    cond_seqs: list[str] = field(default_factory=list)  # 조건검색식 출처
 
     @property
     def ordered(self) -> bool:
@@ -265,6 +266,7 @@ def rank_candidates(items: list[TotalItem], markets: dict[str, MarketStatus] | N
             atr_pct=float(i.chart.metrics.get("atr_pct") or 0.0),
             chart_score=i.chart.raw_total, stock_total=i.stock_total, market_adjust=i.chart.market_adjust,
             scores=score_columns(i.score_breakdown()),
+            cond_seqs=list(getattr(i, "cond_seqs", None) or []),
         )
         for i in items
     ]
@@ -490,6 +492,13 @@ async def cascade_orders(
                 note = f"AI CAUTION 배정 {alloc:,}→{scaled:,}원"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
                 alloc = scaled
+        warmup = get_warmup_scale()
+        if warmup < 1.0:
+            scaled = max(0, int(alloc * warmup))
+            if scaled < alloc:
+                note = f"연패워밍업×{warmup:g} {alloc:,}→{scaled:,}원"
+                c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+                alloc = scaled
         c.qty = alloc // c.unit
         if c.qty < 1:
             c.qty = 0
@@ -510,6 +519,10 @@ async def cascade_orders(
         )
         if c.guard.verdict == "block":
             c.skip = f"진입 필터 차단 — {c.guard.brief}"
+            if c.guard.rr_report is not None:
+                from trading.entry_guard import format_rr_detail
+
+                c.note = format_rr_detail(c.guard.rr_report)
             c.qty = 0
             continue
         # A8: 유동성·RR 근접완화 통과 → 배정 ½
@@ -675,9 +688,17 @@ def apply_buy_gemini_gate(
             caution += 1
             c.gemini_scale = 0.5
         elif v.verdict == "REJECT":
-            rejected += 1
-            c.skip = f"AI REJECT — {v.summary or '보류 권고'}"
-            c.qty = 0
+            # 매수 하한 이상이면 심각 위험이 아니면 ½. 하한 미만만 SKIP.
+            soften = bool(cfg.get("gemini_reject_soften", True)) and int(c.score) >= min_score
+            if soften:
+                caution += 1
+                c.gemini_scale = min(c.gemini_scale, 0.5)
+                note = f"AI REJECT→½ — {v.summary or '보류 권고'}"
+                c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+            else:
+                rejected += 1
+                c.skip = f"AI REJECT — {v.summary or '보류 권고'}"
+                c.qty = 0
     if gate == "advisory":
         result.gemini_gate_summary = (
             f"게이트 advisory · 검토 {len(gated)}종목 (표시만 · 전원 주문 진행)"
@@ -685,7 +706,7 @@ def apply_buy_gemini_gate(
     else:
         result.gemini_gate_summary = (
             f"게이트 confirm · 경계 {len(gated)}종목 → APPROVE {approved} · "
-            f"CAUTION½ {caution} · REJECT {rejected}"
+            f"CAUTION/REJECT½ {caution} · REJECT {rejected}"
         )
 
 
@@ -766,7 +787,8 @@ def apply_cascade_sector_crowd(result: AutoBuyResult, cfg: dict | None = None) -
     cfg = cfg or get_auto_buy_settings()
     if not bool(cfg.get("sector_crowd_gate", True)):
         return 0
-    keep_n = max(1, int(cfg.get("crowd_keep_n", 2)))
+    keep_n = max(1, int(cfg.get("crowd_keep_n", 3)))
+    soften = bool(cfg.get("crowd_soften", True))
     groups: dict[str, list[BuyCandidate]] = {}
     for c in result.ranked:
         if c.skip or c.held_qty > 0:
@@ -780,11 +802,18 @@ def apply_cascade_sector_crowd(result: AutoBuyResult, cfg: dict | None = None) -
         for rank, c in enumerate(ordered, 1):
             if rank <= keep_n:
                 continue
-            c.skip = f"섹터과밀 CROWD({sector}·{rank}/{len(ordered)}·keep{keep_n})"
-            c.qty = 0
+            tag = f"섹터과밀 CROWD({sector}·{rank}/{len(ordered)}·keep{keep_n})"
+            if soften:
+                c.gemini_scale = min(c.gemini_scale, 0.5)
+                note = f"{tag}→½"
+                c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+            else:
+                c.skip = tag
+                c.qty = 0
             n += 1
     if n:
-        result.crowd_summary = f"섹터과밀 demote {n} (keep{keep_n})"
+        kind = "½" if soften else "demote"
+        result.crowd_summary = f"섹터과밀 {kind} {n} (keep{keep_n})"
     return n
 
 
@@ -801,8 +830,14 @@ def apply_buy_signal_freshness(result: AutoBuyResult, cfg: dict | None = None, *
     if not bool(cfg.get("buy_stale_demote", True)):
         return
     scale = max(0.1, min(1.0, float(cfg.get("buy_stale_scale", 0.5))))
+    stale_soften = bool(cfg.get("buy_stale_soften", True))
     for c in result.ranked:
         if c.skip:
+            continue
+        if stale_soften and not c.adding and c.held_qty <= 0:
+            c.gemini_scale = min(c.gemini_scale, scale)
+            note = f"STALE→½ ({age:.0f}s)"
+            c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             continue
         if c.held_qty <= 0:
             c.skip = f"STALE(재채점권고·{int(age)}s>{max_age}s)"
@@ -861,6 +896,14 @@ def skip_tip(result: AutoBuyResult) -> str:
     return " · ".join(tips[:3])
 
 
+def _cond_source_text(c: BuyCandidate) -> str:
+    """종목별 조건검색식 출처 표시 (예: 조건식 돌파 · 조건식 0번)."""
+    seqs = list(getattr(c, "cond_seqs", None) or [])
+    if not seqs:
+        return ""
+    return " · ".join(condition_label(s) for s in seqs)
+
+
 def _rank_tag(c: BuyCandidate) -> str:
     if c.error:
         return "[ERR]"
@@ -899,6 +942,8 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
     sd_bit = f" · 수급 {c.sd_score}" if c.sd_score else ""
     chart_bit = f" · 차트 {c.chart_score}" if c.chart_score else ""
     head = f"{_rank_tag(c)} {c.name} ({c.code}) — 총점 {c.score}점{sd_bit}{chart_bit} / {c.label}"
+    src = _cond_source_text(c)
+    src_line = [f"* 조건검색: {src}"] if src else []
     if c.ordered:
         kind = "지정가" if c.order_price else "시장가"
         cap = f" (최대 비중 {MAX_WEIGHT_PCT}% 한도)" if c.capped else ""
@@ -907,6 +952,7 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
         lines = [
             SEP,
             head,
+            *src_line,
             f"* 상태: {badge(n).replace('완료', '주문')} ({why}) — 체결 확인 후 {n}/{MAX_STEP}",
             f"* 집행: {c.amount:,}원 (타겟 {c.target_budget:,}원의 {n}차 1/{MAX_STEP}){cap}",
             f"* 주문: {c.qty:,}주 x {c.unit:,}원 ({kind} · #{c.ord_no})",
@@ -942,6 +988,7 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
         return [
             SEP,
             head,
+            *src_line,
             f"* 상태: {badge(MAX_STEP)} (MAX 비중 도달)",
             f"* 사유: {MAX_STEP}차 분할 매수 완료 — 추가 매수 차단",
             *_holding_lines(c),
@@ -952,6 +999,7 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
         return [
             SEP,
             head,
+            *src_line,
             *progress,
             *_holding_lines(c),
             f"* 점수: {_score_formula(c)}",
@@ -959,14 +1007,18 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
         ]
     if c.weight_locked and c.adding:
         head = head.replace(c.label, "추매 차단 (비중 한도)")
-    return [
+    lines = [
         SEP,
         head,
+        *src_line,
         *progress,
         *_holding_lines(c),
         f"* 점수: {_score_formula(c)}",
         f"* 미주문: {c.skip or '미주문'}",
     ]
+    if c.note and "손익비" in c.note:
+        lines.append(c.note)
+    return lines
 
 
 def panic_report_lines(result: AutoBuyResult, title: str) -> list[str]:

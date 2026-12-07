@@ -250,6 +250,8 @@ def apply_buy_basket_gate(
         "당신은 포트폴리오 리스크 매니저입니다. 보유+이번 auto buy 후보 JSON을 보고 "
         "동일 섹터 과집중을 줄이세요.\n"
         "후보 code 에 대해 action=keep|scale_half|skip 과 rationale(40자).\n"
+        "SKIP(skip)은 같은 섹터가 계좌를 거의 독점하고 점수가 낮아 추가 매수가 위험한 "
+        "심각한 경우만. 그 외 집중은 scale_half. 고득점(65↑)은 skip 금지, 필요하면 scale_half.\n"
         "신규 매수 추천 금지. 이미 skip 된 종목은 입력에 없음. JSON 배열만.\n\n"
         f"[데이터]\n{json.dumps(payload, ensure_ascii=False)}"
     )
@@ -304,9 +306,17 @@ def apply_buy_basket_gate(
                 kept += 1
             continue
         if action == "skip":
-            skipped += 1
-            c.skip = f"AI 바스켓 skip — {rationale or '섹터 집중'}"
-            c.qty = 0
+            # 섹터 집중은 기본 ½. 점수 낮고 설정이 skip 허용일 때만 미주문.
+            soften = bool(cfg.get("basket_skip_to_half", True)) or int(c.score) >= int(cfg.get("auto_place_above", 65))
+            if soften:
+                half += 1
+                c.gemini_scale = min(c.gemini_scale, 0.5)
+                note = f"AI 바스켓 skip→½ — {rationale or '섹터 집중'}"
+                c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+            else:
+                skipped += 1
+                c.skip = f"AI 바스켓 skip — {rationale or '섹터 집중'}"
+                c.qty = 0
         elif action == "scale_half":
             half += 1
             c.gemini_scale = min(c.gemini_scale, 0.5)
@@ -403,7 +413,9 @@ def apply_buy_timing_gate(
     prompt = (
         "당신은 단기 트레이더입니다. auto buy 고득점(게이트 자동통과) 신규 진입의 "
         "지금 타이밍을 판단하세요.\n"
-        "action: OK / WAIT(추격·대기·스킵) / SCALE(배정 절반).\n"
+        "action: OK / WAIT(추격·대기) / SCALE(배정 절반).\n"
+        "WAIT는 상한가 근접·계획이 이미 목표에 닿은 심각한 경우만. "
+        "손익비 낮음·과열만으로는 SCALE 또는 OK. WAIT여도 시스템이 ½로 집행할 수 있음.\n"
         "주문 문구 금지. rationale 40자. JSON 배열만.\n\n"
         f"[후보]\n{json.dumps(rows, ensure_ascii=False)}"
     )

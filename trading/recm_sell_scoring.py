@@ -120,6 +120,7 @@ class SellOpportunity:
     time_stop: bool = False  # 보유 N영업일↑ · 수익률 +1% 미만 · 종가 < MA20
     event_exit: str = ""  # 재료 소멸(Sell on News) 사유 — 있으면 최소 event_exit_thirds/3 비중 축소
     event_exit_thirds: int = 0
+    event_exit_deferred: str = ""  # open_guard 유예 사유 (시드 안 함)
 
     @property
     def signals(self) -> list[SellSignal]:
@@ -621,23 +622,43 @@ def evaluate_sell_opportunity(
     return opp
 
 
-def apply_event_exit(opp: SellOpportunity, news: NewsScore | None) -> None:
-    """재료 소멸(Sell on News) 보유 종목 → 점수와 별개로 최소 exit_thirds/3 비중 축소 (0점 판정 노트로 요약 표시).
-    승인(y) 후 매도는 기존 auto sell 대기 큐가 맡는다."""
+def apply_event_exit(
+    opp: SellOpportunity,
+    news: NewsScore | None,
+    *,
+    now=None,
+    supply_100: int | None = None,
+) -> None:
+    """재료 소멸·트래픽 피크후 수급약화 → exit_thirds/3 비중 축소 시드.
+
+    open_guard 중·hard_floor 미이탈이면 유예(event_exit_deferred만 기록, pending 미시드).
+    승인(y) 후 매도는 기존 auto sell 대기 큐가 맡는다.
+    """
     from trading.event_driven_analyzer import sell_on_news_reason
+    from trading.exit_policy import event_exit_thirds, sell_on_news_should_defer
     from utils.settings import get_event_driven
 
     if opp.error or news is None:
         return
-    reason = sell_on_news_reason(news)
+    reason = sell_on_news_reason(news, supply_100=supply_100)
     if not reason:
         return
+    thirds = event_exit_thirds(get_event_driven())
+    if sell_on_news_should_defer(opp.return_pct, now=now):
+        opp.event_exit_deferred = f"{reason} · open_guard 유예(하한 미이탈)"
+        opp.risk.append(SellSignal(
+            "event_exit_defer", "risk", "", "재료 소멸 유예", 0, None,
+            opp.event_exit_deferred,
+            f"{reason} → Sell on News {thirds}/3 예정이나 open_guard 중 하한 미이탈로 유예",
+            note=True,
+        ))
+        return
     opp.event_exit = reason
-    opp.event_exit_thirds = max(1, min(3, int(get_event_driven().get("exit_thirds", 1))))
+    opp.event_exit_thirds = thirds
     opp.risk.append(SellSignal(
         "event_exit", "risk", "", "재료 소멸", 0, None,
-        f"{reason} → Sell on News, 비중 축소 {opp.event_exit_thirds}/3",
-        f"추적 일정 {reason} (event_driven_analyzer) → 최소 {opp.event_exit_thirds}/3 매도",
+        f"{reason} → Sell on News, 비중 축소 {thirds}/3",
+        f"{reason} (event_driven) → exit_thirds={thirds}/3 매도",
         note=True,
     ))
 
@@ -674,3 +695,53 @@ def _apply_exit_rules(opp: SellOpportunity, daily: pd.DataFrame | None) -> None:
         f"보유 {held} (기준 {days}일↑) · {ret_text} (기준 +{max_ret:g}% 미만) · {ma}",
         note=opp.time_stop,
     ))
+
+
+def sell_score_map(opportunities: list[SellOpportunity]) -> dict[str, int]:
+    """교체 매매용 {종목코드: 매도 top_score}."""
+    return {o.code: int(o.top_score) for o in opportunities if o.code and not o.error}
+
+
+def propose_swaps_from_sell(
+    opportunities: list[SellOpportunity],
+    buy_candidates: list[dict],
+    *,
+    portfolio=None,
+    held_scores: dict[str, int] | None = None,
+    host: str | None = None,
+):
+    """매도 진단 결과 + 신규 매수 후보 → 교체 매매 제안."""
+    from trading.portfolio_advisor import propose_swap_candidates
+    from trading.swap_rebalance import HeldRow, propose_rebalance_swaps
+
+    scores = sell_score_map(opportunities)
+    if portfolio is not None:
+        return propose_swap_candidates(
+            portfolio,
+            buy_candidates,
+            sell_scores=scores,
+            held_scores=held_scores,
+            host=host,
+        )
+    holdings = [
+        HeldRow(
+            code=o.code,
+            name=o.name or o.code,
+            sell_score=int(o.top_score),
+            held_score=int((held_scores or {}).get(o.code, 0)),
+        )
+        for o in opportunities
+        if o.code and not o.error
+    ]
+    from trading.swap_rebalance import BuyRow
+
+    buys = [
+        BuyRow(
+            code=str(b.get("code") or ""),
+            name=str(b.get("name") or ""),
+            buy_score=int(b.get("buy_score", b.get("score", b.get("total", 0))) or 0),
+        )
+        for b in buy_candidates
+        if b.get("code")
+    ]
+    return propose_rebalance_swaps(holdings, buys)

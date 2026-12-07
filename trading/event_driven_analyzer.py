@@ -9,7 +9,9 @@
   기대감 형성기 UPCOMING · D-1 ~ D-anticipation_days(7) : 유형 기본점 × 근접 배수(D-3↓ 1.0 · D-7↓ 0.7), 강도 +1~+10
   재료 소멸     예정(UPCOMING·TODAY)으로 추적하던 일정의 D-Day 당일·경과, 또는 그 일정의 결과 발표 후
                 released_window_days 일 이내 → 뉴스 점수의 호재분 0점 처리 (악재는 유지)
-                · 보유 종목이면 auto sell 1/3 비중 축소 승인 대기.
+                · 보유 종목이면 auto sell exit_thirds/3 비중 축소 승인 대기
+                  (open_guard_until 이전·hard_floor 미이탈이면 유예 · exit_respect_open_guard).
+                · 트래픽 z≥traffic_min_z 폭증 후 수급 < traffic_flow_min 이면 동일 분할 청산 사유.
                 사전 예고 없이 나온 결과(일반 수주·실적 기사)는 재료 소멸로 보지 않는다 (기존 AI 뉴스 점수가 판정).
 [트래픽 폭증 비율]
   최근 24시간 기사 수 vs 직전 24시간 단위 일별 기사 수 평균·표준편차 (traffic_baseline_days 일)
@@ -554,12 +556,27 @@ def calculate_event_score(
     return done(EVENT_NEUTRAL, "기대감·폭증 신호 없음 (중립)")
 
 
-def sell_on_news_reason(news: Any) -> str:
-    """보유 종목 방어 매도 사유 (재료 소멸이 아니거나 설정이 꺼져 있으면 빈 문자열)."""
+def sell_on_news_reason(news: Any, *, supply_100: int | None = None) -> str:
+    """보유 종목 방어 매도 사유 (재료 소멸·트래픽 피크 후 수급 약화). 설정 off/해당 없으면 빈 문자열.
+
+    1) 추적 일정 재료 소멸(exhausted · released_window 내)
+    2) 트래픽 z≥traffic_min_z 폭증인데 수급 < traffic_flow_min → 피크 후 수급 약화
+    """
     from utils.settings import get_event_driven
 
     cfg = get_event_driven()
-    timeline = getattr(news, "timeline", None)
-    if not cfg.get("enabled", True) or not cfg.get("exit_on_sell_news", True) or timeline is None:
+    if not cfg.get("enabled", True) or not cfg.get("exit_on_sell_news", True):
         return ""
-    return timeline.reason if timeline.exhausted else ""
+    timeline = getattr(news, "timeline", None)
+    if timeline is not None and getattr(timeline, "exhausted", False):
+        return str(getattr(timeline, "reason", "") or "재료 소멸")
+    traffic = getattr(news, "traffic", None)
+    if traffic is not None and getattr(traffic, "spike", False):
+        flow_min = int(cfg.get("traffic_flow_min", 60))
+        if supply_100 is not None and int(supply_100) < flow_min:
+            z = getattr(traffic, "z", None)
+            ratio = getattr(traffic, "ratio", None)
+            z_txt = f"z={float(z):.1f}" if z is not None else "폭증"
+            r_txt = f"{float(ratio):.1f}배" if ratio is not None else ""
+            return f"트래픽 피크({z_txt}{('·' + r_txt) if r_txt else ''}) 후 수급 약화({supply_100}<{flow_min})"
+    return ""

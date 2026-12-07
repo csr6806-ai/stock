@@ -84,6 +84,24 @@ class ScheduleMutationsTest(_IsolatedSchedules):
         handle_sched(["del", "sell", "09:20"])
         self.assertNotIn("09:20", st.get_auto_sell_settings()["schedule"])
 
+    def test_buy_schedule_default_and_toggle(self) -> None:
+        cfg = st.get_auto_buy_schedule()
+        self.assertTrue(cfg["enabled"])
+        self.assertEqual(cfg["budget"], 30_000_000)
+        self.assertEqual(cfg["cond_seq"], "0,1,2")
+        self.assertIn("08:15", cfg["schedule"])
+        self.assertIn("15:15", cfg["schedule"])
+        handle_sched(["off", "buy"])
+        self.assertFalse(st.get_auto_buy_schedule()["enabled"])
+        handle_sched(["on", "buy"])
+        self.assertTrue(st.get_auto_buy_schedule()["enabled"])
+        handle_sched(["del", "buy", "08:15"])
+        self.assertNotIn("08:15", st.get_auto_buy_schedule()["schedule"])
+        handle_sched(["add", "buy", "08:15"])
+        self.assertIn("08:15", st.get_auto_buy_schedule()["schedule"])
+        text = handle_sched(["list"])
+        self.assertIn("정기 Auto Buy (buy)", text)
+
     def test_real_account_set_and_new(self) -> None:
         handle_sched(["set", "real.한투", "09:30,13:30"])
         acc = st.get_watch_real_schedule_full()["accounts"]["한투"]

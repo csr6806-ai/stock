@@ -32,9 +32,22 @@ class ProblemsTest(unittest.TestCase):
 
     def test_gitignore_covers_requirements(self) -> None:
         text = (gs.ROOT / ".gitignore").read_text(encoding="utf-8")
-        for rule in ("config/config.py", ".env", "*.xlsx", "*.csv", "logs/", "*.bak", "__pycache__/", ".venv/",
-                     "config/data/settings.json", "config/data/external_*.json", "!config/data/settings-default.json"):
+        for rule in (
+            "config/config.py", ".env", "*.xlsx", "*.csv", "logs/", "*.bak", "__pycache__/", ".venv/",
+            "config/data/settings.json", "config/data/external_*.json", "!config/data/settings-default.json",
+            "*token*.json", "*.jsonl", "*_lots.txt", "BALANCE_*",
+        ):
             self.assertIn(rule, text)
+
+    def test_account_length_secrets_are_scanned(self) -> None:
+        """계좌번호·chat_id(8~10자)도 config 값 유출 검사에 포함."""
+        fake_acc = "12345678"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "leak.py").write_text(f"ACC = '{fake_acc}'\n", encoding="utf-8")
+            problems = gs.find_problems(["leak.py"], root, secrets=[fake_acc])
+        self.assertTrue(any("config.py 시크릿 값" in p for p in problems))
+        self.assertNotIn(fake_acc, "\n".join(problems))
 
 
 class CommandTest(unittest.TestCase):

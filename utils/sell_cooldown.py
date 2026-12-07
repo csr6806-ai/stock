@@ -50,13 +50,10 @@ def record_loss_sell(stk_cd: str) -> None:
     with _lock:
         data: dict[str, str] = {}
         if _LOSS_FILE.exists():
-            try:
-                data = json.loads(_LOSS_FILE.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
-                data = {}
+            loaded = load_json(_LOSS_FILE, {})
+            data = loaded if isinstance(loaded, dict) else {}
         data[code] = datetime.now().strftime("%Y%m%d")
-        _LOSS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _LOSS_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        save_json(_LOSS_FILE, data)
 
 
 def last_loss_sell_day(stk_cd: str) -> str | None:
@@ -65,10 +62,7 @@ def last_loss_sell_day(stk_cd: str) -> str | None:
     if not code or not _LOSS_FILE.exists():
         return None
     with _lock:
-        try:
-            data = json.loads(_LOSS_FILE.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            return None
+        data = load_json(_LOSS_FILE, {})
     day = data.get(code) if isinstance(data, dict) else None
     return str(day) if day else None
 

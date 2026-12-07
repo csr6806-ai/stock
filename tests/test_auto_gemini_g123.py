@@ -67,11 +67,14 @@ class BuyGeminiGateTest(unittest.TestCase):
             "gemini_gate": "confirm",
             "gemini_band_max": 64,
             "auto_place_above": 65,
+            "gemini_reject_soften": True,
         }
         with mock.patch("trading.expert_review.review_orders", return_value=review):
             apply_buy_gemini_gate(result, cfg)
         by = {c.code: c for c in result.ranked}
-        self.assertTrue(by["A"].skip.startswith("AI REJECT"))
+        self.assertEqual(by["A"].skip, "")
+        self.assertAlmostEqual(by["A"].gemini_scale, 0.5)
+        self.assertIn("REJECT→½", by["A"].note)
         self.assertEqual(by["B"].gemini_scale, 0.5)
         self.assertEqual(by["C"].gemini_scale, 1.0)
         self.assertIn("REJECT", result.gemini_gate_summary)

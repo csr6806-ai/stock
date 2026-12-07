@@ -181,7 +181,16 @@ def _score_summary_lines(item, br) -> list[str]:
     return lines
 
 
-def _plan_section_lines(plan: dict, *, currency: str = "KRW") -> list[str]:
+def _plan_section_lines(
+    plan: dict,
+    *,
+    currency: str = "KRW",
+    code: str = "",
+    name: str = "",
+    price: int | None = None,
+    atr_pct: float | None = None,
+    upper: int = 0,
+) -> list[str]:
     if not plan:
         return ["[매매 전략]", "* 매매 계획 데이터 없음"]
     entry = plan.get("entry") or 0
@@ -198,6 +207,30 @@ def _plan_section_lines(plan: dict, *, currency: str = "KRW") -> list[str]:
     ]
     if plan.get("low_reward"):
         lines.append("* 참고: 목표 여력 부족(ATR 기준) — 총점 감점 반영됨")
+    try:
+        from trading.entry_guard import analyze_rr_levels, format_rr_detail
+        from utils.settings import get_entry_guard
+
+        px = int(price or entry or 0)
+        if px > 0 and stop and target:
+            report = analyze_rr_levels(
+                px,
+                entry or px,
+                stop,
+                target,
+                atr_pct=atr_pct if atr_pct is not None else plan.get("atr_pct"),
+                upper_limit=upper,
+                cfg=get_entry_guard(),
+                code=code,
+                name=name,
+            )
+            if report.net_rr + 1e-9 >= report.min_rr and report.feasible:
+                report.verdict = "pass"
+            else:
+                report.verdict = "block"
+            lines.append(format_rr_detail(report))
+    except Exception as exc:
+        lines.append(f"* 손익비 상세 진단 생략: {exc}")
     return lines
 
 
@@ -304,9 +337,21 @@ def format_total_item_report(
     supply = _supply_section_lines(item.sd)
     chart_part = _chart_lines(item, br)  # [머리줄, 항목들…, "", 합산식]
     aux_part = _aux_lines(item, br)  # [머리줄, 항목들…, "", 합산식]
+    plan = chart.plan or {}
+    px = int(plan.get("entry") or getattr(item.data, "current_price", 0) or 0)
+    atr = None
+    try:
+        atr = float(getattr(chart, "atr_pct", None) or plan.get("atr_pct") or 0) or None
+    except (TypeError, ValueError):
+        atr = None
     sections: list[tuple[list[str], list[str]]] = [  # (보이는 줄, 접는 줄)
         (_score_summary_lines(item, br), []),
-        (_plan_section_lines(chart.plan or {}, currency=currency), []),
+        (
+            _plan_section_lines(
+                plan, currency=currency, code=code, name=name, price=px, atr_pct=atr
+            ),
+            [],
+        ),
         (supply[:1], supply[1:]),
         ([chart_part[0], chart_part[-1]], chart_part[1:-2]),
         ([aux_part[0], aux_part[-1]], aux_part[1:-2]),
@@ -421,6 +466,24 @@ def format_external_account_report(pf, diagnosis=None) -> str:
             f"{holding} / 현재가: {p.price:,}원{day}",
             f" - 손익: {round(p.pnl):,}원 / 수익률: {p.return_pct:.4f}% / 평가 {round(p.value):,}원",
         ]
+    try:
+        from trading.watch_real_depth import format_depth_sections
+
+        depth_lines = format_depth_sections(pf)
+        if depth_lines:
+            # 빈 문자열은 심층/교차 섹션 구분 → SEP
+            block: list[str] = []
+            for ln in depth_lines:
+                if ln == "":
+                    if block:
+                        lines += [SEP, *block]
+                        block = []
+                else:
+                    block.append(ln)
+            if block:
+                lines += [SEP, *block]
+    except Exception:
+        pass
     if diagnosis is not None:
         lines += [SEP, "[AI 계좌 종합 점검 결과]"]
         if diagnosis.bullets:
@@ -473,6 +536,14 @@ def format_external_analysis_report(analysis) -> str:
     if ladder:
         lines += [SEP, "[AI 익절 사다리] (수동 HTS · 주문 없음)"]
         lines += [f"- {ln}" for ln in ladder]
+    try:
+        from trading.watch_real_depth import build_cross_account_risk
+
+        cross = build_cross_account_risk()
+        if cross.lines and len(cross.lines) > 1:
+            lines += [SEP, *cross.lines]
+    except Exception:
+        pass
     diagnosis = analysis.diagnosis
     if diagnosis is not None:
         lines += [SEP, "[AI 매매 실행 지시]"]

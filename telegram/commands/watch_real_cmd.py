@@ -42,12 +42,14 @@ USAGE = (
     "  watch real anal {계좌} — 계좌 분석: 점수+액션(부분익절·정체) · 규칙 soft-exit · AI 긴장/사다리 (예: watch real anal 한투)\n"
     "  watch real {계좌} log [일수] — 당일(기본 1)·N일 jsonl 요약 (스냅샷·펄스·AI)\n"
     "  watch real {계좌} pulse [건수] — 최근 리스크 펄스 조회 (기본 10)\n"
+    "  watch real depth | watch real {계좌} depth — 실제 보유 심층·교차계좌 리스크 (시세 조회)\n"
     "  watch real {계좌} list — 등록 잔고\n"
     "  watch real {계좌} add {종목명|코드} {수량} {평단} — 매수분 추가 (예: watch real 한투 add 삼성전자 182 55722)\n"
     "  watch real {계좌} set {종목명|코드} {수량} {평단} — 수량·평단 덮어쓰기 (예: watch real 한투 set 카카오 500 48000)\n"
     "  watch real {계좌} qty {종목명|코드} {수량} — 수량만 수정·평단 유지 (예: watch real 한투 qty 카카오 400)\n"
     "  watch real {계좌} del {종목명|코드} — 종목 삭제\n"
     "  watch real {계좌} clear — 계좌 삭제\n"
+    "  watch real timing — 실시간 디바운싱·MTF·선제 청산 현황\n"
     "  (한투 실잔고 sync: kis watch real 한투 sync | sync apply)\n"
     "> add 는 병합 · set/qty 는 기존 종목 정정 (set 수량 0 = del)"
 )
@@ -69,12 +71,22 @@ def handle_watch_real(rest: str) -> str:
     try:
         if not tokens:
             return _accounts_text()
+        if tokens[0].lower() in ("timing", "debounce", "mtf") and len(tokens) == 1:
+            from realtime.signal_debounce import get_debouncer
+            from trading.mtf_filter import format_timing_report
+
+            d = get_debouncer()
+            return format_timing_report(debounce_blocked=d.stats.blocked + d.stats.snapshot_blocked)
         if tokens[0].lower() in ("anal", "analyze") and len(tokens) == 2:
             return _analyze(tokens[1])
+        if tokens[0].lower() in ("depth", "심층") and len(tokens) == 1:
+            return _depth_all()
         account_query, sub = tokens[0], (tokens[1].lower() if len(tokens) > 1 else "")
         args = tokens[2:]
         if sub in ("", "noai") and not args:
             return _evaluate(account_query, with_ai=sub != "noai")
+        if sub in ("depth", "심층") and not args:
+            return _depth_one(account_query)
         if sub == "log" and len(args) <= 1:
             return _log_summary(account_query, args[0] if args else "1")
         if sub == "pulse" and len(args) <= 1:
@@ -115,6 +127,75 @@ def _account_or_err(query: str) -> str:
     if account is None:
         raise ExternalAccountError(f"등록되지 않은 계좌입니다: {query} (등록된 계좌: {', '.join(manager.account_names()) or '없음'})")
     return account
+
+
+def _depth_all() -> str:
+    """전 타사 계좌 교차 리스크 + 계좌별 심층(시세 필요)."""
+    host = _host()
+    if not host:
+        return "로그인이 필요합니다. (심층 점검은 키움 현재가를 사용합니다)"
+    names = manager.account_names()
+    if not names:
+        return "등록된 타사 계좌가 없습니다.\n" + USAGE
+
+    def _build() -> str:
+        from trading.report_format import SEP
+        from trading.watch_real_depth import build_cross_account_risk, build_depth_brief
+
+        blocks = [build_cross_account_risk(host=host).lines]
+        for name in names:
+            try:
+                pf = calculate_external_portfolio(name, host)
+            except ExternalAccountError as exc:
+                blocks.append([f"[{name}] {exc}"])
+                continue
+            blocks.append(build_depth_brief(pf, host=host).lines)
+        parts = []
+        for b in blocks:
+            if b:
+                parts.append("\n".join(b))
+        return (SEP + "\n").join(parts) if parts else "심층 점검 결과 없음"
+
+    job = _placeholder_job("타사", f"타사 계좌 심층·교차 리스크 점검 중… ({len(names)}계좌)", _build, "심층 점검 실패")
+    threading.Thread(target=job, name="watch-real-depth", daemon=True).start()
+    return ""
+
+
+def _depth_one(account_query: str) -> str:
+    host = _host()
+    if not host:
+        return "로그인이 필요합니다. (심층 점검은 키움 현재가를 사용합니다)"
+    try:
+        account = _account_or_err(account_query)
+    except ExternalAccountError as exc:
+        return f"[ERR] {exc}"
+    count = len(manager.holdings(account))
+
+    def _build() -> str:
+        from trading.report_format import SEP
+        from trading.watch_real_depth import format_depth_sections
+
+        pf = calculate_external_portfolio(account, host)
+        depth = format_depth_sections(pf, host=host)
+        head = [
+            f"[{account}] 심층 리스크 점검",
+            f"* 기준: {pf.run_at:%m/%d %H:%M} · 평가손익 {round(pf.total_pnl):+,}원 ({pf.total_return_pct:+.2f}%)",
+        ]
+        body: list[str] = []
+        for ln in depth:
+            if ln == "":
+                if body:
+                    head += [SEP, *body]
+                    body = []
+            else:
+                body.append(ln)
+        if body:
+            head += [SEP, *body]
+        return "\n".join(head)
+
+    job = _placeholder_job(account, f"[{account}] 심층·교차 리스크 점검 중… ({count}종목)", _build, "심층 점검 실패")
+    threading.Thread(target=job, name="watch-real-depth", daemon=True).start()
+    return ""
 
 
 def _log_summary(account_query: str, days_raw: str) -> str:

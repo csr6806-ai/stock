@@ -57,6 +57,7 @@ class TotalItem:
     log_action: str = ""  # buy_ok | buy_block | observe
     log_note: str = ""
     scored_at: datetime | None = None
+    cond_seqs: list[str] = field(default_factory=list)  # 추출된 조건검색식 번호(들)
 
     def score_breakdown(self, *, panic: bool | None = None) -> TotalScoreBreakdown:
         """가중 통합 산출 (시황·섹터 0~100 정규화 + Threshold Guard)."""
@@ -217,7 +218,7 @@ def run_total(
     """log_source: 복기용 성과 기록(signal_log) 출처 — None 이면 기록하지 않음.
     cond_seq 에 '0,1,2' 또는 cond_seqs 로 복수 조건식 → 종목 합집합 후 채점."""
     from api.condition_catalog import condition_labels, parse_cond_seq_list
-    from api.ka10172 import fetch_condition_stocks_multi
+    from api.ka10172 import fetch_condition_hits
     from trading.portfolio_manager import try_portfolio
 
     regimes = get_market_status(host)
@@ -225,16 +226,16 @@ def run_total(
     seqs = cond_seqs if cond_seqs is not None else parse_cond_seq_list(cond_seq)
     cond_key = ",".join(seqs)
     if len(seqs) == 1:
-        stocks = fetch_condition_stocks(seqs[0])
+        hits = [(code, name, [seqs[0]]) for code, name in fetch_condition_stocks(seqs[0])]
         cond_name = condition_name(seqs[0])
     else:
-        stocks = fetch_condition_stocks_multi(seqs)
+        hits = fetch_condition_hits(seqs)
         cond_name = condition_labels(seqs)
-    result = TotalResult(cond_key, cond_name, len(stocks), strategy, regimes, news=news)
-    result.over = max(0, len(stocks) - max_stocks)
-    targets = stocks[:max_stocks]
+    result = TotalResult(cond_key, cond_name, len(hits), strategy, regimes, news=news)
+    result.over = max(0, len(hits) - max_stocks)
+    targets = hits[:max_stocks]
     items: list[TotalItem] = []
-    for idx, (code, name) in enumerate(targets, 1):
+    for idx, (code, name, src_seqs) in enumerate(targets, 1):
         chart = evaluate_stock(
             host, code, name, strategy=strategy, regimes=regimes, chart_only=True, with_liquidity=True
         )
@@ -244,7 +245,13 @@ def run_total(
             data = fetch_flow_data(host, code, chart.name)
             if data.has_any:
                 items.append(
-                    TotalItem(chart, data, calculate_smart_score(data), scored_at=datetime.now())
+                    TotalItem(
+                        chart,
+                        data,
+                        calculate_smart_score(data),
+                        scored_at=datetime.now(),
+                        cond_seqs=list(src_seqs),
+                    )
                 )
             else:
                 result.failed.append(data.label)
@@ -470,6 +477,62 @@ def total_blocks(result: TotalResult, top_n: int = DEFAULT_TOP_N) -> list[str]:
     if excluded:
         tail.append(bold(f"제외/실패 {len(excluded)}종목"))
         tail.append(fold(excluded[:15] + ([f"외 {len(excluded) - 15}종목"] if len(excluded) > 15 else [])))
+    gap_block = _gap_swap_block(result, top_n=top_n, min_score=min_score)
+    if gap_block:
+        blocks.append(gap_block)
     tail.append(italic("상세: analyze {종목} · 매수: auto buy {금액} [news] · 매수 판단은 직접 확인 후 진행"))
     blocks.append("\n".join(tail))
     return blocks
+
+
+def _gap_swap_block(result: TotalResult, *, top_n: int, min_score: int) -> str:
+    """시초가 갭 필터·교체 매매 요약 블록 (실패 시 빈 문자열)."""
+    try:
+        from trading.gap_queue import classify_by_gap, enqueue, format_gap_filter_report
+        from trading.morning_pick import gap_from_flow
+        from trading.portfolio_advisor import propose_swap_candidates
+        from trading.portfolio_manager import try_portfolio
+        from utils import session
+        from utils.tg_format import esc
+
+        candidates = [
+            i
+            for i in result.ranked[: max(top_n * 2, 6)]
+            if i.total >= min_score and getattr(i, "log_action", "") != "buy_block"
+        ]
+        split = classify_by_gap(candidates, gap_of=lambda i: gap_from_flow(i.data))
+        deferred_labels: list[tuple[str, float]] = []
+        for item, g in split.deferred:
+            enqueue(
+                item.chart.code,
+                name=item.chart.name,
+                gap=g,
+                score=item.total,
+                source="recmtotal",
+                now=result.run_at,
+            )
+            deferred_labels.append((item.data.label, g))
+        swaps: list[str] = []
+        host = session.get_host_url() or ""
+        if host:
+            try:
+                pf = try_portfolio(host, refresh=False)
+                if pf is not None:
+                    buys = [
+                        {"code": i.chart.code, "name": i.chart.name, "buy_score": i.total}
+                        for i in list(split.immediate) + [x for x, _ in split.deferred]
+                    ]
+                    swaps = propose_swap_candidates(pf, buys, host=host).lines
+            except Exception as exc:
+                print(f"[recmtotal] 교체 후보 실패: {exc}", flush=True)
+        return esc(
+            format_gap_filter_report(
+                total=len(candidates),
+                immediate_n=len(split.immediate),
+                deferred=deferred_labels,
+                swaps=swaps or None,
+            )
+        )
+    except Exception as exc:
+        print(f"[recmtotal] 갭/교체 요약 실패: {exc}", flush=True)
+        return ""

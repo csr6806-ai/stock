@@ -51,14 +51,14 @@ def _fetch_holdings(host: str) -> list[dict]:
     return result.get("acnt_evlt_dtl", []) or []
 
 
-def _execute_sell_all(host: str, stk_cd: str, qty: int) -> str:
+def _execute_sell(host: str, stk_cd: str, qty: int, *, reason: str) -> str:
     from api.kt10001 import fn_kt10001
     from trading.trade_log import register_order
     from utils.trade_strategy import strategy_scope
 
     try:
         with strategy_scope("ddcrs"):
-            register_order(stk_cd, "sell", strategy="ddcrs", qty=qty, reason="데드크로스 (MA 단기선이 장기선 하향 돌파)")
+            register_order(stk_cd, "sell", strategy="ddcrs", qty=qty, reason=reason)
             result = fn_kt10001(host, stk_cd, qty)
     except requests.RequestException as exc:
         return f"매도 주문 중 오류가 발생했습니다: {exc}"
@@ -71,6 +71,31 @@ def _execute_sell_all(host: str, stk_cd: str, qty: int) -> str:
     record_sell(stk_cd)
     order_no = result.get("ord_no") or "-"
     return f"매도 주문 접수 완료: {qty}주 (주문번호 {order_no})"
+
+
+def _execute_sell_all(host: str, stk_cd: str, qty: int) -> str:
+    return _execute_sell(host, stk_cd, qty, reason="데드크로스 (MA 단기선이 장기선 하향 돌파)")
+
+
+def preempt_sell_qty(qty: int, ratio: float | None = None) -> int:
+    """선제 분할 매도 수량. ratio∈(0,1], 최소 1주(보유 있을 때)."""
+    from utils.settings import get_realtime_timing
+
+    if qty <= 0:
+        return 0
+    r = float(get_realtime_timing().get("dead_cross_preempt_ratio", 0.33) if ratio is None else ratio)
+    r = max(0.0, min(1.0, r))
+    if r <= 0:
+        return 0
+    n = max(1, int(qty * r))
+    return min(n, qty)
+
+
+def should_preempt_partial(stk_cd: str) -> bool:
+    """데드크로스 + jggs 수급 약화 동시 → 선제 분할 매도."""
+    from trading.jggs_stream import is_supply_weak
+
+    return is_supply_weak(stk_cd)
 
 
 def _monitor_once() -> None:
@@ -135,15 +160,40 @@ def _monitor_once() -> None:
         if not is_dead_cross(closes, short_period, long_period):
             continue
 
-        notice = (
-            f"[ddcrs 데드크로스] {label}\n"
-            f"단기 MA {short_period} / 장기 MA {long_period}\n"
-            f"보유 {qty}주 전량 매도"
-        )
-        print(notice)
-        send_message(notice)
+        if should_preempt_partial(stk_cd):
+            from trading.mtf_filter import note_preempt_sell
+            from utils.settings import get_realtime_timing
 
-        sell_result = _execute_sell_all(host, stk_cd, qty)
+            ratio = float(get_realtime_timing().get("dead_cross_preempt_ratio", 0.33))
+            sell_qty = preempt_sell_qty(qty, ratio)
+            notice = (
+                f"[ddcrs 선제 분할] {label}\n"
+                f"데드크로스 + jggs 수급 약화\n"
+                f"단기 MA {short_period} / 장기 MA {long_period}\n"
+                f"보유 {qty}주 중 {sell_qty}주 ({ratio:.0%}) 선제 매도"
+            )
+            print(notice)
+            send_message(notice)
+            sell_result = _execute_sell(
+                host,
+                stk_cd,
+                sell_qty,
+                reason=f"데드크로스+수급약화 선제 {ratio:.0%} 분할",
+            )
+            note_preempt_sell()
+            from trading.jggs_stream import clear_supply_weak
+
+            clear_supply_weak(stk_cd)
+        else:
+            notice = (
+                f"[ddcrs 데드크로스] {label}\n"
+                f"단기 MA {short_period} / 장기 MA {long_period}\n"
+                f"보유 {qty}주 전량 매도"
+            )
+            print(notice)
+            send_message(notice)
+            sell_result = _execute_sell_all(host, stk_cd, qty)
+
         send_message(sell_result)
         print(f"[ddcrs] 매도 결과 ({label}): {sell_result}")
 

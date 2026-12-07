@@ -2,6 +2,7 @@
 
 순위: 주포 지지선 가점(+) 종목 우선 → 종합 점수 → 주포 지지선 점수.
 조건검색 결과가 MAX_STOCKS 를 넘으면 앞에서부터 MAX_STOCKS 종목만 분석한다 (종목당 TR 7회 · 약 5초).
+시초가 갭 필터는 익일 장전(morning)에서 적용 — 장 마감 리포트에는 후보·교체 현황만 요약한다.
 """
 
 from __future__ import annotations
@@ -11,8 +12,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from api.ka10172 import fetch_condition_stocks
+from trading.gap_queue import format_gap_filter_report
 from trading.kiwoom_tr_manager import FlowData, fetch_flow_data
 from trading.smart_score import SmartScore, calculate_smart_score, score_breakdown_lines, support_watch
+from trading.swap_rebalance import BuyRow, holdings_from_portfolio, propose_rebalance_swaps
 from utils.condition_names import condition_label, condition_name
 from utils.tg_format import bold, esc, fold, italic, level_icon, point_icon, under
 
@@ -34,6 +37,7 @@ class PickResult:
     skipped: int = 0
     run_at: datetime = field(default_factory=datetime.now)
     markets: dict = field(default_factory=dict)  # recmsd 시황 브리핑용 MarketStatus
+    swap_lines: list[str] = field(default_factory=list)
 
 
 def _rank_key(item: tuple[FlowData, SmartScore]) -> tuple[bool, int, int]:
@@ -71,7 +75,23 @@ def run_pick(
         if progress and idx % 10 == 0 and idx < len(targets):
             progress(f"[{tag}] {idx}/{len(targets)} 종목 분석 완료")
     result.ranked = sorted(scored, key=rank_key, reverse=True)
+    result.swap_lines = _swap_lines_for_pick(host, result.ranked)
     return result
+
+
+def _swap_lines_for_pick(host: str, ranked: list[tuple[FlowData, SmartScore]]) -> list[str]:
+    try:
+        from trading.portfolio_manager import try_portfolio
+
+        pf = try_portfolio(host, refresh=False)
+        if pf is None:
+            return []
+        holdings = holdings_from_portfolio(pf, host=host)
+        buys = [BuyRow(code=d.stk_cd, name=d.stk_nm, buy_score=s.total) for d, s in ranked[:8]]
+        return propose_rebalance_swaps(holdings, buys).lines
+    except Exception as exc:
+        print(f"[pick] 교체 후보 산출 실패: {exc}", flush=True)
+        return []
 
 
 def candidate_block(rank: int, data: FlowData, score: SmartScore) -> str:
@@ -121,7 +141,13 @@ def pick_blocks(result: PickResult, top_n: int) -> list[str]:
         return ["\n".join(head + ["분석 가능한 종목이 없습니다."])]
 
     top = result.ranked[:top_n]
-    blocks = ["\n".join(head)]
+    gap_report = format_gap_filter_report(
+        total=len(top),
+        immediate_n=len(top),
+        deferred=[],
+        swaps=result.swap_lines or None,
+    )
+    blocks = ["\n".join(head), esc(gap_report)]
     blocks += [candidate_block(rank, data, score) for rank, (data, score) in enumerate(top, 1)]
     others = result.ranked[top_n : top_n + _OTHERS_SHOWN]
     tail: list[str] = []

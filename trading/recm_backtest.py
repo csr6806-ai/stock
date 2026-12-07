@@ -86,6 +86,38 @@ def weight_suggestion(df: pd.DataFrame, horizon: int = 10) -> str:
     return "\n".join(lines)
 
 
+_EXPECTANCY_BANDS = ((70, 80, "70~79점"), (80, 90, "80~89점"), (90, 101, "90+점"))
+
+
+def expectancy_by_score(df: pd.DataFrame, horizon: int = 10) -> str:
+    """총점 구간별 기대값(승률×평균수익 − 패율×|평균손실|). 0건 폴백."""
+    ret_col = f"ret{horizon}"
+    if ret_col not in df.columns or "total" not in df.columns:
+        return f"[스코어 구간 기대값] ({horizon}일) — 수익률/총점 열 없음"
+    sub = df.dropna(subset=[ret_col, "total"])
+    lines = [f"[스코어 구간 기대값] ({horizon}일 수익률 기준)"]
+    if sub.empty:
+        lines.append("  표본 0 — 기대값 산출 불가 (폴백)")
+        return "\n".join(lines)
+    for lo, hi, label in _EXPECTANCY_BANDS:
+        bucket = sub[(sub["total"] >= lo) & (sub["total"] < hi)]
+        if bucket.empty:
+            lines.append(f"  - {label}: - (표본 0 · 폴백)")
+            continue
+        rets = bucket[ret_col].astype(float)
+        wins = rets[rets > 0]
+        losses = rets[rets <= 0]
+        n = len(rets)
+        win_p = len(wins) / n
+        loss_p = 1.0 - win_p
+        avg_win = float(wins.mean()) if len(wins) else 0.0
+        avg_loss = abs(float(losses.mean())) if len(losses) else 0.0
+        exp = win_p * avg_win - loss_p * avg_loss
+        hint = " (진입 하한 상향 권고)" if exp < 0 else ""
+        lines.append(f"  - {label}: {exp:+.2f}%{hint} · n={n} · 승률 {win_p * 100:.0f}%")
+    return "\n".join(lines)
+
+
 def run_backtest(
     host: str,
     cond_seq: str,
@@ -130,5 +162,10 @@ def run_backtest(
         + "\n※ AI·시장 보정 제외, 총점 = 규칙 5개 항목 기준 / 현재 편입 종목 대상(생존 편향)"
     )
     return "\n\n".join(
-        [summarize(df, "date", title), weight_suggestion(df), f"> 결과 파일: {out_path.name}"]
+        [
+            summarize(df, "date", title),
+            weight_suggestion(df),
+            expectancy_by_score(df),
+            f"> 결과 파일: {out_path.name}",
+        ]
     )

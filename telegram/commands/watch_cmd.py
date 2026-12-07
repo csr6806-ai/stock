@@ -63,6 +63,7 @@ USAGE = (
     "  watch group {그룹명} — 그 그룹 종목 리스트·현재가 (예: watch group 관심종목)\n"
     "  watch import {그룹명} — 영웅문 관심그룹 종목을 관심종목에 추가 (예: watch import 지수)\n"
     "  watch hygiene [그룹명] — Gemini 관심종목 정리 제안 (PRUNE → y 삭제, 주문 없음)\n"
+    "  watch timing — 실시간 디바운싱·MTF·선제 청산 현황\n"
     "[그룹명] 을 붙이면 로컬 관심종목 대신 영웅문 관심그룹을 실시간 조회 (예: watch recm 지수)\n"
     "  watch real [계좌] — 타사 계좌(한투 등) 수동 잔고 실시간 수익률 (watch real 로 사용법)"
 )
@@ -102,6 +103,8 @@ def handle_watch(command: str) -> str:
         return _handle_import(" ".join(arg.split()))
     if sub in ("hygiene", "hy", "prune"):
         return _handle_hygiene(" ".join(args) if args else "")
+    if sub in ("timing", "debounce", "mtf") and not arg.strip():
+        return _handle_timing()
     if sub in ("recm", "analyze", "anal"):
         return _handle_screen(" ".join(args), include_all=sub != "recm", news=news)
     if sub == "buy" and args:
@@ -109,6 +112,14 @@ def handle_watch(command: str) -> str:
     if sub == "sell":
         return _handle_sell(" ".join(args), news)
     return USAGE
+
+
+def _handle_timing() -> str:
+    from realtime.signal_debounce import get_debouncer
+    from trading.mtf_filter import format_timing_report
+
+    d = get_debouncer()
+    return format_timing_report(debounce_blocked=d.stats.blocked + d.stats.snapshot_blocked)
 
 
 # ---------------------------------------------------------------------------
@@ -417,15 +428,21 @@ def _handle_sell(group_query: str, news: bool) -> str:
         blocks = format_diagnosis(result)
         blocks[0] = f"{badge_html()}\n{blocks[0]}"
         send_html_blocks(blocks)
+        from telegram.commands.sell_cmd import maybe_auto_execute_pending
+
+        maybe_auto_execute_pending(host, result, label="Watch Sell")
 
     busy = start_locked("watchsell", _job)
     if busy:
         return busy
+    from utils.settings import require_trade_confirm
+
     closed = market_closed_reason()
     note = f"\n장 시간 외라 진단만 합니다 ({closed})" if closed else ""
+    approve = "y 승인 후" if require_trade_confirm() else "자동 집행(y 생략) 후"
     return _with_note(
         f"{WATCH_BADGE}\nWatch Sell 진단 시작 — {source} {len(codes)}종목 중 보유 종목만 듀얼 트랙(익절·위험) · "
-        "1/5/20/60일 수급 진단 → [FULL] 70점↑·절대 손절 3/3 전량 · [2/3] 누적 · [1/3] 누적 을 y 승인 후 시장가 매도"
+        f"1/5/20/60일 수급 진단 → [FULL] 70점↑·절대 손절 3/3 전량 · [2/3] 누적 · [1/3] 누적 을 {approve} 시장가 매도"
         + (" · news: AI 뉴스 악재 위험 가산" if news else "")
         + note,
         group_note,

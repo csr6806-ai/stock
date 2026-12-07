@@ -15,6 +15,8 @@ CFG = {
     "daily_loss_pct": 3.0,
     "loss_streak": 3,
     "loss_streak_pause_min": 120,
+    "warmup_trades": 2,
+    "warmup_scale": 0.5,
     "index_drop_pct": -2.0,
     "index_drop_any_pct": -3.0,
     "stock_surge_pct": 15.0,
@@ -145,6 +147,68 @@ class GuardedBuyTest(unittest.TestCase):
         self.assertEqual(result["return_code"], 0)
         state = sg._load_state(datetime.now())
         self.assertEqual((state["buys"], state["buy_amount"]), (1, 100_000))
+
+
+class WarmupTest(unittest.TestCase):
+    """쿨다운 해제 → 워밍업 진입 → 익절 1회 시 조기 해제."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patches = [
+            mock.patch.object(sg, "_STATE_FILE", Path(self.tmp.name) / "state.json"),
+            mock.patch.object(sg, "_emit", lambda *a, **k: None),
+            mock.patch.object(sg, "get_safety_guard", return_value=dict(CFG)),
+        ]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self) -> None:
+        for p in reversed(self.patches):
+            p.stop()
+        self.tmp.cleanup()
+
+    def test_resume_starts_warmup_then_win_clears(self) -> None:
+        last = NOW - timedelta(minutes=150)  # pause 120분 경과
+        results = [{"loss": True, "code": f"A{i}", "at": (last - timedelta(minutes=i)).isoformat()} for i in (2, 1, 0)]
+        check, resume = sg.check_loss_streak(results, "", NOW, CFG)
+        self.assertTrue(check.ok)
+        self.assertTrue(resume)
+
+        remaining = sg.start_warmup(reason="연속 손절 3회 도달", now=NOW, cfg=CFG)
+        self.assertEqual(remaining, 2)
+        self.assertEqual(sg.get_warmup_scale(now=NOW), 0.5)
+        st = sg.warmup_status(now=NOW)
+        self.assertTrue(st["active"])
+        self.assertEqual(st["remaining"], 2)
+        self.assertIn("연속 손절", st["reason"])
+
+        text = sg.format_warmup_status(now=NOW)
+        self.assertIn("워밍업 모드: 활성", text)
+        self.assertIn("잔여 2회", text)
+        self.assertIn("진입 비중 50%", text)
+
+        left = sg.note_warmup_buy(now=NOW)
+        self.assertEqual(left, 1)
+        self.assertEqual(sg.get_warmup_scale(now=NOW), 0.5)
+
+        sg.record_trade_result("005930", loss=False, now=NOW)
+        self.assertEqual(sg.get_warmup_scale(now=NOW), 1.0)
+        self.assertFalse(sg.warmup_status(now=NOW)["active"])
+
+    def test_warmup_exhausted_by_buys(self) -> None:
+        sg.start_warmup(reason="연속 손절 쿨다운 해제", now=NOW, cfg=CFG)
+        self.assertEqual(sg.note_warmup_buy(now=NOW), 1)
+        self.assertEqual(sg.note_warmup_buy(now=NOW), 0)
+        self.assertEqual(sg.get_warmup_scale(now=NOW), 1.0)
+
+    def test_defaults_when_keys_missing(self) -> None:
+        bare = {k: v for k, v in CFG.items() if k not in ("warmup_trades", "warmup_scale")}
+        with mock.patch.object(sg, "get_safety_guard", return_value=bare):
+            rem = sg.start_warmup(reason="테스트", now=NOW, cfg=bare)
+            # cfg 인자로 bare 넘기면 warmup_trades 기본 2
+            self.assertEqual(rem, 2)
+            # get_warmup_scale 은 get_safety_guard() 를 쓰므로 bare 에서도 0.5 폴백
+            self.assertEqual(sg.get_warmup_scale(now=NOW), 0.5)
 
 
 if __name__ == "__main__":

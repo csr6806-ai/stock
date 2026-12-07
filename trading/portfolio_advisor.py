@@ -36,19 +36,64 @@ DIAGNOSIS_BULLETS = 4  # 계좌 종합 점검
 _BULLET_MAX_CHARS = 160
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F]")
 
+
+def propose_swap_candidates(
+    holdings,
+    buy_candidates: list[dict],
+    *,
+    sell_scores: dict[str, int] | None = None,
+    held_scores: dict[str, int] | None = None,
+    host: str | None = None,
+):
+    """교체 매매 후보 — trading.swap_rebalance.propose_rebalance_swaps 래퍼.
+
+    holdings: Portfolio 또는 HeldRow 목록
+    buy_candidates: [{code, name, buy_score|score|total}, ...]
+    """
+    from trading.swap_rebalance import BuyRow, HeldRow, holdings_from_portfolio, propose_rebalance_swaps
+
+    if holdings and hasattr(holdings, "positions"):
+        held_rows = holdings_from_portfolio(
+            holdings, host=host, sell_scores=sell_scores, held_scores=held_scores
+        )
+    else:
+        held_rows = list(holdings or [])
+        if sell_scores or held_scores:
+            for h in held_rows:
+                if isinstance(h, HeldRow):
+                    if sell_scores and h.code in sell_scores:
+                        h.sell_score = int(sell_scores[h.code])
+                    if held_scores and h.code in held_scores:
+                        h.held_score = int(held_scores[h.code])
+    buys = []
+    for b in buy_candidates or []:
+        if isinstance(b, BuyRow):
+            buys.append(b)
+            continue
+        code = str(b.get("code") or "")
+        if not code:
+            continue
+        score = int(b.get("buy_score", b.get("score", b.get("total", 0))) or 0)
+        buys.append(BuyRow(code=code, name=str(b.get("name") or code), buy_score=score))
+    return propose_rebalance_swaps(held_rows, buys)
+
 DIAGNOSIS_PROMPT = """당신은 20년 경력의 개인 자산관리(PB)·리스크 관리 전문가입니다.
 사용자가 수동으로 운용하는 타사 증권 계좌의 실시간 잔고 데이터(JSON)를 보고, 아래 세 가지를 간결하게 진단하세요.
 
 1. 쏠림 현상: 특정 종목 또는 섹터(같은 업종·테마로 묶이는 종목들)의 비중이 과다한지. 비중 수치와 종목명을 근거로 든다.
    rules.concentration_pct 이상인 단일 종목, 같은 섹터 합계가 50% 이상이면 쏠림으로 본다.
+   depth_risk.sector_weights · cross_account_risk(복수 증권사 합산 중복·섹터)가 있으면 반드시 반영한다.
 2. 손실 규모에 따른 리스크 관리 상태: 총 수익률을 rules.loss_deadline_pct(손실 데드라인)와 비교하고,
    손실 금액이 큰 종목(손익 원화 기준)이 계좌 전체에 주는 영향을 짚는다.
+   depth_risk.peak_drawdowns(고점 반납) · morning_deltas(당일 급변) · prior_actions(직전 분석 액션·soft-exit 무시)가 있으면 우선 근거로 쓴다.
 3. 기계적 대응 조언: 감정이 아닌 규칙 기반 행동 지침. 손절선(-8%)을 이미 크게 넘긴 심층 손실 종목에는 무조건 투매·물타기를 권하지 말고
    (1) 수급·차트가 무너진 종목의 기회비용 정리 (2) 반등 여력 종목은 저항선·MA20 반등 시 분할 탈출·최종 방어선 설정
    (3) 소액 손실 종목 정리로 선택과 집중, 과다 비중 축소, 신규 매수 중단 등.
+   stagnant(정체 보유) 종목이 있으면 기회비용 정리를 대응 조언에 포함한다.
 
 규칙:
 - 주어진 데이터만 근거로 한다. 뉴스·실적·목표주가 등 데이터에 없는 사실을 지어내지 않는다.
+- depth_risk·cross_account_risk 필드는 이미 계산된 사실이다. 수치를 재계산·과장하지 말고 그대로 인용한다.
 - 특정 신규 종목 매수 추천, 수익 보장 표현을 하지 않는다.
 - 한국어, 이모지·특수 기호 없이 쓴다. 숫자는 데이터의 값을 그대로 쓰되 비중·수익률은 소수 첫째 자리까지.
 - bullets 는 최대 4개, 각 항목 120자 이내. 각 항목은 '편중 리스크:', '손익 현황:', '대응 조언:' 처럼 짧은 제목으로 시작한다.
@@ -276,6 +321,12 @@ def diagnose_portfolio(pf, *, host: str | None = None) -> AdvisorResult:
         "concentration_pct": float(cfg.get("concentration_pct", 20)),
     }
     data = portfolio_payload(pf, host=host, rules=rules)
+    try:
+        from trading.watch_real_depth import enrich_diagnosis_payload
+
+        data = enrich_diagnosis_payload(data, pf, host=host)
+    except Exception as exc:
+        print(f"{LOG} depth enrich: {exc}", flush=True)
     return _run(
         "AI 계좌 종합 점검", pf.account, len(pf.evaluated), data,
         prompt=DIAGNOSIS_PROMPT, role="PB·리스크 전문가 · 쏠림·손실 리스크·기계적 조언", max_bullets=DIAGNOSIS_BULLETS, cfg=cfg,

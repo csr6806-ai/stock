@@ -106,6 +106,25 @@ def _monitor_once() -> None:
         if not is_golden_cross(closes, short_period, long_period):
             continue
 
+        from realtime.signal_debounce import get_debouncer
+
+        if not get_debouncer().allow(stk_cd, event="golden_cross", key="gdcrs"):
+            print(f"[gdcrs] 디바운싱 skip: {label}", flush=True)
+            continue
+
+        # MTF: 분봉 골든크로스라도 일봉 역배열이면 보류
+        try:
+            from trading.mtf_filter import check_entry_timing
+            from trading.stock_recommender import load_daily_frame
+
+            daily = load_daily_frame(host, stk_cd)
+            timing = check_entry_timing(daily)
+            if not timing.ok:
+                print(f"[gdcrs] MTF/페이스 보류 {label}: {timing.reason}", flush=True)
+                continue
+        except Exception as exc:
+            print(f"[gdcrs] MTF 검사 실패(통과 허용) {label}: {exc}", flush=True)
+
         block = auto_trade_buy_block_reason(stk_cd, held_codes)
         if block:
             print(f"[gdcrs] {block}", flush=True)

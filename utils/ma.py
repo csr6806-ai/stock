@@ -48,3 +48,23 @@ def is_dead_cross(closes: list[float], short_period: int, long_period: int) -> b
         return False
 
     return short_prev > long_prev and short_curr < long_curr
+
+
+def is_daily_reverse_align(
+    closes: list[float],
+    *,
+    short: int = 5,
+    mid: int = 20,
+    long: int = 60,
+) -> bool:
+    """일봉 이동평균 역배열 — MA_short < MA_mid < MA_long (분봉 매수 신호 보류용)."""
+    need = max(short, mid, long)
+    if len(closes) < need:
+        return False
+    last = len(closes) - 1
+    ma_s = moving_average(closes, short, last)
+    ma_m = moving_average(closes, mid, last)
+    ma_l = moving_average(closes, long, last)
+    if None in (ma_s, ma_m, ma_l):
+        return False
+    return ma_s < ma_m < ma_l
