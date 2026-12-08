@@ -5,8 +5,7 @@
                 (manual_min_score 로 따로 지정 가능 · manual_score_check false 면 생략). 자동 경로는 이미 점수로 걸러짐
   시간         09:10 ≤ 현재 < 15:15
   시황         소속 시장 Panic 이면 금지(패닉 추매 경로만) · Bear 면 당일 신규 진입 1종목까지
-  유동성       20일 평균 거래대금 ≥ KOSPI·KOSDAQ 기준(settings entry_guard, 기본 개인형 15억/5억)
-               · 당일 환산 거래대금 ≥ 20일 평균 × min_value_pace(기본 0.5)
+  유동성       20일 평균·당일 페이스는 참고 표시만. 매수 SKIP·경고에 쓰지 않음
   거래량       최근 1분봉 5개 거래량 ≥ 당일 5분 평균 × volume_burst_ratio(기본 1.2, ka10080)
   체결강도     최근 체결 3틱 평균 ≥ 100 · 최저 ≥ 90 (ka10003)
   호가         스프레드 ≤ 2틱 · 매도·매수 1~5호가 잔량 금액 각각 ≥ 주문 금액 × 3 (ka10004)
@@ -22,7 +21,7 @@
 
 결과: pass(전부 통과) / block(자동 경로에서 **심각** 실패만) / warn(수동 매수 — 경고 후 y/n 확인).
 자동 경로(`auto_soften`): 거래량·체결강도·VWAP·RSI·MACD·완만 추격·손익비 근접 미달 등은 ½배정 통과.
-심각 차단: 시간·Panic·Bear 한도·유동성 하한·호가 스프레드·장 초반 한도·실손실 재진입·상한가·
+심각 차단: 시간·Panic·Bear 한도·호가 스프레드·장 초반 한도·실손실 재진입·상한가·
 계획 실현불가(목표가≤현재가·상한가 초과)·실질RR < rr_hard_min·당일 급등 chase_hard_pct 이상.
 조회는 됐지만 필드가 빈 항목(모의투자 체결강도·호가 등)은 '확인 불가'로 표시만 하고 통과시킨다.
 분봉·체결강도·호가 조회 실패는 자동 경로에서 fail-open.
@@ -258,39 +257,15 @@ def check_liquidity(daily: pd.DataFrame, market_code: str, now: datetime, cfg: d
 
     hist, today = _split_today(daily, now)
     if hist is None or len(hist) < 5 or "trade_value" not in hist:
-        return GuardCheck("liquidity", "유동성", None, "일봉 거래대금 부족", hard=True)
+        return GuardCheck("liquidity", "유동성", None, "일봉 거래대금 부족 — 참고", hard=False)
     avg = float(hist["trade_value"].tail(20).mean())
     floor = float(cfg["min_avg_value_kosdaq_mil"] if market_code == "10" else cfg["min_avg_value_kospi_mil"])
-    pace_ok = True
-    pace = 0.0
-    detail = f"20일 평균 {avg / 100:,.0f}억 (기준 {floor / 100:,.0f}억)"
+    detail = f"20일 평균 {avg / 100:,.0f}억 (참고 {floor / 100:,.0f}억)"
     if today is not None:
         factor = intraday_volume_factor(str(today["date"]), now)
         pace = float(today["trade_value"]) / factor / avg if avg > 0 else 0.0
-        pace_ok = pace >= float(cfg["min_value_pace"])
-        detail += f" · 당일 환산 {pace:.2f}배 (기준 {float(cfg['min_value_pace']):g}배)"
-    if avg >= floor and pace_ok:
-        return GuardCheck("liquidity", "유동성", True, detail)
-    # A8: 평균대금만 근접(페이스는 충족) → soft 통과
-    near = max(0.0, float(cfg.get("liquidity_near_miss_pct", 0.1)))
-    if (
-        bool(cfg.get("near_miss_soften", True))
-        and near > 0
-        and pace_ok
-        and floor > 0
-        and avg >= floor * (1.0 - near)
-        and avg < floor
-    ):
-        return GuardCheck(
-            "liquidity",
-            "유동성",
-            True,
-            f"{detail} · 근접완화({near:.0%} 이내 → ½배정)",
-            soft=True,
-        )
-    # 평균대금은 충족하고 당일 페이스만 부족 → 심각 아님 (자동 ½)
-    pace_only = avg >= floor and not pace_ok
-    return GuardCheck("liquidity", "유동성", False, detail, severe=not pace_only)
+        detail += f" · 당일 환산 {pace:.2f}배 (참고 {float(cfg['min_value_pace']):g}배)"
+    return GuardCheck("liquidity", "유동성", True, f"{detail} · 매수 차단 없음")
 
 
 def check_volume_burst(minutes: list[dict] | None, cfg: dict) -> GuardCheck:
@@ -968,7 +943,9 @@ def check_entry(
         checks.insert(0, ("score", "종합 점수", lambda: _manual_score(host, code, name or code, markets, cfg)))
     for key, label, fn in checks:
         if fn is None:
-            result.checks.append(GuardCheck(key, label, None, "일봉 조회 실패", hard=True))
+            # 유동성은 매수 SKIP 에 쓰지 않음
+            hard = key != "liquidity"
+            result.checks.append(GuardCheck(key, label, None, "일봉 조회 실패", hard=hard))
             continue
         try:
             chk = fn()

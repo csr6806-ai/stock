@@ -292,5 +292,97 @@
       "date_text": "지난 1일",
       "anticipated": false
     }
+  ],
+  "020560": [
+    {
+      "event_type": "MA",
+      "title": "매매거래정지 (합병)",
+      "date": "2026-12-07",
+      "status": "RELEASED",
+      "source": "ai",
+      "seen": "2026-12-08",
+      "date_text": "12/07",
+      "anticipated": true
+    },
+    {
+      "event_type": "MA",
+      "title": "대한항공-아시아나항공 합병기일",
+      "date": "2026-12-17",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-08",
+      "date_text": "17일",
+      "anticipated": false
+    }
+  ],
+  "058850": [
+    {
+      "event_type": "OTHER",
+      "title": "NC이스트폴 AI 방탈출 운영",
+      "date": "2026-12-11",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-07",
+      "date_text": "오는 11일부터 25일까지",
+      "anticipated": false
+    }
+  ],
+  "293490": [
+    {
+      "event_type": "PIPELINE",
+      "title": "패스 오브 엑자일 2 1.0 정식 출시 및 무료 전환",
+      "date": "2026-12-12",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-08",
+      "date_text": "오는 12일",
+      "anticipated": false
+    },
+    {
+      "event_type": "OTHER",
+      "title": "오딘 듀얼 슈터 사전예약 마감",
+      "date": "2026-12-15",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-07",
+      "date_text": "12월 15일까지",
+      "anticipated": false
+    }
+  ],
+  "326030": [
+    {
+      "event_type": "OTHER",
+      "title": "한경 바이오인사이트포럼 2027",
+      "date": "2027-02-24",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-08",
+      "date_text": "내년 2월 24~26일",
+      "anticipated": false
+    }
+  ],
+  "035900": [
+    {
+      "event_type": "OTHER",
+      "title": "박진영 프로듀서 병원 기부 발표",
+      "date": "2026-12-08",
+      "status": "TODAY",
+      "source": "ai",
+      "seen": "2026-12-08",
+      "date_text": "8일",
+      "anticipated": false
+    }
+  ],
+  "122870": [
+    {
+      "event_type": "OTHER",
+      "title": "베이비몬스터 정규 1집 기록 달성",
+      "date": "2026-12-05",
+      "status": "RELEASED",
+      "source": "ai",
+      "seen": "2026-12-08",
+      "date_text": "지난 5일",
+      "anticipated": false
+    }
   ]
 }

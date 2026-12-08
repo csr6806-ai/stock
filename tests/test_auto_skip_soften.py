@@ -111,6 +111,28 @@ class SettingsSoftenTest(unittest.TestCase):
         self.assertTrue(buy["gemini_reject_soften"])
         self.assertGreaterEqual(int(buy["crowd_keep_n"]), 3)
 
+    def test_liquidity_never_fails_guard(self) -> None:
+        from datetime import datetime
+
+        import pandas as pd
+
+        today = datetime.now().strftime("%Y%m%d")
+        rows = [{"date": f"202601{i:02d}", "trade_value": 800} for i in range(1, 21)]
+        rows.append({"date": today, "trade_value": 100})
+        daily = pd.DataFrame(rows)
+        cfg = {
+            "min_avg_value_kospi_mil": 1500,
+            "min_avg_value_kosdaq_mil": 500,
+            "min_value_pace": 0.5,
+        }
+        from trading.entry_guard import check_liquidity
+
+        chk = check_liquidity(daily, "0", datetime(2026, 3, 2, 14, 0), cfg)
+        self.assertTrue(chk.ok)
+        gr = GuardResult("058850", "KTcs", 2330, SOURCE_AUTO)
+        gr.checks = [chk]
+        self.assertEqual(gr.verdict, "pass")
+
 
 if __name__ == "__main__":
     unittest.main()

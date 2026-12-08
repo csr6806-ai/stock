@@ -890,7 +890,7 @@ def skip_tip(result: AutoBuyResult) -> str:
     if "AI타이밍" in buckets:
         tips.append("고득점 WAIT는 ½배정(완화) · 끄려면 buy_timing=advisory|off")
     if "진입필터" in buckets:
-        tips.append("유동성·RR 근접은 ½배정 · 스프레드·추격은 하드 유지")
+        tips.append("유동성은 매수 SKIP 없음 · RR 0.8 미만·스프레드는 하드 유지")
     if "AI바스켓" in buckets:
         tips.append("섹터 집중 skip · basket_gate=advisory 면 표시만")
     return " · ".join(tips[:3])

@@ -28,11 +28,13 @@ class LiquidityGuardTest(unittest.TestCase):
         check = eg.check_liquidity(daily, "10", datetime(2026, 3, 2, 14, 0), cfg)
         self.assertTrue(check.ok)
 
-    def test_personal_kosdaq_blocks_below_floor(self) -> None:
+    def test_personal_kosdaq_below_floor_does_not_block(self) -> None:
         cfg = {"min_avg_value_kospi_mil": 1500, "min_avg_value_kosdaq_mil": 500, "min_value_pace": 0.5}
         daily = _daily(400)
         check = eg.check_liquidity(daily, "10", datetime(2026, 3, 2, 14, 0), cfg)
-        self.assertFalse(check.ok)
+        self.assertTrue(check.ok)
+        self.assertFalse(check.severe)
+        self.assertIn("매수 차단 없음", check.detail)
 
     def test_exclude_mil_from_settings(self) -> None:
         from unittest import mock

@@ -51,10 +51,9 @@ class NearMissTest(unittest.TestCase):
         daily = _daily(1400, today_mil=1400)
         check = eg.check_liquidity(daily, "0", datetime(2026, 3, 2, 14, 0), cfg)
         self.assertTrue(check.ok)
-        self.assertTrue(check.soft)
-        self.assertIn("근접완화", check.detail)
+        self.assertIn("매수 차단 없음", check.detail)
 
-    def test_liquidity_far_still_fail(self) -> None:
+    def test_liquidity_far_still_pass(self) -> None:
         cfg = {
             "min_avg_value_kospi_mil": 1500,
             "min_avg_value_kosdaq_mil": 500,
@@ -64,7 +63,8 @@ class NearMissTest(unittest.TestCase):
         }
         daily = _daily(1000, today_mil=1000)
         check = eg.check_liquidity(daily, "0", datetime(2026, 3, 2, 14, 0), cfg)
-        self.assertFalse(check.ok)
+        self.assertTrue(check.ok)
+        self.assertFalse(check.severe)
 
     def test_rr_near_miss_soft(self) -> None:
         cfg = {
