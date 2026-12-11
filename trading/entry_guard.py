@@ -546,7 +546,13 @@ def analyze_rr_levels(
     except (TypeError, ValueError):
         min_rr = 2.0
     try:
-        cost_pct = max(0.0, float(cfg.get("rr_cost_buffer_pct", 0.3)))
+        try:
+            from utils.trade_costs import roundtrip_cost_pct
+
+            _cost_default = roundtrip_cost_pct(include_slippage=True)
+        except Exception:
+            _cost_default = 0.3
+        cost_pct = max(0.0, float(cfg.get("rr_cost_buffer_pct", _cost_default)))
     except (TypeError, ValueError):
         cost_pct = 0.3
     try:
@@ -864,8 +870,7 @@ def _auto_plan(daily: pd.DataFrame | None) -> dict | None:
     return trade_plan(price_metrics(daily), volume_zones(daily)) or None
 
 
-def check_entry(
-    host: str,
+def check_entry_from_snapshot(
     code: str,
     price: int,
     qty: int,
@@ -875,35 +880,45 @@ def check_entry(
     strategy: str | None = None,
     plan: dict | None = None,
     upper: int = 0,
-    portfolio=None,
+    daily: pd.DataFrame | None = None,
+    minutes: list[dict] | None = None,
+    strength: list[float] | None = None,
+    book=None,
+    market_code: str = "",
     markets: dict | None = None,
     now: datetime | None = None,
+    fail_closed: bool = False,
+    fetch_errors: dict[str, str] | None = None,
 ) -> GuardResult:
-    """주문 직전 진입 필터. 어떤 오류도 밖으로 던지지 않는다 (조회 실패는 항목별 '확인 불가')."""
-    from api.ka10003 import fetch_trade_strength
-    from api.ka10004 import fetch_order_book
-    from api.ka10080 import fetch_today_minutes
-    from trading.market_analyzer import get_market_status
-    from trading.stock_recommender import load_daily_frame
-    from utils.stock_lookup import lookup_stock_meta
+    """브로커 중립 진입 검증 — 이미 수집한 시세 스냅샷만으로 판정 (키움 TR 미호출).
 
+    fail_closed=True 이고 일봉·호가 조회 실패/빈 응답이면 안전 차단.
+    """
     cfg = get_entry_guard()
     result = GuardResult(code, name or code, price, source)
     if not cfg.get("enabled", True):
         result.disabled = True
         return result
     now = now or datetime.now()
-    meta = _safe(lambda: lookup_stock_meta(code, host=host), default={}) or {}
-    market_code = str(meta.get("market", ""))
-    daily = _safe(load_daily_frame, host, code, 130)
-    minutes = _safe(fetch_today_minutes, host, code)
-    strength = _safe(fetch_trade_strength, host, code)
-    book = _safe(fetch_order_book, host, code)
-    if markets is None:
-        markets = _safe(get_market_status, host, default={}) or {}
+    markets = markets or {}
+    errs = fetch_errors or {}
+    if fail_closed and (
+        price <= 0
+        or "daily" in errs
+        or "orderbook" in errs
+        or daily is None
+        or (hasattr(daily, "empty") and daily.empty)
+        or book is None
+    ):
+        why = errs.get("daily") or errs.get("orderbook") or errs.get("price") or "시세 조회 실패"
+        result.checks.append(
+            GuardCheck("quote", "시세", False, f"보류(시세 조회 실패) · {why}", severe=True, hard=True)
+        )
+        return result
+
     today_codes = entries_today(now)
     amount = max(qty, 1) * price
-    no_daily = daily is None
+    no_daily = daily is None or (hasattr(daily, "empty") and daily.empty)
     atr_pct = None
     if not no_daily:
         from utils.indicators import atr_pct as _atr_pct
@@ -938,12 +953,8 @@ def check_entry(
         ("reentry", "재진입", lambda: check_reentry(code, now, cfg)),
         ("upper", "상한가", lambda: check_upper(price, upper, cfg)),
     ]
-    if source == SOURCE_MANUAL and cfg.get("manual_score_check", True):
-        # 자동 경로는 이미 종합 점수로 걸러진 후보만 오므로 수동 매수에만 계산 (종목당 약 6초)
-        checks.insert(0, ("score", "종합 점수", lambda: _manual_score(host, code, name or code, markets, cfg)))
     for key, label, fn in checks:
         if fn is None:
-            # 유동성은 매수 SKIP 에 쓰지 않음
             hard = key != "liquidity"
             result.checks.append(GuardCheck(key, label, None, "일봉 조회 실패", hard=hard))
             continue
@@ -955,6 +966,71 @@ def check_entry(
         except Exception as exc:
             result.checks.append(GuardCheck(key, label, None, f"계산 오류: {exc}", hard=True))
     soften_auto_guard(result, cfg)
+    return result
+
+
+def check_entry(
+    host: str,
+    code: str,
+    price: int,
+    qty: int,
+    *,
+    source: str,
+    name: str = "",
+    strategy: str | None = None,
+    plan: dict | None = None,
+    upper: int = 0,
+    portfolio=None,
+    markets: dict | None = None,
+    now: datetime | None = None,
+) -> GuardResult:
+    """주문 직전 진입 필터. 어떤 오류도 밖으로 던지지 않는다 (조회 실패는 항목별 '확인 불가')."""
+    from api.ka10003 import fetch_trade_strength
+    from api.ka10004 import fetch_order_book
+    from api.ka10080 import fetch_today_minutes
+    from trading.market_analyzer import get_market_status
+    from trading.stock_recommender import load_daily_frame
+    from utils.stock_lookup import lookup_stock_meta
+
+    cfg = get_entry_guard()
+    if not cfg.get("enabled", True):
+        result = GuardResult(code, name or code, price, source)
+        result.disabled = True
+        return result
+    now = now or datetime.now()
+    meta = _safe(lambda: lookup_stock_meta(code, host=host), default={}) or {}
+    market_code = str(meta.get("market", ""))
+    daily = _safe(load_daily_frame, host, code, 130)
+    minutes = _safe(fetch_today_minutes, host, code)
+    strength = _safe(fetch_trade_strength, host, code)
+    book = _safe(fetch_order_book, host, code)
+    if markets is None:
+        markets = _safe(get_market_status, host, default={}) or {}
+    result = check_entry_from_snapshot(
+        code,
+        price,
+        qty,
+        source=source,
+        name=name,
+        strategy=strategy,
+        plan=plan,
+        upper=upper,
+        daily=daily,
+        minutes=minutes,
+        strength=strength,
+        book=book,
+        market_code=market_code,
+        markets=markets,
+        now=now,
+        fail_closed=False,
+    )
+    if source == SOURCE_MANUAL and cfg.get("manual_score_check", True) and not result.disabled:
+        try:
+            score_chk = _manual_score(host, code, name or code, markets, cfg)
+        except Exception as exc:
+            score_chk = GuardCheck("score", "종합 점수", None, f"계산 오류: {exc}", hard=True)
+        result.checks.insert(0, score_chk)
+        soften_auto_guard(result, cfg)
     return result
 
 
@@ -1019,6 +1095,7 @@ def check_preflight(
                     "드리프트",
                     False,
                     f"가드시세 {guard_price:,}→{price:,}원 ({drift:.2f}% > {max_drift:g}%)",
+                    severe=True,
                 )
             )
         else:

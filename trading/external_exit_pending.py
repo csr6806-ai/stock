@@ -321,7 +321,11 @@ _BUDGET_CRITICAL = frozenset({FULL_STOP, MISSED_STOP_EXIT, FULL_TAKE})
 def apply_soft_exit_budget(
     items: list[SoftExitItem], *, cap_pct: float | None = None
 ) -> tuple[list[SoftExitItem], float, float]:
-    """WR19: 임계 우선 · 중위는 weight×ratio 누적 ≤ cap. returns (kept, used, cap)."""
+    """WR19: 임계 우선 · 중위는 weight×ratio 누적 ≤ cap. returns (kept, used, cap).
+
+    auto_sell.sell_budget_exempt_max_tier 와 동일 원칙: 절대/최후 손절·놓침청산은
+    예산 상한과 무관하게 통과하고, 그 비용은 used 에 합산해 후순위 과다 청산을 막는다.
+    """
     from utils.settings import get_portfolio_advisor
 
     cfg = get_portfolio_advisor()
@@ -335,12 +339,15 @@ def apply_soft_exit_budget(
     cap = max(0.0, float(cap_pct))
     if cap <= 0:
         return items, 0.0, cap
+    # portfolio_advisor 설정으로 긴급 예외 on/off (기본 on — auto_sell 과 정합)
+    exempt_critical = bool(cfg.get("soft_exit_budget_exempt_critical", True))
     kept: list[SoftExitItem] = []
     used = 0.0
     for it in items:
         kind = it.action_kind or ""
         cost = it.budget_weight
-        if kind in _BUDGET_CRITICAL or it.tag in ("[매도]", "[놓침청산]"):
+        is_critical = kind in _BUDGET_CRITICAL or it.tag in ("[매도]", "[놓침청산]")
+        if exempt_critical and is_critical:
             kept.append(it)
             used += cost
             continue

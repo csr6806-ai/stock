@@ -190,7 +190,15 @@ def _execute(orders: list[PendingSell]) -> None:
 
 def _return_line(h: auto_sell.Holding, opp: SellOpportunity) -> str:
     ret = opp.return_pct
-    head = f"수익률: {ret:+.1f}% ({opp.price:,}원)" if ret is not None else f"현재가: {opp.price:,}원 (평단 정보 없음)"
+    if ret is not None and opp.price and getattr(h, "avg_price", None):
+        from utils.trade_costs import net_return_pct
+
+        net = net_return_pct(h.avg_price, opp.price)
+        head = f"수익률: 명목 {ret:+.1f}% · 세후 {net:+.1f}% ({opp.price:,}원)"
+    elif ret is not None:
+        head = f"수익률: 명목 {ret:+.1f}% ({opp.price:,}원)"
+    else:
+        head = f"현재가: {opp.price:,}원 (평단 정보 없음)"
     weight = f" · 비중 {bp_text(opp.weight_bp)}" if opp.weight_bp is not None else ""
     return f"- {head} / 보유 {h.qty:,}주{weight}"
 
@@ -314,14 +322,20 @@ def format_diagnosis(result: DiagnosisResult) -> list[str]:
             _DIVIDER,
             esc(f"* 계좌: {get_trading_mode_label()} · {result.run_at:%m/%d %H:%M} · 총 {len(opps)}종목"),
             *(
-                [
-                    esc(
-                        f"* 매도예산: {result.budget_used_pct:.1f}/{result.budget_cap_pct:g}% "
-                        f"(defer {len(result.budget_deferred)}건)"
-                    )
-                ]
-                if getattr(result, "budget_cap_pct", 0) > 0
-                else []
+                [esc(result.budget_gate_report)]
+                if getattr(result, "budget_gate_report", "")
+                else (
+                    [
+                        esc(
+                            f"* 매도예산: {result.budget_used_pct:.1f}/{result.budget_cap_pct:g}% "
+                            f"(예외 {getattr(result, 'budget_exempt_n', 0)}건 · "
+                            f"분할 {len(getattr(result, 'budget_slices', []) or [])}건 · "
+                            f"defer {len(result.budget_deferred)}건)"
+                        )
+                    ]
+                    if getattr(result, "budget_cap_pct", 0) > 0
+                    else []
+                )
             ),
             esc(
                 f"* 기준: [FULL] 3/3 전량({TRIGGER}점↑/절대손절) · [2/3] 누적 "
@@ -361,7 +375,10 @@ def format_diagnosis(result: DiagnosisResult) -> list[str]:
         if result.deferred_id:
             lines += [
                 f"> 매도 대상 {len(result.pending)}건 · {result.closed}",
-                f"* 장외 진단 유예 저장 (defer id={result.deferred_id}) — 장 개시 후 잔고 재검증 → y/n 승인 대기",
+                (
+                    f"* 장외 진단 유예 저장 (defer id={result.deferred_id}) — "
+                    "장 개시 재검증(갭하락 긴급상향·상방반등 무효화·open_guard 대기) → y/n 승인"
+                ),
             ]
         else:
             lines += [
@@ -426,7 +443,14 @@ def _execution_block(ex: SellExecution) -> list[str]:
             f"* 주문: 시장가 매도 접수 (수량: {ex.qty:,}주 · 체결 {ex.fill_qty:,}주{left} · 주문번호 {ex.ord_no})"
         )
     if ex.fill_qty:
-        ret = f" (수익률: {(ex.fill_price / o.avg_price - 1) * 100:+.1f}%)" if o.avg_price else ""
+        if o.avg_price:
+            from utils.trade_costs import net_return_pct
+
+            gross = (ex.fill_price / o.avg_price - 1) * 100
+            net = net_return_pct(o.avg_price, ex.fill_price)
+            ret = f" (명목 {gross:+.1f}% · 세후 {net:+.1f}%)"
+        else:
+            ret = ""
         lines.append(f"* 최종 체결가: {ex.fill_price:,.0f}원{ret}")
     else:
         lines.append("* 최종 체결가: 체결 확인 전 (잠시 후 report 로 확인)")
@@ -459,5 +483,19 @@ def format_execution(execs: list[SellExecution]) -> str:
     for ex in execs:
         lines += ["", *_execution_block(ex)]
     if ok:
-        lines += ["", "> 수익률은 평단 대비 체결가 기준 (수수료·세금 제외)"]
+        from utils.trade_costs import format_trade_costs_report, get_trade_costs
+
+        samples = []
+        for ex in execs:
+            if ex.ok and ex.fill_qty and ex.order.avg_price:
+                samples.append((ex.order.avg_price, ex.fill_price, ex.fill_qty or 1))
+        if samples:
+            lines += ["", format_trade_costs_report(samples=samples)]
+        else:
+            c = get_trade_costs()
+            lines += [
+                "",
+                "> 수익률: 명목(체결가/평단)과 세후(수수료·거래세 차감)를 병기합니다 "
+                f"(매수 {c['buy_fee_pct']:.3f}% / 매도 {c['sell_fee_pct']:.3f}% / 거래세 {c['sell_tax_pct']:.3f}%)",
+            ]
     return "\n".join(lines)

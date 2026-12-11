@@ -24,14 +24,31 @@ class HoldingsWeightTest(unittest.TestCase):
             mock.patch.object(report, "fetch_realized_pnl", return_value=None),
             mock.patch.object(report, "_format_unsettled_section", return_value=[]),
         ):
+            # deposit 비움 → 현금 0, 계좌비중 = 보유내 비중과 동일
             text = report.build_report_message({"acnt_evlt_dtl": ROWS}, "host", deposit={})
         total = 170038 + 594352 + 1116747 + 112 * 20350  # 평가금액 없으면 현재가 × 수량
-        self.assertIn("[보유 종목 현황] (비중 높은 순)", text)
-        self.assertIn(f"1. 카카오뱅크 (A323410) [비중: {112 * 20350 / total * 100:.2f}%]", text)
-        self.assertIn(f"2. 한국가스공사 (A036460) [비중: {1116747 / total * 100:.2f}%]", text)
-        self.assertIn(f"3. 삼성에스디에스 (A018260) [비중: {594352 / total * 100:.2f}%]", text)
-        self.assertIn(f"4. 포스코퓨처엠 (A003670) [비중: {170038 / total * 100:.2f}%]", text)
-        self.assertIn("4. 포스코퓨처엠 (A003670) [비중: 4.09%]\n - 보유 수량: 1주 / 매입가: 177,900원", text)
+        self.assertIn("[보유 종목 현황] (계좌 비중 높은 순)", text)
+        self.assertIn(f"1. 카카오뱅크 (A323410) [계좌비중: {112 * 20350 / total * 100:.2f}%]", text)
+        self.assertIn(f"2. 한국가스공사 (A036460) [계좌비중: {1116747 / total * 100:.2f}%]", text)
+        self.assertIn(f"3. 삼성에스디에스 (A018260) [계좌비중: {594352 / total * 100:.2f}%]", text)
+        self.assertIn(f"4. 포스코퓨처엠 (A003670) [계좌비중: {170038 / total * 100:.2f}%]", text)
+        self.assertIn("4. 포스코퓨처엠 (A003670) [계좌비중: 4.09%]\n - 보유 수량: 1주 / 매입가: 177,900원", text)
+
+    def test_weight_includes_cash(self) -> None:
+        with (
+            mock.patch.object(report, "_account_summary_lines", return_value=[]),
+            mock.patch.object(report, "fetch_realized_pnl", return_value=None),
+            mock.patch.object(report, "_format_unsettled_section", return_value=[]),
+        ):
+            text = report.build_report_message(
+                {"acnt_evlt_dtl": ROWS, "d2_entra": "10000000"},
+                "host",
+                deposit={"entr": "10000000"},
+            )
+        stock = 170038 + 594352 + 1116747 + 112 * 20350
+        total = stock + 10_000_000
+        self.assertIn("현금잔고 비중", text)
+        self.assertIn(f"1. 카카오뱅크 (A323410) [계좌비중: {112 * 20350 / total * 100:.2f}%]", text)
 
 
 if __name__ == "__main__":

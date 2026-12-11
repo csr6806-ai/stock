@@ -113,7 +113,13 @@ class TestA15SellBudget(unittest.TestCase):
         ]  # equity ≈ 0.9M+2M+4M+3M = 9.9M
         with patch(
             "trading.auto_sell.get_auto_sell_settings",
-            return_value={"sell_budget_gate": True, "sell_budget_pct": 25},
+            return_value={
+                "sell_budget_gate": True,
+                "sell_budget_pct": 25,
+                "sell_budget_exempt_max_tier": 0,
+                "sell_budget_partial_slice": False,
+                "sell_budget_min_slice_qty": 1,
+            },
         ):
             kept, deferred, used, cap = apply_sell_pending_budget(
                 [crit, mid1, mid2], holdings

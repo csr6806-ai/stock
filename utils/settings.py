@@ -100,14 +100,40 @@ def get_jggs_stex_tp() -> str:
     return tp if tp in ("K", "A") else "A"
 
 
-def get_trailing_stop() -> tuple[float, float]:
-    """(고점대비 하락률 %, 최소 발동 수익률 %)."""
+def get_trailing_stop_settings() -> dict:
+    """트레일링 스탑 설정 (기본값 폴백 포함)."""
     settings = load_settings()
     defaults = load_json(DEFAULT_FILE).get("trailing_stop", {})
+    if not isinstance(defaults, dict):
+        defaults = {}
     block = settings.get("trailing_stop", {})
-    drawdown = float(block.get("drawdown_pct", defaults.get("drawdown_pct", 3.5)))
-    min_profit = float(block.get("min_profit_pct", defaults.get("min_profit_pct", 5.0)))
-    return drawdown, min_profit
+    if not isinstance(block, dict):
+        block = {}
+    merged = {**defaults, **block}
+    try:
+        drawdown = float(merged.get("drawdown_pct", 3.5))
+    except (TypeError, ValueError):
+        drawdown = 3.5
+    try:
+        min_profit = float(merged.get("min_profit_pct", 5.0))
+    except (TypeError, ValueError):
+        min_profit = 5.0
+    try:
+        backoff = max(0.0, float(merged.get("sell_retry_backoff_sec", 10)))
+    except (TypeError, ValueError):
+        backoff = 10.0
+    return {
+        "drawdown_pct": drawdown,
+        "min_profit_pct": min_profit,
+        "enforce_breakeven": bool(merged.get("enforce_breakeven", True)),
+        "sell_retry_backoff_sec": backoff,
+    }
+
+
+def get_trailing_stop() -> tuple[float, float]:
+    """(고점대비 하락률 %, 최소 발동 수익률 %)."""
+    s = get_trailing_stop_settings()
+    return s["drawdown_pct"], s["min_profit_pct"]
 
 
 def set_trailing_stop(drawdown_raw: str, min_profit_raw: str) -> tuple[float, float] | None:
@@ -119,7 +145,9 @@ def set_trailing_stop(drawdown_raw: str, min_profit_raw: str) -> tuple[float, fl
         return None
 
     settings = load_settings()
+    current = settings.get("trailing_stop") if isinstance(settings.get("trailing_stop"), dict) else {}
     settings["trailing_stop"] = {
+        **current,
         "drawdown_pct": drawdown,
         "min_profit_pct": min_profit,
     }
@@ -286,6 +314,12 @@ def get_auto_buy_settings() -> dict:
         "buy_stale_soften": bool(merged.get("buy_stale_soften", True)),
         "basket_skip_to_half": bool(merged.get("basket_skip_to_half", True)),
         "gemini_reject_soften": bool(merged.get("gemini_reject_soften", True)),
+        # 2·3차: 저장 타겟을 현재 여력 이하로만 하향 재클램프 (상향 금지)
+        "target_budget_reclamp": bool(merged.get("target_budget_reclamp", True)),
+        # 1R 리스크 균등 포지션 사이징
+        "risk_sizing_enabled": bool(merged.get("risk_sizing_enabled", True)),
+        "risk_per_trade_pct": max(0.0, float(merged.get("risk_per_trade_pct", 1.0))),
+        "risk_sizing_min_scale": max(0.0, min(1.0, float(merged.get("risk_sizing_min_scale", 0.3)))),
     }
 
 
@@ -422,6 +456,10 @@ def get_watch_settings() -> dict:
     hygiene = str(merged.get("hygiene", "propose") or "off").strip().lower()
     if hygiene not in ("off", "propose", "auto"):
         hygiene = "propose"
+    try:
+        stale_days = max(0, int(merged.get("hygiene_stale_days", 14)))
+    except (TypeError, ValueError):
+        stale_days = 14
     return {
         "min_score": int(merged.get("min_score", 60)),
         "top_n": max(1, int(merged.get("top_n", 3))),
@@ -430,6 +468,10 @@ def get_watch_settings() -> dict:
         "hygiene": hygiene,
         "hygiene_max_names": max(5, int(merged.get("hygiene_max_names", 40))),
         "prune_below_score": max(0, int(merged.get("prune_below_score", 40))),
+        "hygiene_protect_held": bool(merged.get("hygiene_protect_held", True)),
+        "hygiene_protect_gap_queue": bool(merged.get("hygiene_protect_gap_queue", True)),
+        "hygiene_stale_days": stale_days,
+        "hygiene_fallback_on_ai_error": bool(merged.get("hygiene_fallback_on_ai_error", True)),
     }
 
 
@@ -518,6 +560,12 @@ def get_auto_sell_settings() -> dict:
         "defer_ttl_hours": max(1, int(merged.get("defer_ttl_hours", 18))),
         "defer_rediagnose": bool(merged.get("defer_rediagnose", True)),
         "defer_invalidate_pct": max(0.0, float(merged.get("defer_invalidate_pct", 3.0))),
+        "defer_up_invalidate_pct": max(
+            0.0,
+            float(merged.get("defer_up_invalidate_pct", merged.get("defer_invalidate_pct", 3.0))),
+        ),
+        "defer_down_escalate_pct": float(merged.get("defer_down_escalate_pct", -2.0)),
+        "defer_respect_open_guard": bool(merged.get("defer_respect_open_guard", True)),
         "execute_freshness": bool(merged.get("execute_freshness", True)),
         "execute_invalidate_pct": max(
             0.0, float(merged.get("execute_invalidate_pct", merged.get("defer_invalidate_pct", 3.0)))
@@ -529,6 +577,9 @@ def get_auto_sell_settings() -> dict:
         # A15
         "sell_budget_gate": bool(merged.get("sell_budget_gate", True)),
         "sell_budget_pct": max(0.0, float(merged.get("sell_budget_pct", 40))),
+        "sell_budget_exempt_max_tier": int(merged.get("sell_budget_exempt_max_tier", 0)),
+        "sell_budget_partial_slice": bool(merged.get("sell_budget_partial_slice", True)),
+        "sell_budget_min_slice_qty": max(1, int(merged.get("sell_budget_min_slice_qty", 1))),
     }
 
 
@@ -550,6 +601,15 @@ def get_exit_policy() -> dict:
         block["tp_confirm_sec"] = max(0.0, float(block.get("tp_confirm_sec", 15)))
     except (TypeError, ValueError):
         block["tp_confirm_sec"] = 15.0
+    block["pre_tp1_protect_enabled"] = bool(block.get("pre_tp1_protect_enabled", True))
+    try:
+        block["pre_tp1_trigger_ratio"] = max(0.0, min(1.0, float(block.get("pre_tp1_trigger_ratio", 0.8))))
+    except (TypeError, ValueError):
+        block["pre_tp1_trigger_ratio"] = 0.8
+    try:
+        block["pre_tp1_stop_scale"] = max(0.0, min(1.0, float(block.get("pre_tp1_stop_scale", 0.5))))
+    except (TypeError, ValueError):
+        block["pre_tp1_stop_scale"] = 0.5
     return block
 
 
@@ -610,9 +670,15 @@ def get_entry_guard() -> dict:
     except (TypeError, ValueError):
         block["chase_hard_pct"] = 25.0
     try:
-        block["rr_cost_buffer_pct"] = max(0.0, float(block.get("rr_cost_buffer_pct", 0.3)))
+        from utils.trade_costs import roundtrip_cost_pct
+
+        _rr_default = roundtrip_cost_pct(include_slippage=True)
+    except Exception:
+        _rr_default = 0.3
+    try:
+        block["rr_cost_buffer_pct"] = max(0.0, float(block.get("rr_cost_buffer_pct", _rr_default)))
     except (TypeError, ValueError):
-        block["rr_cost_buffer_pct"] = 0.3
+        block["rr_cost_buffer_pct"] = _rr_default
     try:
         block["rr_max_atr_mult"] = max(0.0, float(block.get("rr_max_atr_mult", 4.0)))
     except (TypeError, ValueError):
@@ -635,6 +701,14 @@ def get_safety_guard() -> dict:
         block["warmup_scale"] = max(0.1, min(1.0, float(block.get("warmup_scale", 0.5))))
     except (TypeError, ValueError):
         block["warmup_scale"] = 0.5
+    try:
+        block["vi_max_daily_count"] = max(0, int(block.get("vi_max_daily_count", 2)))
+    except (TypeError, ValueError):
+        block["vi_max_daily_count"] = 2
+    try:
+        block["vi_fail_closed_surge_pct"] = float(block.get("vi_fail_closed_surge_pct", 10.0))
+    except (TypeError, ValueError):
+        block["vi_fail_closed_surge_pct"] = 10.0
     return block
 
 
@@ -742,6 +816,8 @@ def get_portfolio_advisor() -> dict:
         block["soft_exit_budget_weight_pct"] = float(block.get("soft_exit_budget_weight_pct", 35))
     except (TypeError, ValueError):
         block["soft_exit_budget_weight_pct"] = 35.0
+    # auto_sell.sell_budget_exempt_max_tier 와 동일 원칙: 긴급 손절은 예산 상한 예외
+    block["soft_exit_budget_exempt_critical"] = bool(block.get("soft_exit_budget_exempt_critical", True))
     block["soft_exit_score_gate"] = bool(block.get("soft_exit_score_gate", True))
     return block
 
@@ -804,7 +880,12 @@ def set_elevate_cycle(*, enabled: bool | None = None, interval_min: int | None =
 
 def get_kis() -> dict:
     """한국투자증권 OpenAPI (kis/ 패키지) — Rate limit·토큰 캐시 경로 등."""
-    return _merged_block("kis")
+    block = _merged_block("kis")
+    # settings.json 키 누락 시 default / 하드폴백
+    block["enforce_entry_guard"] = bool(block.get("enforce_entry_guard", True))
+    block["enforce_portfolio_risk"] = bool(block.get("enforce_portfolio_risk", True))
+    block["guard_fail_closed"] = bool(block.get("guard_fail_closed", True))
+    return block
 
 
 def get_git_sync_time() -> str:

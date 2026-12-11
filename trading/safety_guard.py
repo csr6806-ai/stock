@@ -13,7 +13,8 @@
                     (Soft 축소는 auto buy 배정·수동 buy 수량 단계에서 먼저 적용)
 
 조회 실패 정책 (fail-closed): 판정에 꼭 필요한 데이터(잔고·시황·종목 시세)를 못 받으면 차단한다.
-  예외 — VI 조회(ka10054) 실패·상한가 필드 누락은 기록만 하고 통과 (급등 항목이 같은 위험을 함께 막는다).
+  예외 — 상한가 필드 누락·VI(ka10054) 조회 실패는 평시 통과. 단 당일 등락 ≥ vi_fail_closed_surge_pct 이면
+        VI 조회 실패도 hard 차단. 당일 VI ≥ vi_max_daily_count 회면 쿨다운 후에도 신규 매수 차단.
 연동: guarded_buy() 한 곳으로 감싸 auto buy·watch buy·패닉 추매·텔레그램 buy·미체결 재주문이 모두 통과한다.
      연속 손절은 매도 경로(auto_stop·auto_sell·stls·trst)가 record_trade_result() 로 결과를 남긴다.
 로그: logs/safety_guard.log (차단 WARNING · 통과 INFO, 1MB × 5개 순환) + 콘솔.
@@ -233,11 +234,55 @@ def _today_at(hhmmss: str, now: datetime) -> datetime | None:
     return now.replace(hour=int(text[0:2]), minute=int(text[2:4]), second=int(text[4:6]), microsecond=0)
 
 
-def check_vi(events: list[dict] | None, now: datetime, cfg: dict) -> SafetyCheck:
+def check_vi(
+    events: list[dict] | None,
+    now: datetime,
+    cfg: dict,
+    *,
+    change_pct: float | None = None,
+) -> SafetyCheck:
+    """VI 쿨다운·당일 반복 발동 상한·ka10054 실패 시 급등 Fail-closed."""
     label = "VI 발동"
+    try:
+        fail_closed_pct = float(cfg.get("vi_fail_closed_surge_pct", 10.0))
+    except (TypeError, ValueError):
+        fail_closed_pct = 10.0
+    try:
+        max_daily = max(0, int(cfg.get("vi_max_daily_count", 2)))
+    except (TypeError, ValueError):
+        max_daily = 2
+
     if events is None:
+        if change_pct is not None and change_pct >= fail_closed_pct:
+            return SafetyCheck(
+                "vi",
+                label,
+                False,
+                f"ka10054 조회 실패 + 급등({change_pct:+.1f}% >= {fail_closed_pct:g}%) 안전 차단",
+                hard=True,
+            )
         return SafetyCheck("vi", label, None, "ka10054 조회 실패 — VI 확인 불가", hard=False)
-    cooldown = timedelta(minutes=float(cfg["vi_cooldown_min"]))
+
+    valid_starts: list[datetime] = []
+    for row in events:
+        start = _today_at(row.get("trde_cntr_proc_time", ""), now)
+        if start is None or start > now:
+            continue
+        valid_starts.append(start)
+    vi_count = len(valid_starts)
+    if max_daily > 0 and vi_count >= max_daily:
+        return SafetyCheck(
+            "vi",
+            label,
+            False,
+            f"당일 VI {vi_count}회 누적 (상한 {max_daily}회 도달)",
+        )
+
+    try:
+        cooldown_min = float(cfg.get("vi_cooldown_min", 10))
+    except (TypeError, ValueError):
+        cooldown_min = 10.0
+    cooldown = timedelta(minutes=cooldown_min)
     for row in events:
         start = _today_at(row.get("trde_cntr_proc_time", ""), now)
         release = _today_at(row.get("virelis_time", ""), now)
@@ -246,9 +291,10 @@ def check_vi(events: list[dict] | None, now: datetime, cfg: dict) -> SafetyCheck
         if release is None or now < release + cooldown:
             kind = str(row.get("viaplc_tp") or "VI")
             span = f"{start:%H:%M:%S}~{release:%H:%M:%S}" if release else f"{start:%H:%M:%S}~해제 전"
-            detail = f"{kind} VI {span} · 해제 후 {cooldown.seconds // 60}분 이내"
+            detail = f"{kind} VI {span} · 해제 후 {int(cooldown.total_seconds()) // 60}분 이내"
             return SafetyCheck("vi", label, False, detail)
-    return SafetyCheck("vi", label, True, f"당일 VI {len(events)}회 · 현재 미발동" if events else "당일 VI 발동 없음")
+    detail = f"당일 VI {vi_count}회 · 현재 미발동" if vi_count else "당일 VI 발동 없음"
+    return SafetyCheck("vi", label, True, detail)
 
 
 def check_portfolio_risk(portfolio: Any, code: str, amount: int, markets: dict, name: str = "") -> SafetyCheck:
@@ -517,7 +563,12 @@ def _run_checks(host: str, verdict: SafetyVerdict, cfg: dict, now: datetime, cou
         check_suspended(meta, quote["price"] if quote else None),
         check_surge(quote["change_pct"] if quote else None, cfg),
         check_upper_limit(quote["price"] if quote else None, quote["upper"] if quote else None, cfg),
-        check_vi(vi_events, now, cfg),
+        check_vi(
+            vi_events,
+            now,
+            cfg,
+            change_pct=quote["change_pct"] if quote else None,
+        ),
     ]
     verdict.checks.append(check_portfolio_risk(portfolio, code, verdict.amount, markets, verdict.name))
     if count_order:

@@ -1,4 +1,8 @@
-"""watch hygiene PRUNE 승인 (관심종목 삭제만 · 주문 없음)."""
+"""watch hygiene PRUNE 승인 (관심종목 삭제만 · 주문 없음).
+
+결과 서식은 trading.watchlist_hygiene.format_hygiene —
+분석 모드(AI / rule-fallback)·보호 제외·PRUNE 목록 포함.
+"""
 
 from __future__ import annotations
 
@@ -36,7 +40,7 @@ def handle_hygiene_confirmation(text: str, *, other_pending: bool = False) -> bo
         removed = hy.apply_prunes(pending.group, chosen)
         send_message(
             f"watch hygiene 삭제 {len(removed)}종목"
-            + (f": {', '.join(removed)}" if removed else " (이미 없음)")
+            + (f": {', '.join(removed)}" if removed else " (이미 없음 · 보호 종목 제외)")
         )
         return True
     return False

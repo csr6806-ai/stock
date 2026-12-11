@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import date
 
 from kis.kis_account import _float, _int
-from kis.kis_quote import inquire_daily_chart, inquire_investor, inquire_price
+from kis.kis_quote import (
+    inquire_asking_price,
+    inquire_daily_chart,
+    inquire_investor,
+    inquire_price,
+    inquire_time_itemchartprice,
+)
 from trading.kiwoom_tr_manager import FlowData, InvestorDay
 from trading.portfolio_manager import Portfolio, Position
 
@@ -139,3 +146,154 @@ def to_standard_flow_data(stk_cd: str, *, stk_nm: str = "", fetch: bool = True) 
         investor=investor[:60],
         errors=errors,
     )
+
+
+@dataclass
+class KisGuardSnapshot:
+    """entry_guard.check_entry_from_snapshot 입력용 KIS 시세 스냅샷."""
+
+    code: str
+    name: str = ""
+    price: int = 0
+    upper: int = 0
+    daily: object = None  # pd.DataFrame | None
+    minutes: list[dict] | None = None
+    strength: list[float] | None = None
+    book: object = None  # OrderBook | None
+    market_code: str = ""
+    errors: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def quote_failed(self) -> bool:
+        """일봉·호가 핵심 시세 실패 여부 (guard_fail_closed 용)."""
+        return "daily" in self.errors or "orderbook" in self.errors or self.price <= 0
+
+
+def _order_book_from_asking(payload: dict):
+    from api.ka10004 import OrderBook
+
+    out1 = payload.get("output1") or {}
+    if not isinstance(out1, dict):
+        out1 = {}
+    asks: list[tuple[int, int]] = []
+    bids: list[tuple[int, int]] = []
+    for i in range(1, 11):
+        ap, aq = _int(out1.get(f"askp{i}")), _int(out1.get(f"askp_rsqn{i}"))
+        bp, bq = _int(out1.get(f"bidp{i}")), _int(out1.get(f"bidp_rsqn{i}"))
+        if ap > 0:
+            asks.append((ap, aq))
+        if bp > 0:
+            bids.append((bp, bq))
+    return OrderBook(asks, bids)
+
+
+def _minutes_from_time_chart(payload: dict) -> list[dict]:
+    rows = payload.get("output2") or []
+    if isinstance(rows, dict):
+        rows = [rows]
+    out: list[dict] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        tm = str(row.get("stck_cntg_hour") or "").zfill(6)[-6:]
+        close = _int(row.get("stck_prpr"))
+        if close <= 0:
+            continue
+        out.append(
+            {
+                "tm": tm,
+                "open": _int(row.get("stck_oprc")) or close,
+                "high": _int(row.get("stck_hgpr")) or close,
+                "low": _int(row.get("stck_lwpr")) or close,
+                "close": close,
+                "volume": float(_int(row.get("cntg_vol"))),
+            }
+        )
+    out.sort(key=lambda x: x["tm"])
+    return out
+
+
+def _daily_yyyymmdd(code: str, *, rows: int = 130):
+    """키움 entry_guard 와 동일한 date=YYYYMMDD 일봉 DataFrame."""
+    import pandas as pd
+
+    from kis.kis_chart_data import load_daily_frame_kis
+
+    df = load_daily_frame_kis(code, rows=rows)
+    if df is None or getattr(df, "empty", True):
+        return None
+    out = df.copy()
+    out["date"] = out["date"].astype(str).str.replace("-", "", regex=False)
+    return out.reset_index(drop=True)
+
+
+def build_guard_snapshot(code: str, *, name: str = "") -> KisGuardSnapshot:
+    """KIS 시세·일봉·분봉·호가 → entry_guard 스냅샷. 키움 TR 호출 없음."""
+    code = str(code).strip().zfill(6)
+    snap = KisGuardSnapshot(code=code, name=name or code)
+    try:
+        from utils.stock_lookup import lookup_stock_meta
+
+        meta = lookup_stock_meta(code) or {}
+        snap.market_code = str(meta.get("market", "") or "")
+        if not snap.name or snap.name == code:
+            snap.name = str(meta.get("name") or name or code)
+    except Exception:
+        pass
+
+    try:
+        price = inquire_price(code)
+        out = price.get("output") or {}
+        if isinstance(out, dict):
+            snap.price = _int(out.get("stck_prpr"))
+            snap.upper = _int(out.get("stck_mxpr"))
+            if not snap.name or snap.name == code:
+                snap.name = str(out.get("hts_kor_isnm") or snap.name or code).strip()
+            # 일부 응답에 체결강도(cttr)가 있으면 1틱만 전달
+            cttr = _float(out.get("cttr") or out.get("t_xprt_ntby_qty"))
+            if cttr > 0:
+                snap.strength = [cttr]
+        if snap.price <= 0:
+            snap.errors["price"] = "현재가 없음"
+    except Exception as exc:
+        snap.errors["price"] = str(exc)[:120]
+
+    try:
+        daily = _daily_yyyymmdd(code)
+        if daily is None or len(daily) < 5:
+            snap.errors["daily"] = "일봉 부족/빈 응답"
+        else:
+            snap.daily = daily
+    except Exception as exc:
+        snap.errors["daily"] = str(exc)[:120]
+
+    try:
+        minute_payload = inquire_time_itemchartprice(code)
+        minutes = _minutes_from_time_chart(minute_payload)
+        snap.minutes = minutes if minutes else None
+        if not minutes:
+            snap.errors["minutes"] = "당일 분봉 없음"
+    except Exception as exc:
+        snap.errors["minutes"] = str(exc)[:120]
+        snap.minutes = None
+
+    try:
+        asking = inquire_asking_price(code)
+        book = _order_book_from_asking(asking)
+        if book.empty:
+            snap.errors["orderbook"] = "호가 잔량 없음"
+            snap.book = book
+        else:
+            snap.book = book
+    except Exception as exc:
+        snap.errors["orderbook"] = str(exc)[:120]
+        snap.book = None
+
+    return snap
+
+
+def load_kis_portfolio() -> Portfolio:
+    """한투 잔고 → 표준 Portfolio (portfolio_risk 용)."""
+    from kis.kis_account import inquire_balance_all
+
+    return to_standard_portfolio(inquire_balance_all())

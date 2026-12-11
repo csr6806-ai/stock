@@ -29,6 +29,7 @@ HISTORY_PATH = _ROOT / "logs" / "review" / "daily_briefing.jsonl"
 DEV_PROMPT_MAX = 3500
 
 IMPLEMENTED = """- 복기(복기 [일수], trading/trade_review.py): 체결 CSV FIFO 매수→매도 짝짓기 · 승률·손익비·Profit Factor · 진입 전략별 · 청산 사유별 · 베스트/워스트
+- 장마감 청산 효율 MFE/MAE: auto_stop stage0부터 high/low_water 추적 · Pre-TP1(목표폭 80% 도달 시 손절폭 ½ 상향) · 복기 수익 포획률(실현/MFE) · TP1 직전 되돌림 손절 집계
 - 주문 근거 기록(trading/trade_journal.py → logs/journal/order_journal.csv): register_order 마다 전략·사유 + 종합 점수와 구성 6항목(수급·차트·섹터·시황·유동성·재료) 개별 칸 · 수동 buy/sell 명령도 사유 기록
 - 근거 연결: 종목코드·같은 날·체결 후 120초까지 허용(근거가 주문 응답 뒤에 남아 체결보다 늦을 수 있음) · 연결률(stats.trades.reason_linked)은 저널 도입 이후 주문만 분모 · [청산 사유별] 승률·평균 보유 비교
 - 종목코드 조인: 체결 CSV 맨 끝 '종목코드' 열 · 복기는 코드 기준 FIFO·근거 연결 (예전 이름만 있는 행은 이름→코드 보완, 못 찾으면 Unknown)

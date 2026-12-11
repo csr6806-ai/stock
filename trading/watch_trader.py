@@ -162,6 +162,10 @@ def format_watch_buy_report(out: WatchBuyResult) -> str:
         lines.append(
             f"* 치명적 악재로 매수 제외 {len(result.news_blocked)}종목: {' / '.join(result.news_blocked)}"
         )
+    if result.risk_sizing_report:
+        lines += ["", result.risk_sizing_report]
+    if result.vi_guard_report:
+        lines += ["", result.vi_guard_report]
 
     if result.ranked or out.below:
         lines += ["", SEP, "[주문·후보 상세]", SEP]

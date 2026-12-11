@@ -89,6 +89,7 @@ class PendingSell:
     y_excluded: bool = False  # strict REJECT — y 전체승인에서 제외, 번호 선택만
     rank_note: str = ""  # AG6 긴급도 순위 근거
     urgency_tier: int = 4  # A4 결정론적 티어 (0=최우선)
+    escalate: bool = False  # deferred 갭 하락 긴급 상향 → 정렬 최상위
 
     @property
     def label(self) -> str:
@@ -127,8 +128,10 @@ def plan_for(h: Holding, opp: SellOpportunity) -> SellPlan:
 def urgency_tier(p: PendingSell) -> int:
     """매도 긴급 티어. 0=최우선 … 4=후순위.
 
-    0 절대/악재/최후 손절 · 1 최종 익절 · 2 전량·위험 손절 · 3 리밸런스 · 4 비중 축소 등
+    escalate(갭 하락 유예 상향) · 0 절대/악재/최후 손절 · 1 최종 익절 · 2 전량·위험 손절 · 3 리밸런스 · 4 비중 축소 등
     """
+    if getattr(p, "escalate", False):
+        return 0
     st = p.sell_type or ""
     if any(k in st for k in ("절대 손절", "개별 악재", "최후 손절")):
         return 0
@@ -148,12 +151,44 @@ def _pnl_pct(p: PendingSell) -> float:
 
 
 def sort_pending_urgency(pending: list[PendingSell]) -> list[PendingSell]:
-    """결정론적 긴급 정렬 (stable). 같은 티어 안에서는 수익률 낮은 순."""
+    """결정론적 긴급 정렬 (stable). escalate 최상위 · 같은 티어 안에서는 수익률 낮은 순."""
     indexed = list(enumerate(pending))
     for _, p in indexed:
         p.urgency_tier = urgency_tier(p)
-    indexed.sort(key=lambda t: (t[1].urgency_tier, _pnl_pct(t[1]), t[0]))
+    indexed.sort(
+        key=lambda t: (
+            0 if getattr(t[1], "escalate", False) else 1,
+            t[1].urgency_tier,
+            _pnl_pct(t[1]),
+            t[0],
+        )
+    )
     return [p for _, p in indexed]
+
+
+@dataclass
+class SellBudgetSlice:
+    """잔여 예산 분할 슬라이싱 1건."""
+
+    code: str
+    name: str
+    orig_qty: int
+    kept_qty: int
+    deferred_qty: int
+
+    @property
+    def label(self) -> str:
+        return f"{self.name}({self.code})" if self.name else self.code
+
+
+@dataclass
+class SellBudgetGateResult:
+    kept: list[PendingSell]
+    deferred: list[PendingSell]
+    used_pct: float
+    cap_pct: float
+    exempt_n: int = 0
+    slices: list[SellBudgetSlice] = field(default_factory=list)
 
 
 def apply_sell_pending_budget(
@@ -163,16 +198,40 @@ def apply_sell_pending_budget(
     equity: float | None = None,
     cap_pct: float | None = None,
 ) -> tuple[list[PendingSell], list[PendingSell], float, float]:
-    """A15: 임계 우선 · 중위 평가금액/equity ≤ cap%. returns (kept, deferred, used_pct, cap)."""
+    """A15: 긴급 티어 예외 · 후순위 잔여 예산 분할. returns (kept, deferred, used_pct, cap)."""
+    detail = apply_sell_pending_budget_detail(pending, holdings, equity=equity, cap_pct=cap_pct)
+    return detail.kept, detail.deferred, detail.used_pct, detail.cap_pct
+
+
+def apply_sell_pending_budget_detail(
+    pending: list[PendingSell],
+    holdings: list[Holding] | None = None,
+    *,
+    equity: float | None = None,
+    cap_pct: float | None = None,
+) -> SellBudgetGateResult:
+    """매도 예산 게이트 상세(예외·분할 슬라이스 메타 포함)."""
+    from dataclasses import replace
+
     cfg = get_auto_sell_settings()
     if not bool(cfg.get("sell_budget_gate", True)):
-        return list(pending), [], 0.0, 0.0
+        return SellBudgetGateResult(list(pending), [], 0.0, 0.0)
     if cap_pct is None:
         try:
             cap_pct = float(cfg.get("sell_budget_pct", 40))
         except (TypeError, ValueError):
             cap_pct = 40.0
     cap = max(0.0, float(cap_pct))
+    try:
+        exempt_max = int(cfg.get("sell_budget_exempt_max_tier", 0))
+    except (TypeError, ValueError):
+        exempt_max = 0
+    partial_slice = bool(cfg.get("sell_budget_partial_slice", True))
+    try:
+        min_slice = max(1, int(cfg.get("sell_budget_min_slice_qty", 1)))
+    except (TypeError, ValueError):
+        min_slice = 1
+
     if equity is None:
         equity = 0.0
         for h in holdings or []:
@@ -185,34 +244,85 @@ def apply_sell_pending_budget(
                 if p.price > 0 and p.held_qty > 0:
                     equity += p.price * p.held_qty
     if equity <= 0 or cap <= 0:
-        return list(pending), [], 0.0, cap
+        return SellBudgetGateResult(list(pending), [], 0.0, cap)
+
+    # 긴급도 미설정분 보정 · 정렬 보장
+    ordered = sort_pending_urgency(list(pending))
     kept: list[PendingSell] = []
     deferred: list[PendingSell] = []
+    slices: list[SellBudgetSlice] = []
     used = 0.0
-    for p in pending:
+    exempt_n = 0
+
+    for p in ordered:
         notional = max(0, int(p.qty)) * max(0, int(p.price))
-        cost_pct = notional / equity * 100.0
-        # urgency 미설정 시 산출. full(step_to 기본값)만으로 임계 취급하지 않음
-        tier = int(p.urgency_tier) if p.urgency_tier is not None else urgency_tier(p)
-        if p.urgency_tier != tier:
-            p.urgency_tier = tier
-        critical = tier <= 1 or any(
-            k in (p.sell_type or "") for k in ("절대 손절", "개별 악재", "최후 손절", "최종 익절")
-        )
-        if critical:
+        cost_pct = notional / equity * 100.0 if equity > 0 else 0.0
+        tier = urgency_tier(p)
+        p.urgency_tier = tier
+
+        # 긴급 손절 티어: 예산 상한 예외 · used 에는 반영
+        if tier <= exempt_max:
             kept.append(p)
             used += cost_pct
+            exempt_n += 1
             continue
+
         if used + cost_pct <= cap + 1e-9:
             kept.append(p)
             used += cost_pct
-        else:
-            deferred.append(p)
-            print(
-                f"[auto_sell] budget defer {p.code} need={cost_pct:.1f}% used={used:.1f}/{cap:g}%",
-                flush=True,
+            continue
+
+        remain_pct = max(0.0, cap - used)
+        if partial_slice and remain_pct > 1e-9 and int(p.price) > 0:
+            slice_qty = int(equity * remain_pct / 100.0 // int(p.price))
+            if min_slice <= slice_qty < int(p.qty):
+                kept_p = replace(p, qty=slice_qty, orig_qty=p.orig_qty or p.qty)
+                def_p = replace(p, qty=int(p.qty) - slice_qty)
+                kept.append(kept_p)
+                deferred.append(def_p)
+                used += slice_qty * int(p.price) / equity * 100.0
+                slices.append(
+                    SellBudgetSlice(p.code, p.name, int(p.qty), slice_qty, int(p.qty) - slice_qty)
+                )
+                print(
+                    f"[auto_sell] budget slice {p.code} {p.qty}->{slice_qty}주 "
+                    f"used={used:.1f}/{cap:g}%",
+                    flush=True,
+                )
+                continue
+
+        deferred.append(p)
+        print(
+            f"[auto_sell] budget defer {p.code} need={cost_pct:.1f}% used={used:.1f}/{cap:g}%",
+            flush=True,
+        )
+    return SellBudgetGateResult(kept, deferred, used, cap, exempt_n, slices)
+
+
+def format_sell_budget_gate_report(detail: SellBudgetGateResult) -> str:
+    """매도 예산 게이트 텔레그램 요약 (이모지 없음)."""
+    lines = [
+        "====================",
+        "[1] 매도 예산 게이트 및 긴급 손절 우선집행",
+        f"* 총 평가자산 대비 매도 예정: {detail.used_pct:.1f}% (상한 {detail.cap_pct:.1f}%)",
+        f"* 긴급 손절 예외 통과: {detail.exempt_n}건 (절대/최후 손절 우선 집행)",
+    ]
+    if detail.slices:
+        for s in detail.slices[:8]:
+            lines.append(
+                f"- 잔여 예산 분할 매도: {s.label} {s.orig_qty}주 -> {s.kept_qty}주 실행 / {s.deferred_qty}주 이연"
             )
-    return kept, deferred, used, cap
+    else:
+        lines.append("- 잔여 예산 분할 매도: 없음")
+    if detail.deferred and not detail.slices:
+        codes = ", ".join(f"{p.name or p.code}" for p in detail.deferred[:6])
+        more = f" 외 {len(detail.deferred) - 6}건" if len(detail.deferred) > 6 else ""
+        lines.append(f"* 전량 이연: {len(detail.deferred)}건 ({codes}{more})")
+    lines += [
+        "> 요약: 긴급 손절 차단 방지 및 잔여 매도 예산 분할 적용 완료",
+        "====================",
+    ]
+    return "\n".join(lines)
 
 
 def apply_review_to_pending(
@@ -277,6 +387,9 @@ class DiagnosisResult:
     budget_used_pct: float = 0.0  # A15
     budget_cap_pct: float = 0.0  # A15
     budget_deferred: list[PendingSell] = field(default_factory=list)  # A15
+    budget_exempt_n: int = 0  # 긴급 티어 예산 예외 통과 건수
+    budget_slices: list[SellBudgetSlice] = field(default_factory=list)
+    budget_gate_report: str = ""  # format_sell_budget_gate_report 본문
 
 
 @dataclass
@@ -514,13 +627,17 @@ def run_diagnosis(
                 print(f"[auto_sell] sell-rank SKIP: {exc}", flush=True)
             if get_auto_sell_settings().get("urgency_sort", True):
                 result.pending = sort_pending_urgency(result.pending)
-            # A15: 중위 매도 승인 예산
+            # A15: 긴급 티어 예외 · 후순위 잔여 예산 분할
             try:
-                kept, deferred, used, cap = apply_sell_pending_budget(result.pending, holdings)
-                result.pending = kept
-                result.budget_deferred = deferred
-                result.budget_used_pct = used
-                result.budget_cap_pct = cap
+                gate = apply_sell_pending_budget_detail(result.pending, holdings)
+                result.pending = gate.kept
+                result.budget_deferred = gate.deferred
+                result.budget_used_pct = gate.used_pct
+                result.budget_cap_pct = gate.cap_pct
+                result.budget_exempt_n = gate.exempt_n
+                result.budget_slices = list(gate.slices)
+                if gate.cap_pct > 0 and (gate.exempt_n or gate.slices or gate.deferred or gate.kept):
+                    result.budget_gate_report = format_sell_budget_gate_report(gate)
             except Exception as exc:
                 print(f"[auto_sell] sell budget: {exc}", flush=True)
             if result.pending:

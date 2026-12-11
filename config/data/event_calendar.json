@@ -1,53 +1,43 @@
 {
   "036460": [
     {
-      "event_type": "PARTNERSHIP",
-      "title": "산업부 산하 공공기관 국산 AI칩 우선구매 협약",
-      "date": "2026-11-01",
-      "status": "UPCOMING",
+      "event_type": "OTHER",
+      "title": "타인에 대한 채무보증 결정",
+      "date": "2026-12-07",
+      "status": "RELEASED",
       "source": "ai",
-      "seen": "2026-10-23",
-      "date_text": "내달",
+      "seen": "2026-12-09",
+      "date_text": "12/07",
+      "anticipated": false
+    },
+    {
+      "event_type": "CONTRACT",
+      "title": "리스크제로, 한국석유공사 ‘KNOC 스마트 안전관리 통합시스템 2단계..",
+      "date": "2026-12-10",
+      "status": "RELEASED",
+      "source": "regex",
+      "seen": "2026-12-11",
+      "date_text": "",
       "anticipated": false
     },
     {
       "event_type": "EARNINGS",
-      "title": "3분기 실적 발표",
-      "date": "2026-11-10",
-      "status": "UPCOMING",
-      "source": "ai",
-      "seen": "2026-10-21",
-      "date_text": "11월 초",
+      "title": "한국가스공사(주) 영업(잠정)실적(공정공시)",
+      "date": "2026-12-10",
+      "status": "RELEASED",
+      "source": "disclosure",
+      "seen": "2026-12-11",
+      "date_text": "",
       "anticipated": false
     },
     {
-      "event_type": "EARNINGS",
-      "title": "2026년 3분기 잠정 실적 발표",
-      "date": "2026-11-13",
+      "event_type": "OTHER",
+      "title": "수출입은행 2조원 금융 지원 협약 체결",
+      "date": "2026-12-23",
       "status": "UPCOMING",
       "source": "ai",
-      "seen": "2026-11-05",
-      "date_text": "11월 중순 예정",
-      "anticipated": false
-    },
-    {
-      "event_type": "EARNINGS",
-      "title": "2026년 3분기 실적 발표",
-      "date": "2026-11-14",
-      "status": "UPCOMING",
-      "source": "ai",
-      "seen": "2026-10-22",
-      "date_text": "11월 중순",
-      "anticipated": false
-    },
-    {
-      "event_type": "LEGAL",
-      "title": "가스배관위원회 공식 출범",
-      "date": "2026-11-27",
-      "status": "UPCOMING",
-      "source": "ai",
-      "seen": "2026-11-05",
-      "date_text": "27일",
+      "seen": "2026-12-11",
+      "date_text": "오는 23일",
       "anticipated": false
     },
     {
@@ -135,13 +125,43 @@
   ],
   "323410": [
     {
-      "event_type": "OTHER",
-      "title": "MMA 2026 티켓 예매 시작",
-      "date": "2026-10-19",
+      "event_type": "DIVIDEND",
+      "title": "주주명부폐쇄 기준일 설정",
+      "date": "2026-12-09",
       "status": "RELEASED",
       "source": "ai",
-      "seen": "2026-10-20",
-      "date_text": "19일",
+      "seen": "2026-12-10",
+      "date_text": "12/09 공시",
+      "anticipated": false
+    },
+    {
+      "event_type": "OTHER",
+      "title": "세이프박스 서비스 개편 시행",
+      "date": "2026-12-10",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-09",
+      "date_text": "10일",
+      "anticipated": false
+    },
+    {
+      "event_type": "DIVIDEND",
+      "title": "배당 및 주총 권리 확정 기준일",
+      "date": "2026-12-31",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-11",
+      "date_text": "12월 31일",
+      "anticipated": false
+    },
+    {
+      "event_type": "GOVERNANCE",
+      "title": "주주명부폐쇄 기준일",
+      "date": "2026-12-31",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-11",
+      "date_text": "12월 31일",
       "anticipated": false
     }
   ],
@@ -296,22 +316,82 @@
   "020560": [
     {
       "event_type": "MA",
-      "title": "매매거래정지 (합병)",
+      "title": "합병에 따른 매매거래정지 시작",
       "date": "2026-12-07",
       "status": "RELEASED",
       "source": "ai",
-      "seen": "2026-12-08",
-      "date_text": "12/07",
+      "seen": "2026-12-10",
+      "date_text": "12월 07일",
       "anticipated": true
     },
     {
       "event_type": "MA",
-      "title": "대한항공-아시아나항공 합병기일",
-      "date": "2026-12-17",
+      "title": "[르포] 무인기 만들고 전투기 고치고…대한항공 부산 테크센터 가보니",
+      "date": "2026-12-11",
+      "status": "RELEASED",
+      "source": "regex",
+      "seen": "2026-12-11",
+      "date_text": "",
+      "anticipated": false
+    },
+    {
+      "event_type": "GOVERNANCE",
+      "title": "아시아나항공 독자 운항 종료",
+      "date": "2026-12-16",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-09",
+      "date_text": "16일 밤",
+      "anticipated": false
+    },
+    {
+      "event_type": "MA",
+      "title": "아시아나항공 마지막 비행 운항 완료 예정",
+      "date": "2026-12-16",
       "status": "UPCOMING",
       "source": "ai",
       "seen": "2026-12-08",
+      "date_text": "16일",
+      "anticipated": false
+    },
+    {
+      "event_type": "OTHER",
+      "title": "아시아나항공 마지막 운항",
+      "date": "2026-12-16",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-09",
+      "date_text": "16일",
+      "anticipated": false
+    },
+    {
+      "event_type": "GOVERNANCE",
+      "title": "대한항공-아시아나항공 통합 출범",
+      "date": "2026-12-17",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-09",
       "date_text": "17일",
+      "anticipated": false
+    },
+    {
+      "event_type": "MA",
+      "title": "대한항공-아시아나항공 통합 일자",
+      "date": "2026-12-17",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-11",
+      "date_text": "오는 17일",
+      "anticipated": false
+    },
+    {
+      "event_type": "MA",
+      "title": "대한항공-아시아나 통합 출범",
+      "date": "2026-12-18",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-11",
+      "date_text": "일주일 앞둔",
       "anticipated": false
     }
   ],
@@ -329,13 +409,63 @@
   ],
   "293490": [
     {
-      "event_type": "PIPELINE",
-      "title": "패스 오브 엑자일 2 1.0 정식 출시 및 무료 전환",
+      "event_type": "OTHER",
+      "title": "오딘 신규 클래스 듀얼 슈터 업데이트",
+      "date": "2026-12-07",
+      "status": "RELEASED",
+      "source": "ai",
+      "seen": "2026-12-09",
+      "date_text": "7일 사전등록 시작",
+      "anticipated": false
+    },
+    {
+      "event_type": "OTHER",
+      "title": "긱스 2026 대학 연합 콘텐츠 전시",
+      "date": "2026-12-11",
+      "status": "TODAY",
+      "source": "ai",
+      "seen": "2026-12-11",
+      "date_text": "11일 오전 10시",
+      "anticipated": false
+    },
+    {
+      "event_type": "PARTNERSHIP",
+      "title": "긱스 2026 전시 및 어워드",
+      "date": "2026-12-11",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-10",
+      "date_text": "11일",
+      "anticipated": false
+    },
+    {
+      "event_type": "CONTRACT",
+      "title": "패스 오브 엑자일2 정식 출시",
       "date": "2026-12-12",
       "status": "UPCOMING",
       "source": "ai",
       "seen": "2026-12-08",
-      "date_text": "오는 12일",
+      "date_text": "오는 12일 정식 출시",
+      "anticipated": false
+    },
+    {
+      "event_type": "OTHER",
+      "title": "패스 오브 엑자일 2 정식 출시",
+      "date": "2026-12-12",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-11",
+      "date_text": "12일 4시",
+      "anticipated": false
+    },
+    {
+      "event_type": "PIPELINE",
+      "title": "패스 오브 엑자일 2 정식 출시",
+      "date": "2026-12-12",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-11",
+      "date_text": "12일",
       "anticipated": false
     },
     {
@@ -347,16 +477,56 @@
       "seen": "2026-12-07",
       "date_text": "12월 15일까지",
       "anticipated": false
+    },
+    {
+      "event_type": "PIPELINE",
+      "title": "아키에이지 S 코어테스트",
+      "date": "2027-01-01",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-10",
+      "date_text": "내년 1월",
+      "anticipated": false
     }
   ],
   "326030": [
+    {
+      "event_type": "PARTNERSHIP",
+      "title": "JP모건 헬스케어 콘퍼런스",
+      "date": "2027-01-01",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-10",
+      "date_text": "내년 1월",
+      "anticipated": false
+    },
+    {
+      "event_type": "PIPELINE",
+      "title": "AI 뇌파 측정 웨어러블 공개",
+      "date": "2027-01-01",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-09",
+      "date_text": "내년 초",
+      "anticipated": false
+    },
+    {
+      "event_type": "ANALYST",
+      "title": "한경 바이오인사이트포럼 2027",
+      "date": "2027-02-24",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-09",
+      "date_text": "내년 2월 24~26일",
+      "anticipated": false
+    },
     {
       "event_type": "OTHER",
       "title": "한경 바이오인사이트포럼 2027",
       "date": "2027-02-24",
       "status": "UPCOMING",
       "source": "ai",
-      "seen": "2026-12-08",
+      "seen": "2026-12-10",
       "date_text": "내년 2월 24~26일",
       "anticipated": false
     }
@@ -382,6 +552,220 @@
       "source": "ai",
       "seen": "2026-12-08",
       "date_text": "지난 5일",
+      "anticipated": false
+    },
+    {
+      "event_type": "ANALYST",
+      "title": "기업설명회(IR) 개최",
+      "date": "2026-12-08",
+      "status": "RELEASED",
+      "source": "ai",
+      "seen": "2026-12-11",
+      "date_text": "12/08",
+      "anticipated": false
+    },
+    {
+      "event_type": "OTHER",
+      "title": "기업설명회(IR) 개최",
+      "date": "2026-12-08",
+      "status": "RELEASED",
+      "source": "ai",
+      "seen": "2026-12-10",
+      "date_text": "12월 8일",
+      "anticipated": false
+    },
+    {
+      "event_type": "GOVERNANCE",
+      "title": "자회사 YG플러스 임시주주총회",
+      "date": "2026-12-28",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-11",
+      "date_text": "오는 28일",
+      "anticipated": false
+    },
+    {
+      "event_type": "DIVIDEND",
+      "title": "배당 기준일",
+      "date": "2026-12-31",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-11",
+      "date_text": "12월 31일",
+      "anticipated": false
+    }
+  ],
+  "373220": [
+    {
+      "event_type": "INDUSTRY",
+      "title": "전 세계 공장 정상화 예정",
+      "date": "2026-12-09",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-08",
+      "date_text": "9일 정상화",
+      "anticipated": false
+    },
+    {
+      "event_type": "LEGAL",
+      "title": "전 세계 생산공장 재가동 완료 예정",
+      "date": "2026-12-09",
+      "status": "TODAY",
+      "source": "ai",
+      "seen": "2026-12-09",
+      "date_text": "9일 오후",
+      "anticipated": false
+    },
+    {
+      "event_type": "OTHER",
+      "title": "전 세계 생산 라인 재가동 및 정상화 예정",
+      "date": "2026-12-09",
+      "status": "TODAY",
+      "source": "ai",
+      "seen": "2026-12-09",
+      "date_text": "이르면 오늘",
+      "anticipated": false
+    }
+  ],
+  "010140": [
+    {
+      "event_type": "CONTRACT",
+      "title": "한화오션, LNG운반선 10척 3.2조원에 수주…'창사 최대' 단일계약",
+      "date": "2026-12-09",
+      "status": "RELEASED",
+      "source": "regex",
+      "seen": "2026-12-10",
+      "date_text": "",
+      "anticipated": false
+    },
+    {
+      "event_type": "CONTRACT",
+      "title": "한화오션, FSRU 수주..이틀 새 3조7000억 채웠다",
+      "date": "2026-12-10",
+      "status": "RELEASED",
+      "source": "regex",
+      "seen": "2026-12-11",
+      "date_text": "",
+      "anticipated": false
+    },
+    {
+      "event_type": "CAPEX",
+      "title": "부유식 데이터센터(FDC) 상업화 목표",
+      "date": "2028-06-30",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-09",
+      "date_text": "2028년 상반기",
+      "anticipated": false
+    }
+  ],
+  "051910": [
+    {
+      "event_type": "CONTRACT",
+      "title": "심혈관 치료제 콩코르 독점 판매 개시",
+      "date": "2027-01-01",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-09",
+      "date_text": "내년 1월",
+      "anticipated": false
+    }
+  ],
+  "009830": [
+    {
+      "event_type": "INDUSTRY",
+      "title": "여수 1호 프로젝트 참여 4사 이사회",
+      "date": "2026-12-10",
+      "status": "TODAY",
+      "source": "ai",
+      "seen": "2026-12-10",
+      "date_text": "10일",
+      "anticipated": false
+    },
+    {
+      "event_type": "MA",
+      "title": "여수 석유화학 재편 4사 이사회 개최",
+      "date": "2026-12-10",
+      "status": "TODAY",
+      "source": "ai",
+      "seen": "2026-12-10",
+      "date_text": "10일",
+      "anticipated": false
+    },
+    {
+      "event_type": "MA",
+      "title": "여수 석유화학 통합법인 출범 절차 돌입",
+      "date": "2026-12-11",
+      "status": "TODAY",
+      "source": "ai",
+      "seen": "2026-12-11",
+      "date_text": "11일",
+      "anticipated": false
+    },
+    {
+      "event_type": "MA",
+      "title": "여수 석유화학 통합법인 설립",
+      "date": "2026-12-18",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-10",
+      "date_text": "오는 18일",
+      "anticipated": false
+    }
+  ],
+  "207940": [
+    {
+      "event_type": "PARTNERSHIP",
+      "title": "JP모건 헬스케어 콘퍼런스",
+      "date": "2027-01-01",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-10",
+      "date_text": "내년 1월",
+      "anticipated": false
+    }
+  ],
+  "328130": [
+    {
+      "event_type": "PIPELINE",
+      "title": "FDA 허가 결정",
+      "date": "2027-06-30",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-10",
+      "date_text": "내년 허가 목표",
+      "anticipated": false
+    },
+    {
+      "event_type": "PIPELINE",
+      "title": "유방암 예측 AI FDA 허가 목표",
+      "date": "2027-12-31",
+      "status": "UPCOMING",
+      "source": "ai",
+      "seen": "2026-12-11",
+      "date_text": "2027년",
+      "anticipated": false
+    }
+  ],
+  "293940": [
+    {
+      "event_type": "GOVERNANCE",
+      "title": "정기주주총회",
+      "date": "2026-12-08",
+      "status": "RELEASED",
+      "source": "ai",
+      "seen": "2026-12-11",
+      "date_text": "12월 8일",
+      "anticipated": false
+    },
+    {
+      "event_type": "DIVIDEND",
+      "title": "배당락일",
+      "date": "2026-12-11",
+      "status": "TODAY",
+      "source": "ai",
+      "seen": "2026-12-11",
+      "date_text": "12월 11일",
       "anticipated": false
     }
   ]

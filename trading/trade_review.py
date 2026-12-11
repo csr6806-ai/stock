@@ -2,6 +2,7 @@
 
   [1] 기대값 복기   : 진입 종합 점수 구간(70~79·80~89·90+)·시황 국면별 기대값(승률×평균수익−패율×|평균손실|)
                      · 셀온(재료 소멸) 분할 청산 건수·평균 방어 수익률 · 음수 구간은 진입 하한 상향 권고.
+  [1] 청산 효율 MFE/MAE : auto_stop 청산 사유의 MFE·MAE·수익 포획률 · Pre-TP1 직전 되돌림 손절 집계.
   [전략·매매 복기] : 체결 CSV(logs/YYYYMMDD_{모드}.csv)를 종목별 선입선출(FIFO)로 매수 → 매도를 짝지어
                      청산 건마다 진입·청산 가격, 손익, 보유 기간, 진입 전략·근거, 청산 사유를 만든다.
                      승률 · 손익비(평균 수익 ÷ 평균 손실) · Profit Factor(총수익 ÷ 총손실) · 전략별 · 청산 사유별 · 베스트/워스트.
@@ -59,6 +60,9 @@ CORR_HINT_MIN_SAMPLES = 10  # 이 미만이면 리포트에 참고용 경고
 UNKNOWN_CODE = "Unknown"
 SELL_ACTIONS = ("전량 손절", "전량 익절", "비중 축소")  # 부분 매도는 '부분 매도 50%' 처럼 비율이 붙어 접두로 판별
 _TOTAL_IN_REASON = re.compile(r"종합 (\d+)점")
+_MFE_IN_REASON = re.compile(r"MFE\s*([+-]?\d+(?:\.\d+)?)\s*%", re.I)
+_MAE_IN_REASON = re.compile(r"MAE\s*([+-]?\d+(?:\.\d+)?)\s*%", re.I)
+_PRE_TP1_IN_REASON = re.compile(r"Pre[\s\-]?TP1", re.I)
 JOURNAL_GRACE_SEC = 120  # 주문 근거가 체결 감지보다 늦게 기록돼도 같은 주문으로 인정하는 시간
 SMART_MONEY_MAX_CODES = 20  # 복기 1회에 주포 수급을 조회할 최대 종목 수 (최근 청산 종목 우선, 종목당 ka10059 금액·수량)
 SMART_MONEY_ROW_MARGIN = 5  # 평일 수로 어림한 필요 거래일에 더하는 여유분
@@ -184,6 +188,9 @@ class RoundTrip:
     entry_linked: bool = False  # 진입 주문 근거 행을 찾음
     exit_linked: bool = False  # 청산 주문 근거 행을 찾음
     sector_name: str = ""  # sector_map · 종목 메타 업종명 (복기 [11])
+    mfe_pct: float | None = None  # 보유 중 최대 유리 변동폭(%) · exit_reason 파싱
+    mae_pct: float | None = None  # 보유 중 최대 불리 변동폭(%)
+    pre_tp1_armed: bool = False  # Pre-TP1 방어 발동 기록
 
     @property
     def price_drift_pct(self) -> float | None:
@@ -198,12 +205,26 @@ class RoundTrip:
         return (self.entry_price / avg - 1) * 100 if avg else None
 
     @property
-    def pnl(self) -> float:
+    def gross_pnl(self) -> float:
         return (self.exit_price - self.entry_price) * self.qty
 
     @property
-    def pnl_pct(self) -> float:
+    def gross_pnl_pct(self) -> float:
         return (self.exit_price / self.entry_price - 1) * 100 if self.entry_price else 0.0
+
+    @property
+    def pnl(self) -> float:
+        """세후 원화 순손익 (수수료·거래세 차감)."""
+        from utils.trade_costs import net_pnl_won
+
+        return float(net_pnl_won(self.entry_price, self.exit_price, self.qty))
+
+    @property
+    def pnl_pct(self) -> float:
+        """세후 순수익률 % — 기대값·승률 집계 기준."""
+        from utils.trade_costs import net_return_pct
+
+        return net_return_pct(self.entry_price, self.exit_price) if self.entry_price else 0.0
 
     @property
     def hold_days(self) -> float:
@@ -217,6 +238,16 @@ class RoundTrip:
         if self.exit_strategy == "auto_stop" and self.exit_reason:
             return f"자동 청산 · {self.exit_reason.split(' · ')[0]}"
         return strategy_label(self.exit_strategy)
+
+    @property
+    def capture_ratio(self) -> float:
+        """수익 포획률 = 실현수익률 / MFE. MFE <= 0 이면 0.0."""
+        from trading.auto_stop import capture_ratio as _cap
+
+        mfe = self.mfe_pct if self.mfe_pct is not None else parse_mfe_pct(self.exit_reason)
+        if mfe is None:
+            return 0.0
+        return _cap(self.pnl_pct, mfe)
 
 
 @dataclass
@@ -819,34 +850,167 @@ def expectancy_by_regime(trips: list[RoundTrip]) -> list[tuple[str, TripStats | 
     return out
 
 
-def format_expectancy_block(review: TradeReview) -> list[str]:
-    """스코어 구간·국면별 기대값 + 셀온 분할 청산 요약."""
-    from trading.report_format import SEP, section_title
+def parse_mfe_pct(reason: str) -> float | None:
+    m = _MFE_IN_REASON.search(reason or "")
+    return float(m.group(1)) if m else None
 
-    lines = [*section_title(1, "스코어 구간별 기대값 복기")]
+
+def parse_mae_pct(reason: str) -> float | None:
+    m = _MAE_IN_REASON.search(reason or "")
+    return float(m.group(1)) if m else None
+
+
+def parse_pre_tp1_armed(reason: str) -> bool:
+    return bool(_PRE_TP1_IN_REASON.search(reason or ""))
+
+
+def attach_mfe_mae(review: TradeReview) -> int:
+    """청산 사유에서 MFE/MAE/PreTP1 를 RoundTrip 에 채운다. 반환: 채운 건수."""
+    n = 0
+    for t in review.trips:
+        mfe = parse_mfe_pct(t.exit_reason)
+        mae = parse_mae_pct(t.exit_reason)
+        if mfe is not None:
+            t.mfe_pct = mfe
+        if mae is not None:
+            t.mae_pct = mae
+        t.pre_tp1_armed = parse_pre_tp1_armed(t.exit_reason)
+        if mfe is not None or mae is not None:
+            n += 1
+    return n
+
+
+@dataclass
+class MfeMaeStats:
+    n: int = 0
+    avg_mfe: float = 0.0
+    avg_mae: float = 0.0
+    avg_capture_pct: float = 0.0  # 평균 포획률 × 100
+    pre_tp1_armed: int = 0
+    pre_tp1_giveback: int = 0  # TP1 직전 되돌림 후 손실 청산
+
+
+def mfe_mae_stats(trips: list[RoundTrip], *, cfg: dict | None = None) -> MfeMaeStats | None:
+    """MFE가 기록된 청산 건 집계. 없으면 None."""
+    from utils.settings import get_exit_policy
+
+    rows = []
+    for t in trips:
+        mfe = t.mfe_pct if t.mfe_pct is not None else parse_mfe_pct(t.exit_reason)
+        mae = t.mae_pct if t.mae_pct is not None else parse_mae_pct(t.exit_reason)
+        armed = t.pre_tp1_armed or parse_pre_tp1_armed(t.exit_reason)
+        if mfe is None and mae is None and not armed:
+            continue
+        rows.append((t, mfe, mae, armed))
+    if not rows:
+        return None
+    ep = cfg if cfg is not None else get_exit_policy()
+    try:
+        tp1_floor = float(ep.get("tp1_min_pct", 3.0))
+    except (TypeError, ValueError):
+        tp1_floor = 3.0
+    try:
+        trigger = float(ep.get("pre_tp1_trigger_ratio", 0.8))
+    except (TypeError, ValueError):
+        trigger = 0.8
+    threshold = tp1_floor * trigger
+    mfes = [m for _, m, _, _ in rows if m is not None]
+    maes = [a for _, _, a, _ in rows if a is not None]
+    caps = []
+    giveback = 0
+    armed_n = 0
+    for t, mfe, _mae, armed in rows:
+        if armed:
+            armed_n += 1
+        if mfe is not None:
+            from trading.auto_stop import capture_ratio as _cap
+
+            caps.append(_cap(t.pnl_pct, mfe) * 100.0)
+            if mfe + 1e-9 >= threshold and t.pnl_pct < 0:
+                giveback += 1
+    return MfeMaeStats(
+        n=len(rows),
+        avg_mfe=(sum(mfes) / len(mfes)) if mfes else 0.0,
+        avg_mae=(sum(maes) / len(maes)) if maes else 0.0,
+        avg_capture_pct=(sum(caps) / len(caps)) if caps else 0.0,
+        pre_tp1_armed=armed_n,
+        pre_tp1_giveback=giveback,
+    )
+
+
+def format_mfe_mae_block(review: TradeReview) -> list[str]:
+    """장마감 청산 효율 및 MFE/MAE 복기 (이모지 없음)."""
+    from trading.report_format import SEP
+
+    attach_mfe_mae(review)
+    stats = mfe_mae_stats(review.trips)
+    lines = [
+        "====================",
+        "[1] 장마감 청산 효율 및 MFE/MAE 복기",
+    ]
+    if stats is None:
+        lines += [
+            "* 청산 건수: 0건 (평균 MFE - / 평균 MAE -)",
+            "* 수익 포획률: 평균 - (실현수익률 / MFE · 기록 없음)",
+            "- Pre-TP1 방어 발동: 0건 (TP1 직전 되돌림 손절 0건)",
+            "> 요약: auto_stop 청산 사유에 MFE/MAE 기록이 아직 없습니다",
+            "====================",
+        ]
+        return lines
+    hint = ""
+    if stats.pre_tp1_giveback > 0:
+        hint = (
+            f" · tp1_atr_mult 하향 또는 pre_tp1_trigger_ratio 조정 권고"
+            f" (되돌림 손실 {stats.pre_tp1_giveback}건)"
+        )
+    lines += [
+        f"* 청산 건수: {stats.n}건 (평균 MFE {stats.avg_mfe:+.2f}% / 평균 MAE {stats.avg_mae:+.2f}%)",
+        f"* 수익 포획률: 평균 {stats.avg_capture_pct:.1f}% (실현수익률 / MFE)",
+        (
+            f"- Pre-TP1 방어 발동: {stats.pre_tp1_armed}건 "
+            f"(TP1 직전 되돌림 손절 {stats.pre_tp1_giveback}건)"
+        ),
+        f"> 요약: TP1 직전 반납 방어 적용 및 청산 효율 집계 완료{hint}",
+        "====================",
+    ]
+    lines.append(SEP)
+    return lines
+
+
+def format_expectancy_block(review: TradeReview) -> list[str]:
+    """스코어 구간·국면별 기대값 + 셀온 분할 청산 요약 (세후 기준)."""
+    from trading.report_format import SEP, section_title
+    from utils.trade_costs import format_trade_costs_report
+
+    lines = [*section_title(1, "스코어 구간별 기대값 복기 (세후)")]
     son = [t for t in review.trips if is_sell_on_news_exit(t)]
     if son:
         avg = sum(t.pnl_pct for t in son) / len(son)
-        lines.append(f"* 셀온 분할 청산: {len(son)}건 (평균 방어 수익률 {avg:+.2f}%)")
+        lines.append(f"* 셀온 분할 청산: {len(son)}건 (평균 세후 방어 수익률 {avg:+.2f}%)")
     else:
         lines.append("* 셀온 분할 청산: 0건 (해당 기간 재료 소멸 청산 없음)")
     for label, stats, exp in expectancy_score_bands(review.trips):
         if exp is None:
-            lines.append(f"- {label} 구간 기대값: - (표본 0 · 폴백)")
+            lines.append(f"- {label} 구간 기대값(세후): - (표본 0 · 폴백)")
             continue
         hint = " (진입 하한 상향 권고)" if exp < 0 else ""
         n = stats.n if stats else 0
-        lines.append(f"- {label} 구간 기대값: {exp:+.2f}%{hint}" + (f" · n={n}" if n else ""))
+        lines.append(
+            f"- {label} 구간 기대값(세후): {exp:+.2f}%{hint}" + (f" · n={n}" if n else "")
+        )
     regime_lines = []
     for label, stats, exp in expectancy_by_regime(review.trips):
         if exp is None:
             continue
         regime_lines.append(f"  · {label}: {exp:+.2f}% (n={stats.n})")
     if regime_lines:
-        lines.append("* 시황 국면별 기대값:")
+        lines.append("* 시황 국면별 기대값(세후):")
         lines.extend(regime_lines)
-    lines.append("> 요약: 재료 소멸 분할 청산 연동 및 구간별 기대값 분석 완료")
+    lines.append("> 요약: 재료 소멸 분할 청산 연동 및 구간별 세후 기대값 분석 완료")
     lines.append(SEP)
+    cost_block = format_trade_costs_report(review.trips)
+    if cost_block:
+        lines += ["", cost_block]
     return lines
 
 
@@ -1184,7 +1348,14 @@ def format_review_report(review: TradeReview, signals: list[dict], *, returns_no
     from utils.trade_log_paths import mode_label_from_tag
 
     days = (review.end - review.start).days + 1
-    lines = [*format_expectancy_block(review), "", *format_score_analysis(review), ""]
+    lines = [
+        *format_mfe_mae_block(review),
+        "",
+        *format_expectancy_block(review),
+        "",
+        *format_score_analysis(review),
+        "",
+    ]
     lines += section_title(2, f"매매 복기 (최근 {days}일 · {mode_label_from_tag(review.mode_tag)})")
     stats = trip_stats(review.trips)
     lines.append(

@@ -145,6 +145,7 @@ class DeferRediagnoseTest(unittest.TestCase):
         held = [Holding("005930", "삼성전자", 10, 73500, 70000)]
         with (
             mock.patch.object(ds, "_note_signal") as note,
+            mock.patch("trading.exit_policy.in_open_guard", return_value=False),
             mock.patch("trading.auto_sell.has_pending", return_value=False),
             mock.patch("trading.auto_sell.fetch_holdings", return_value=held),
             mock.patch("trading.auto_sell.clear_pending"),
@@ -170,6 +171,7 @@ class DeferRediagnoseTest(unittest.TestCase):
 
         with (
             mock.patch.object(ds, "_note_signal"),
+            mock.patch("trading.exit_policy.in_open_guard", return_value=False),
             mock.patch("trading.auto_sell.has_pending", return_value=False),
             mock.patch("trading.auto_sell.fetch_holdings", return_value=held),
             mock.patch("trading.auto_sell.run_diagnosis", return_value=result) as diag,

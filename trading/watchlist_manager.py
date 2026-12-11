@@ -43,6 +43,23 @@ class WatchItem:
         return f"{self.name}({self.code})" if self.name else self.code
 
 
+def days_since_added(item: WatchItem, *, now: datetime | None = None) -> int:
+    """편입 후 경과일. added_at 누락·파싱 실패 시 0."""
+    raw = str(getattr(item, "added_at", "") or "").strip()
+    if not raw:
+        return 0
+    now = now or datetime.now()
+    try:
+        # ISO (2026-10-14T10:20:00) 또는 날짜만
+        dt = datetime.fromisoformat(raw[:19])
+    except ValueError:
+        try:
+            dt = datetime.strptime(raw[:10], "%Y-%m-%d")
+        except ValueError:
+            return 0
+    return max(0, (now.date() - dt.date()).days)
+
+
 @dataclass
 class Quote:
     item: WatchItem

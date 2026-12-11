@@ -97,6 +97,77 @@ def stop_pct(atr_pct: float, cfg: dict | None = None) -> float:
     return _clamp(float(c["stop_atr_mult"]) * atr_pct, float(c["stop_min_pct"]), float(c["stop_max_pct"]))
 
 
+def calc_risk_capped_alloc(
+    base_alloc: int,
+    budget: int,
+    stop_pct_val: float,
+    cfg: dict | None = None,
+) -> tuple[int, str]:
+    """1R 리스크 상한으로 매수 배정액을 캡핑. returns (capped_alloc, note).
+
+    max_risk_won = budget × risk_per_trade_pct%
+    risk_cap_alloc = max_risk_won ÷ (stop_pct_abs / 100)
+    capped = min(base_alloc, max(base_alloc × min_scale, risk_cap_alloc))
+    stop_pct ≤ 0 이면 exit_policy.stop_min_pct 폴백.
+    """
+    from utils.settings import get_auto_buy_settings
+
+    buy_cfg = {**get_auto_buy_settings(), **(cfg or {})}
+    if not bool(buy_cfg.get("risk_sizing_enabled", True)):
+        return int(base_alloc), ""
+    base = max(0, int(base_alloc))
+    bud = max(0, int(budget))
+    if base <= 0 or bud <= 0:
+        return base, ""
+
+    ep = get_exit_policy()
+    try:
+        stop_abs = abs(float(stop_pct_val))
+    except (TypeError, ValueError):
+        stop_abs = 0.0
+    if stop_abs <= 0:
+        try:
+            stop_abs = abs(float(ep.get("stop_min_pct", 3.0)))
+        except (TypeError, ValueError):
+            stop_abs = 3.0
+    if stop_abs <= 0:
+        return base, ""
+
+    try:
+        risk_pct = max(0.0, float(buy_cfg.get("risk_per_trade_pct", 1.0)))
+    except (TypeError, ValueError):
+        risk_pct = 1.0
+    try:
+        min_scale = float(buy_cfg.get("risk_sizing_min_scale", 0.3))
+    except (TypeError, ValueError):
+        min_scale = 0.3
+    min_scale = _clamp(min_scale, 0.0, 1.0)
+
+    max_risk_won = bud * (risk_pct / 100.0)
+    risk_cap_alloc = int(max_risk_won / (stop_abs / 100.0))
+    min_alloc = int(base * min_scale)
+    capped = min(base, max(min_alloc, risk_cap_alloc))
+    if capped < base:
+        note = f"1R리스크캡 {base:,}→{capped:,}원 (손절폭 {stop_abs:.1f}%)"
+        return capped, note
+    return base, ""
+
+
+def resolve_entry_stop_pct(
+    *,
+    price: int,
+    stop: int,
+    atr_pct_val: float | None = None,
+    cfg: dict | None = None,
+) -> float:
+    """실측 손절폭% 우선, 없으면 ATR 기반 stop_pct, 둘 다 없으면 0(폴백은 calc 측)."""
+    if price > 0 and 0 < stop < price:
+        return abs((stop / price - 1.0) * 100.0)
+    if atr_pct_val is not None and float(atr_pct_val) > 0:
+        return float(stop_pct(float(atr_pct_val), cfg))
+    return 0.0
+
+
 def tp1_pct(atr_pct: float, cfg: dict | None = None) -> float:
     c = _cfg(cfg)
     return max(float(c["tp1_atr_mult"]) * atr_pct, float(c["tp1_min_pct"]))
@@ -187,8 +258,112 @@ def _price_up(value: float) -> int:
 
 
 def breakeven(entry: int, cfg: dict | None = None) -> int:
+    """본절(+breakeven_pct) 세후 최소 매도가 — trade_costs 연동, 하위 호환 유지."""
     c = _cfg(cfg)
-    return _price_up(entry * (1 + float(c["breakeven_pct"]) / 100))
+    try:
+        extra = float(c.get("breakeven_pct", 0.3))
+    except (TypeError, ValueError):
+        extra = 0.3
+    try:
+        from utils.trade_costs import breakeven_sell_price
+
+        return breakeven_sell_price(int(entry), extra_pct=extra, cfg=None)
+    except Exception:
+        return _price_up(entry * (1 + extra / 100))
+
+
+def effective_trail_floor(
+    high_water: float,
+    avg_price: float,
+    atr_pct: float,
+    drawdown_pct: float,
+    cfg: dict | None = None,
+) -> float:
+    """트레일 하한가 — 고점×(1−drawdown%) 와 (옵션) 본절선 중 높은 값.
+
+    atr_pct 는 API 호환·호출측 컨텍스트용(하한 산출에는 drawdown_pct 사용).
+    enforce_breakeven 은 trailing_stop 설정(기본 True). cfg 에 키가 있으면 우선.
+    """
+    del atr_pct  # 호출 시그니처 유지
+    try:
+        hw = float(high_water or 0)
+    except (TypeError, ValueError):
+        hw = 0.0
+    try:
+        avg = float(avg_price or 0)
+    except (TypeError, ValueError):
+        avg = 0.0
+    try:
+        dd = float(drawdown_pct)
+    except (TypeError, ValueError):
+        dd = 0.0
+    trail_price = hw * (1.0 - dd / 100.0) if hw > 0 else 0.0
+
+    enforce = True
+    if isinstance(cfg, dict) and "enforce_breakeven" in cfg:
+        enforce = bool(cfg.get("enforce_breakeven"))
+    else:
+        try:
+            from utils.settings import get_trailing_stop_settings
+
+            enforce = bool(get_trailing_stop_settings().get("enforce_breakeven", True))
+        except Exception:
+            enforce = True
+
+    if not enforce or avg <= 0:
+        return trail_price
+    ep_cfg = cfg
+    if isinstance(cfg, dict) and "breakeven_pct" not in cfg and "stop_min_pct" not in cfg:
+        # trailing_stop 설정만 넘어온 경우 exit_policy 기본으로 breakeven 계산
+        ep_cfg = None
+    be_price = float(breakeven(int(round(avg)), ep_cfg))
+    return max(trail_price, be_price)
+
+
+def pre_tp1_protect_stop(
+    entry_price: int,
+    orig_stop: int,
+    high_water: int,
+    tp1_price: int,
+    cfg: dict | None = None,
+) -> int | None:
+    """TP1 직전(기본 목표폭 80%) 도달 시 원 손절폭을 scale(기본 0.5)로 축소한 상향 손절가.
+
+    조건 미충족·비활성이면 None. 반환가는 진입가 미만(1틱)으로 상한을 둔다.
+    """
+    c = _cfg(cfg)
+    if not bool(c.get("pre_tp1_protect_enabled", True)):
+        return None
+    entry = int(entry_price or 0)
+    stop0 = int(orig_stop or 0)
+    hw = int(high_water or 0)
+    tp1 = int(tp1_price or 0)
+    if entry <= 0 or stop0 <= 0 or hw <= 0 or tp1 <= entry or stop0 >= entry:
+        return None
+    span = tp1 - entry
+    if span <= 0:
+        return None
+    progress = (hw - entry) / span
+    try:
+        trigger = max(0.0, min(1.0, float(c.get("pre_tp1_trigger_ratio", 0.8))))
+    except (TypeError, ValueError):
+        trigger = 0.8
+    if progress + 1e-12 < trigger:
+        return None
+    try:
+        scale = max(0.0, min(1.0, float(c.get("pre_tp1_stop_scale", 0.5))))
+    except (TypeError, ValueError):
+        scale = 0.5
+    risk = entry - stop0
+    raw = entry - risk * scale
+    new_stop = align_krx_price(int(raw))
+    cap = entry - krx_tick_size(entry)
+    if cap < 1:
+        cap = 1
+    new_stop = min(new_stop, cap)
+    if new_stop <= stop0:
+        return None
+    return max(1, new_stop)
 
 
 def trail_gap_pct(peak_profit_pct: float, atr_pct: float, cfg: dict | None = None) -> float:

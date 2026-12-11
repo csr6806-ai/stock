@@ -14,7 +14,9 @@
   4) D+2 추정예수금 ≥ 예산 확인 후 1순위부터 순서대로
        현재가 조회 → 현재가 ≤ 손절가면 건너뜀
        3분할 매수(fractional_manager): buy_step 0 이면 타겟 예산 = min(잔액 × 시황·섹터 비율, Max Weight 여력) 저장,
-       이번 집행액 = 타겟 예산의 1/3 (buy_step 1·2 는 저장된 타겟 예산의 다음 1/3)
+       이번 집행액 = 타겟 예산의 1/3.
+       buy_step 1·2(2·3차): target_budget_reclamp 시 저장 타겟을 min(저장, 현재여력)으로만 하향 재클램프
+       (상향 금지) · 이미 집행분(stored×step/3)을 반영한 회차 금액으로 과추매 방지 · 하향분은 fractional 상태에 저장
        배정액 = min(집행액, 잔액 × 시황·섹터 비율, ⌊전체 자산 × 20%⌋ − 현재 매입금액)  (portfolio_manager Max Weight)
        — 쓰지 않은 잔액은 다음 순위 종목에 넘어간다 · buy_step 은 체결 확인 후에만 오른다
        수량 = 배정액 // 주문가 → 1주 이상이면 진입 필터(entry_guard: 시간·시황·유동성·거래량·체결강도·호가·VWAP·
@@ -45,7 +47,13 @@ from trading import auto_stop
 from trading import market_analyzer
 from trading.market_analyzer import MarketStatus, get_market_status, market_panel_lines
 from trading.ai_news_analyzer import NewsScore, news_line
-from trading.fractional_manager import MAX_STEP, badge, manager as fractional, tranche_amount
+from trading.fractional_manager import (
+    MAX_STEP,
+    badge,
+    clamp_followup_target,
+    manager as fractional,
+    tranche_amount,
+)
 from trading.panic_review import PanicItem, PanicPending, orders_from, review_holdings, review_lines
 from trading.portfolio_manager import MAX_WEIGHT_PCT, Portfolio, get_portfolio
 from trading.entry_guard import SOURCE_AUTO, GuardResult, check_entry, record_entry
@@ -85,6 +93,10 @@ class BuyCandidate:
     news: NewsScore | None = None
     step: int = 0  # 체결 확인된 분할 매수 회차 (fractional buy_step)
     target_budget: int = 0  # 분할 매수 총 타겟 예산
+    target_budget_prev: int = 0  # 재클램프 전 타겟 (0 = 미클램프)
+    risk_stop_pct: float = 0.0  # 1R 사이징에 쓴 손절폭 %
+    risk_alloc_before: int = 0  # 1R 캡 전 배정
+    risk_alloc_after: int = 0  # 1R 캡 후 배정
     maxed: bool = False  # 분할 매수 MAX_STEP 완료로 차단
     price: int = 0
     order_price: int = 0  # 0 = 시장가
@@ -211,6 +223,8 @@ class AutoBuyResult:
     signal_age_sec: int = 0  # A14
     signal_stale: bool = False  # A14
     crowd_summary: str = ""  # A13
+    risk_sizing_report: str = ""  # 1R 리스크 사이징 요약
+    vi_guard_report: str = ""  # 장중 VI 변동성 안전장치 요약
 
     @property
     def spent(self) -> int:
@@ -456,6 +470,7 @@ async def cascade_orders(
         free = max(0, max_hold - len(set(portfolio.positions) | auto_stop.registered_codes()))
     risk = risk_manager()
     markets = get_market_status(host)
+    reclamp = bool(get_auto_buy_settings().get("target_budget_reclamp", True))
     placed: list[tuple[str, int]] = []  # 이번 실행에서 접수했지만 잔고에 아직 없는 주문 (섹터·주식 비중 누적용)
     sent = 0
     for c in cands:
@@ -475,9 +490,28 @@ async def cascade_orders(
         c.order_price = min(price_plus_ticks(price, limit_ticks), upper or 10**12) if limit_ticks > 0 else 0
         share = rem * c.budget_pct // 100
         room = portfolio.room(c.code)
+        fresh_cap = min(share, room)
         if c.step == 0 or c.target_budget <= 0:
-            c.target_budget = min(share, room)
-        tranche = tranche_amount(c.target_budget, c.step)
+            c.target_budget = fresh_cap
+            tranche = tranche_amount(c.target_budget, 0)
+        elif reclamp:
+            new_target, tranche, prev = clamp_followup_target(c.target_budget, c.step, fresh_cap)
+            if new_target < prev:
+                c.target_budget_prev = prev
+                c.target_budget = new_target
+                fractional.set_target_budget(c.code, new_target, down_only=True)
+                note = f"타겟 재클램프 {prev:,}→{new_target:,}원"
+                c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+            else:
+                c.target_budget = new_target
+            if tranche <= 0 and new_target < prev:
+                c.skip = (
+                    f"타겟 재클램프 후 추가 여력 없음 "
+                    f"(타겟 {new_target:,}원 · 기집행 약 {prev * c.step // MAX_STEP:,}원)"
+                )
+                continue
+        else:
+            tranche = tranche_amount(c.target_budget, c.step)
         alloc = min(tranche, share, room)
         c.capped = room < min(tranche, share)
         decision = risk.evaluate_buy(portfolio, c.code, alloc, markets=markets, pending=placed, name=c.name)
@@ -486,6 +520,21 @@ async def cascade_orders(
             continue
         risk_note = decision.message if decision.allowed < alloc else ""
         alloc = decision.allowed
+        # 1R 리스크 상한 포지션 사이징 (gemini·warmup 전)
+        from trading.exit_policy import calc_risk_capped_alloc, resolve_entry_stop_pct
+
+        stop_pct_val = resolve_entry_stop_pct(
+            price=price,
+            stop=int(c.stop or 0),
+            atr_pct_val=float(c.atr_pct) if c.atr_pct else None,
+        )
+        c.risk_stop_pct = stop_pct_val
+        c.risk_alloc_before = alloc
+        capped_alloc, risk_note_1r = calc_risk_capped_alloc(alloc, budget, stop_pct_val)
+        c.risk_alloc_after = capped_alloc
+        if risk_note_1r and capped_alloc < alloc:
+            c.note = f"{c.note} · {risk_note_1r}".strip(" ·") if c.note else risk_note_1r
+            alloc = capped_alloc
         if c.gemini_scale < 1.0:
             scaled = max(0, int(alloc * c.gemini_scale))
             if scaled < alloc:
@@ -499,7 +548,9 @@ async def cascade_orders(
                 note = f"연패워밍업×{warmup:g} {alloc:,}→{scaled:,}원"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
                 alloc = scaled
-        c.qty = alloc // c.unit
+        from utils.trade_costs import max_affordable_qty
+
+        c.qty = max_affordable_qty(alloc, c.unit)
         if c.qty < 1:
             c.qty = 0
             if room < c.unit:
@@ -747,7 +798,53 @@ def _buy_from_total(
         print(f"[{label}] signal TTL: {exc}", flush=True)
     result.deposit = check_deposit(host, budget)
     asyncio.run(cascade_orders(host, result.ranked, budget, cfg["limit_ticks"], portfolio, strategy))
+    result.risk_sizing_report = format_risk_sizing_report(result.ranked, budget, cfg)
+    result.vi_guard_report = format_vi_guard_report(result.ranked)
     prepare_panic_pending(result, cfg["limit_ticks"], label)
+
+
+def format_risk_sizing_report(
+    candidates: list[BuyCandidate],
+    budget: int,
+    cfg: dict | None = None,
+) -> str:
+    """1R 리스크 균등 포지션 사이징 텔레그램 요약 (이모지 없음)."""
+    from trading.report_format import SEP
+    from utils.settings import get_auto_buy_settings
+
+    buy_cfg = {**get_auto_buy_settings(), **(cfg or {})}
+    if not bool(buy_cfg.get("risk_sizing_enabled", True)):
+        return ""
+    try:
+        risk_pct = max(0.0, float(buy_cfg.get("risk_per_trade_pct", 1.0)))
+    except (TypeError, ValueError):
+        risk_pct = 1.0
+    bud = max(0, int(budget))
+    max_risk = int(bud * (risk_pct / 100.0))
+    sized = [c for c in candidates if c.risk_alloc_before > 0]
+    capped = [c for c in sized if 0 < c.risk_alloc_after < c.risk_alloc_before]
+    if not sized and not capped:
+        return ""
+    if capped:
+        ratios = [c.risk_alloc_after / c.risk_alloc_before * 100.0 for c in capped]
+        avg_adj = sum(ratios) / len(ratios)
+    else:
+        avg_adj = 100.0
+    lines = [
+        SEP,
+        "[1] 1R 리스크 균등 포지션 사이징 결과",
+        f"* 1R 기준: 예산 대비 {risk_pct:.1f}% (종목당 최대 허용 손절액 {max_risk:,}원)",
+        f"* 리스크 캡핑 적용: {len(capped)}종목 (평균 배정 조정률 {avg_adj:.1f}%)",
+    ]
+    for c in capped[:5]:
+        stop_txt = f"-{abs(c.risk_stop_pct):.1f}%" if c.risk_stop_pct else "N/A"
+        lines.append(
+            f"- 주요 조정: {c.name}({c.code}) 손절폭 {stop_txt} -> "
+            f"배정 {c.risk_alloc_before:,}원에서 {c.risk_alloc_after:,}원으로 축소"
+        )
+    lines.append("> 요약: 고변동성 종목 1R 상한 제어로 계좌 일일 손실 편중 방지")
+    lines.append(SEP)
+    return "\n".join(lines)
 
 
 def skip_bucket(skip: str) -> str:
@@ -769,11 +866,49 @@ def skip_bucket(skip: str) -> str:
         return "신호TTL"
     if "Panic" in s or "패닉" in s:
         return "패닉"
+    if "VI" in s or "ka10054" in s or "안전장치" in s:
+        return "안전장치·VI"
     if "잔액" in s or "배정" in s or "비중" in s or "한도" in s:
         return "예산·비중"
     if "현재가" in s or "조회" in s:
         return "시세"
     return "기타"
+
+
+def format_vi_guard_report(candidates: list[BuyCandidate]) -> str:
+    """장중 VI 변동성 안전장치 텔레그램 요약 (이모지 없음)."""
+    from trading.report_format import SEP
+
+    repeat: list[str] = []
+    fail_closed: list[str] = []
+    for c in candidates:
+        msg = f"{c.error or ''} {c.skip or ''} {c.note or ''}"
+        if "당일 VI" in msg and "누적" in msg:
+            detail = "당일 VI 누적 상한 도달"
+            if "VI 발동:" in msg:
+                detail = msg.split("VI 발동:", 1)[-1].strip()
+            elif "당일 VI" in msg:
+                idx = msg.find("당일 VI")
+                detail = msg[idx:].split("/")[0].strip()
+            repeat.append(f"* 반복 VI 차단: {c.name}({c.code}) - {detail}")
+        elif "ka10054" in msg and ("급등" in msg or "안전 차단" in msg):
+            pct_bit = ""
+            import re
+
+            m = re.search(r"급등\(([+-]?\d+(?:\.\d+)?%)", msg)
+            if m:
+                pct_bit = m.group(1)
+            else:
+                m2 = re.search(r"([+-]\d+(?:\.\d+)%)", msg)
+                pct_bit = m2.group(1) if m2 else ""
+            surge = f" + 급등 {pct_bit}" if pct_bit else " + 급등"
+            fail_closed.append(f"* API 장애 안전차단: {c.name}({c.code}) - ka10054 미응답{surge}")
+    if not repeat and not fail_closed:
+        return ""
+    lines = [SEP, "[1] 장중 VI 변동성 안전장치 결과", *repeat, *fail_closed]
+    lines.append("> 요약: 반복 VI 휩소 진입 및 급등 구간 API 장애 추격 차단 완료")
+    lines.append(SEP)
+    return "\n".join(lines)
 
 
 def _sector_name(c: BuyCandidate) -> str:
@@ -849,16 +984,19 @@ def apply_buy_signal_freshness(result: AutoBuyResult, cfg: dict | None = None, *
 
 
 def summarize_skips(candidates: list[BuyCandidate]) -> str:
-    """주문 없는 후보 버킷 집계 — '진입필터 3 · AI게이트 3'."""
+    """주문 없는 후보 버킷 집계 — '진입필터 3 · AI게이트 3 · 안전장치·VI 1'."""
     from collections import Counter
 
     counts: Counter[str] = Counter()
     for c in candidates:
-        if c.ordered or c.error:
+        if c.ordered:
             continue
-        if not c.skip:
+        if c.skip:
+            counts[skip_bucket(c.skip)] += 1
             continue
-        counts[skip_bucket(c.skip)] += 1
+        # 주문 단계 안전장치(VI) 차단은 error 로만 남으므로 버킷에 포함
+        if c.error and skip_bucket(c.error) == "안전장치·VI":
+            counts["안전장치·VI"] += 1
     if not counts:
         return ""
     order = (
@@ -870,6 +1008,7 @@ def summarize_skips(candidates: list[BuyCandidate]) -> str:
         "섹터과밀",
         "신호TTL",
         "패닉",
+        "안전장치·VI",
         "예산·비중",
         "시세",
         "기타",
@@ -949,12 +1088,15 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
         cap = f" (최대 비중 {MAX_WEIGHT_PCT}% 한도)" if c.capped else ""
         n = c.next_step
         why = f"추매 승인 · 기존 {c.held_qty:,}주" if c.adding else ("분할 추가 진입" if c.step else "신규")
+        tgt = f"타겟 {c.target_budget:,}원"
+        if c.target_budget_prev > c.target_budget > 0:
+            tgt = f"타겟 {c.target_budget:,}원(재클램프 {c.target_budget_prev:,}→{c.target_budget:,})"
         lines = [
             SEP,
             head,
             *src_line,
             f"* 상태: {badge(n).replace('완료', '주문')} ({why}) — 체결 확인 후 {n}/{MAX_STEP}",
-            f"* 집행: {c.amount:,}원 (타겟 {c.target_budget:,}원의 {n}차 1/{MAX_STEP}){cap}",
+            f"* 집행: {c.amount:,}원 ({tgt}의 {n}차 1/{MAX_STEP}){cap}",
             f"* 주문: {c.qty:,}주 x {c.unit:,}원 ({kind} · #{c.ord_no})",
         ]
         base = c.new_avg if c.adding else c.unit
@@ -1092,6 +1234,10 @@ def format_report(result: AutoBuyResult) -> str:
     for bl in (result.basket_gate_lines or [])[:4]:
         if bl and bl not in (result.basket_gate_summary or ""):
             lines.append(f"  - {bl}")
+    if result.risk_sizing_report:
+        lines += ["", result.risk_sizing_report]
+    if result.vi_guard_report:
+        lines += ["", result.vi_guard_report]
     if not ordered and result.ranked:
         tip = skip_tip(result)
         if tip:

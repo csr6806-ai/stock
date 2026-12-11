@@ -1,4 +1,4 @@
-"""kis watch buy — 키움 watch buy 와 같은 관심종목 게이트(조건·min_score) + 한투 현금 주문."""
+"""kis watch buy — 관심종목 게이트 + 공통 entry_guard/portfolio_risk + 한투 현금 주문."""
 
 from __future__ import annotations
 
@@ -7,15 +7,16 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from kis.kis_account import inquire_balance_all, _int
+from kis.kis_adapter import build_guard_snapshot, load_kis_portfolio
+from kis.kis_buy_guards import evaluate_kis_buy_gates, note_entry_success, try_markets
 from kis.kis_order import inquire_psbl_buy_qty, order_cash_buy
 from kis.kis_quote import inquire_price
 from kis.kis_session import KisSessionError
-from kis.kis_total import KisTotalItem
 from kis.kis_watch_screen import KisWatchScreen, screen_watchlist_kis
-from trading.report_format import SEP, section_title
+from trading.report_format import SEP
 from trading.signal_log import record_buy_decisions
 from trading.watchlist_manager import WatchItem
-from utils.settings import get_auto_buy_settings, get_watch_settings
+from utils.settings import get_auto_buy_settings, get_kis, get_watch_settings
 
 
 @dataclass
@@ -28,6 +29,10 @@ class KisWatchBuyCand:
     ord_no: str = ""
     skip: str = ""
     error: str = ""
+    guard_status: str = ""
+    guard_detail: str = ""
+    scale: float = 1.0
+    rr: float | None = None
 
     @property
     def ordered(self) -> bool:
@@ -85,19 +90,30 @@ def run_kis_watch_buy(
         screen=screen,
         unsupported=[
             "3분할 매수(fractional) 미지원",
-            "entry_guard 미지원",
-            "패닉 게이트·시황 Bear/Panic 비중 축소 미지원",
         ],
     )
 
-    # signal_log 용: 채점된 전 종목 + 후보(주문/스킵)
     left = min(budget, deposit)
     per = max(10_000, budget // max(len(targets), 1)) if targets else 0
     cand_by_code: dict[str, KisWatchBuyCand] = {}
+    pending: list[tuple[str, int]] = []
+    kis_cfg = get_kis()
+    portfolio = None
+    markets = {}
+    if kis_cfg.get("enforce_portfolio_risk", True) or kis_cfg.get("enforce_entry_guard", True):
+        try:
+            portfolio = load_kis_portfolio()
+        except Exception as exc:
+            print(f"[kis_watch_buy] 잔고 스냅샷 실패: {exc}", flush=True)
+        markets = try_markets()
 
     for item in targets:
         code = item.data.stk_cd
-        row = KisWatchBuyCand(code=code, name=item.chart.name or item.data.stk_nm or code, score=item.total)
+        row = KisWatchBuyCand(
+            code=code,
+            name=item.chart.name or item.data.stk_nm or code,
+            score=item.total,
+        )
         if left < 10_000:
             row.skip = "예산 소진·미배정"
             result.ranked.append(row)
@@ -109,6 +125,8 @@ def run_kis_watch_buy(
             row.price = pr
             if pr < 1:
                 row.skip = "현재가 없음"
+                row.guard_status = "block"
+                row.guard_detail = "현재가 없음"
             else:
                 alloc = min(left, per)
                 psbl = inquire_psbl_buy_qty(code)
@@ -116,17 +134,52 @@ def run_kis_watch_buy(
                 if qty < 1:
                     row.skip = f"1주 미만 (배정 {alloc:,}원)"
                 else:
-                    res = order_cash_buy(code, qty)
-                    row.qty = qty
-                    row.ord_no = res.order_no
-                    left -= qty * pr
+                    snap = None
+                    if kis_cfg.get("enforce_entry_guard", True):
+                        snap = build_guard_snapshot(code, name=row.name)
+                        if snap.price > 0:
+                            pr = snap.price
+                            row.price = pr
+                            qty = min(psbl, alloc // pr) if psbl else alloc // pr
+                    if qty < 1:
+                        row.skip = f"1주 미만 (배정 {alloc:,}원)"
+                    else:
+                        gate = evaluate_kis_buy_gates(
+                            code,
+                            row.name,
+                            price=pr,
+                            qty=qty,
+                            alloc=alloc,
+                            portfolio=portfolio,
+                            pending=pending,
+                            markets=markets,
+                            snap=snap,
+                        )
+                        row.scale = gate.scale
+                        row.guard_status = gate.guard_status
+                        row.guard_detail = gate.guard_detail
+                        row.rr = gate.rr
+                        if gate.blocked:
+                            row.skip = f"가드 차단 — {gate.guard_detail}"
+                            row.qty = 0
+                        else:
+                            qty = gate.qty
+                            if qty < 1:
+                                row.skip = gate.guard_detail or "감액 후 1주 미만"
+                            else:
+                                res = order_cash_buy(code, qty)
+                                row.qty = qty
+                                row.ord_no = res.order_no
+                                spent = qty * pr
+                                left -= spent
+                                pending.append((code, spent))
+                                note_entry_success(code)
         except KisSessionError as exc:
             row.error = str(exc)[:100]
         result.ranked.append(row)
         cand_by_code[code] = row
         time.sleep(1.1)
 
-    # 조건 통과·점수 미달도 후보 목록에 스킵으로 남겨 로그에 맞춤
     for item in screen.ranked:
         code = item.data.stk_cd
         if code in cand_by_code:
@@ -145,7 +198,6 @@ def run_kis_watch_buy(
         list(cand_by_code.values()),
         min_score,
     )
-    # 조건 미통과는 TotalItem 이 없어 record 에 안 남음 → 별도 스킵 note
     _log_condition_skips(screen, min_score)
     return result
 
@@ -170,33 +222,40 @@ def _log_condition_skips(screen: KisWatchScreen, min_score: int) -> None:
 
 
 def format_kis_watch_buy_report(result: KisWatchBuyResult) -> str:
+    rows = result.ranked
+    blocked = [r for r in rows if r.guard_status == "block" or (r.skip and "가드" in (r.skip or ""))]
+    ordered = [r for r in rows if r.ord_no]
+    n = len(rows)
+    k = len([r for r in rows if r.ord_no or r.guard_status in ("pass", "soft")])
+    m = len(blocked)
     lines = [
-        *section_title(1, "kis watch buy"),
+        SEP,
+        "[1] 한투(KIS) 자동매수 및 공통 가드 결과",
+        f"* 대상 후보: 총 {n}종목 (통과 {k}종목 / 차단 {m}종목)",
         f"* 예산 {result.budget:,}원 · 예수금 {result.deposit:,}원 · watchlist.min_score {result.min_score}점",
         f"* 조건 통과 {len(result.screen.passed)}/{len(result.screen.hits)} · 채점 {len(result.screen.ranked)}",
-        f"* 데이터: {result.screen.data_note}",
-        SEP,
     ]
+    if ordered:
+        for r in ordered:
+            rr = f" / 손익비 {r.rr:.2f}" if r.rr is not None else ""
+            lines.append(f"* 주문 체결: {r.label} {r.qty:,}주 (비중 {r.scale:.1f}배{rr})")
+    else:
+        lines.append("* 주문 체결: 없음")
+    if blocked:
+        for r in blocked[:8]:
+            detail = r.guard_detail or r.skip or "차단"
+            lines.append(f"- 가드 차단: {r.label} - {detail}")
+    else:
+        lines.append("- 가드 차단: 없음")
     if result.unsupported:
-        lines.append("* 키움 watch buy 대비 미지원: " + " · ".join(result.unsupported))
-    if not result.ranked and not result.screen.ranked:
-        lines.append("> 조건 통과·매수 후보 없음")
-    for r in result.ranked:
-        if r.ord_no:
-            lines.append(f"* {r.label} — {r.score}점 · {r.qty:,}주 주문 {r.ord_no}")
-        elif r.skip:
-            lines.append(f"* {r.label} — 스킵: {r.skip}")
-        elif r.error:
-            lines.append(f"* {r.label} — 실패: {r.error}")
+        lines.append("* 참고 미지원: " + " · ".join(result.unsupported))
     below = [i for i in result.screen.ranked if i.total < result.min_score]
     if below:
-        lines.append(SEP)
         lines.append(f"* 점수 미달 ({result.min_score}점 미만) {len(below)}종목")
-        for i in below[:8]:
-            lines.append(f" - {i.data.label} {i.total}점")
     if result.screen.unpassed:
-        lines.append(SEP)
         lines.append(f"* 조건 미통과 {len(result.screen.unpassed)}종목 (매수 제외)")
-        for h in result.screen.unpassed[:8]:
-            lines.append(f" - {h.label}: {h.miss_brief}")
+    lines += [
+        "> 요약: 한투 매수 경로에 공통 진입 가드 및 섹터 리스크 게이트 적용 완료",
+        SEP,
+    ]
     return "\n".join(lines)

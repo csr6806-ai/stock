@@ -10,6 +10,8 @@ SYNC_SEC 마다 잔고를 대조해 등록 안 된 보유 종목(블랙리스트
   1차 익절가 이상 (stage 0)        → 기준 수량 1/3 매도, 손절가를 본전(평단 +0.3%)으로 올리고 트레일링 시작
   2차 익절가 이상 (stage 1)        → final_take_mode=partial_trail 이면 1/3·트레일 / full 이면 잔량 전량
   stage ≥ 1                      → 손절가 = max(현 손절가, 본전, 고점 × (1 − 동적 트레일링 폭)) 로 래칫 상향
+  stage == 0                     → 매 틱 high_water·low_water(MFE/MAE) 갱신
+                                   · pre_tp1_protect: TP1 목표폭의 80% 이상 도달 시 원 손절폭 ½로 상향 래칫
 
   pending : 접수 후 아직 보유에 안 잡힘 → 체결되면 held 로 전환, 등록일이 지나도록 미체결이면 해제
   held    : 보유 중 → 위 규칙으로 매도 / 다른 경로로 전량 매도돼 보유에서 사라지면 해제
@@ -62,6 +64,9 @@ class StopEntry:
     stage: int = 0  # 0 = 익절 전 · 1 = 1차 익절(본전 손절·트레일링) · 2 = 2차 익절
     base_qty: int = 0  # 익절 1/3 계산 기준 수량
     high_water: int = 0
+    low_water: int = 0  # stage 0부터 MAE 추적 (구 JSON 키 없으면 0)
+    initial_stop: int = 0  # Pre-TP1 손절폭 기준(원 손절가). 0이면 stop_price 로 고정
+    pre_tp1_armed: bool = False  # Pre-TP1 방어 손절 상향 발동 여부
     atr_pct: float = 0.0
     breach_at: float = 0.0  # 손절가 첫 이탈 시각 (확인 대기)
     tp_breach_at: float = 0.0  # A12: tp1/tp2 첫 터치 시각 (confirm 대기)
@@ -107,14 +112,23 @@ def _apply_plan(entry: StopEntry, plan: exit_policy.ExitPlan) -> None:
     entry.hard_floor = plan.hard_floor
     entry.tp1, entry.tp2 = plan.tp1, plan.tp2
     entry.atr_pct = plan.atr_pct
-    entry.stage, entry.high_water, entry.breach_at, entry.tp_breach_at = 0, 0, 0.0, 0.0
+    entry.stage = 0
+    entry.high_water = 0
+    entry.low_water = 0
+    entry.initial_stop = plan.stop
+    entry.pre_tp1_armed = False
+    entry.breach_at = 0.0
+    entry.tp_breach_at = 0.0
 
 
 def _merge_scale_in(prev: StopEntry, plan: exit_policy.ExitPlan, *, add_qty: int, entry_price: int, ord_no: str, stk_nm: str, source: str) -> StopEntry:
     """추매 시 stage·고점·본전 래칫 보존. stop 은 기존보다 낮아지지 않음."""
     old_stage = prev.stage
     old_hw = prev.high_water
+    old_lw = prev.low_water
     old_stop = prev.stop_price
+    old_initial = prev.initial_stop or old_stop
+    old_armed = prev.pre_tp1_armed
     old_base = prev.base_qty or prev.qty
     prev.qty = prev.qty + add_qty
     prev.entry_price = entry_price
@@ -130,12 +144,46 @@ def _merge_scale_in(prev: StopEntry, plan: exit_policy.ExitPlan, *, add_qty: int
     prev.atr_pct = plan.atr_pct
     prev.stage = old_stage
     prev.high_water = max(old_hw, 0)
+    prev.low_water = old_lw
+    prev.initial_stop = old_initial if old_initial > 0 else plan.stop
+    prev.pre_tp1_armed = old_armed
     # stage>=1 이면 tp1 재트리거 없음(decide 가 stage==0 만 tp1). base_qty 유지로 익절 분량 팽창 방지
     if old_stage >= 1:
         prev.base_qty = old_base
     else:
         prev.base_qty = prev.qty
     return prev
+
+
+def _update_mfe_mae(entry: StopEntry, price: int) -> None:
+    """전 구간(stage 0 포함) high_water·low_water 갱신."""
+    if price <= 0:
+        return
+    base_hw = entry.high_water or entry.entry_price or price
+    entry.high_water = max(base_hw, price)
+    if entry.low_water <= 0:
+        entry.low_water = price
+    else:
+        entry.low_water = min(entry.low_water, price)
+
+
+def _mfe_mae_pct(entry: StopEntry) -> tuple[float, float]:
+    ep = entry.entry_price or 0
+    if ep <= 0:
+        return 0.0, 0.0
+    hw = entry.high_water or ep
+    lw = entry.low_water or ep
+    return (hw / ep - 1.0) * 100.0, (lw / ep - 1.0) * 100.0
+
+
+def capture_ratio(realized_pct: float, mfe_pct: float) -> float:
+    """수익 포획률 = 실현수익률 / MFE. MFE <= 0 이면 0.0."""
+    if mfe_pct is None or mfe_pct <= 0:
+        return 0.0
+    try:
+        return float(realized_pct) / float(mfe_pct)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return 0.0
 
 
 def _current_host() -> str | None:
@@ -312,12 +360,35 @@ def decide(entry: StopEntry, price: int, held_qty: int, now: float, opening: boo
         return None
     if entry.hard_floor and price <= entry.hard_floor:
         return "hard", qty
-    if entry.stage >= 1:
-        entry.high_water = max(entry.high_water, price)
-        ratchet = max(
-            exit_policy.trail_stop(entry.high_water, entry.entry_price, entry.atr_pct, cfg),
-            exit_policy.breakeven(entry.entry_price, cfg),
+    _update_mfe_mae(entry, price)
+    if entry.stage == 0 and entry.tp1 > entry.entry_price:
+        if not entry.initial_stop:
+            entry.initial_stop = entry.stop_price
+        protected = exit_policy.pre_tp1_protect_stop(
+            entry.entry_price, entry.initial_stop, entry.high_water, entry.tp1, cfg
         )
+        if protected is not None and protected > entry.stop_price:
+            entry.stop_price = protected
+            entry.pre_tp1_armed = True
+    if entry.stage >= 1:
+        peak = (
+            (entry.high_water / entry.entry_price - 1.0) * 100.0
+            if entry.entry_price
+            else 0.0
+        )
+        gap = exit_policy.trail_gap_pct(peak, entry.atr_pct, cfg)
+        floor_cfg = dict(cfg) if isinstance(cfg, dict) else {}
+        floor_cfg["enforce_breakeven"] = True
+        floor = exit_policy.effective_trail_floor(
+            float(entry.high_water),
+            float(entry.entry_price),
+            float(entry.atr_pct or 0),
+            gap,
+            floor_cfg,
+        )
+        from utils.krx_tick import align_krx_price
+
+        ratchet = align_krx_price(int(floor))
         entry.stop_price = max(entry.stop_price, ratchet)
     if price <= entry.stop_price:
         entry.tp_breach_at = 0.0
@@ -367,11 +438,28 @@ def _sell(host: str, entry: StopEntry, qty: int, price: int, held_qty: int, reas
     from utils.trade_strategy import strategy_scope
 
     full = reason in ("hard", "stop", "trail")
+    mfe_pct, mae_pct = _mfe_mae_pct(entry)
+    meta = (
+        f" · MFE {mfe_pct:+.2f}% · MAE {mae_pct:+.2f}%"
+        f" · HW {entry.high_water:,} · LW {entry.low_water:,}"
+    )
+    if entry.pre_tp1_armed:
+        meta += " · PreTP1"
     try:
         with strategy_scope(STRATEGY_TAG):
             register_order(
                 entry.stk_cd, "sell", strategy=STRATEGY_TAG, qty=qty, stk_nm=entry.stk_nm,
-                reason=f"{_REASONS.get(reason, reason)} · 현재가 {price:,}원 · 손절가 {entry.stop_price:,}원",
+                reason=(
+                    f"{_REASONS.get(reason, reason)} · 현재가 {price:,}원 · 손절가 {entry.stop_price:,}원"
+                    f"{meta}"
+                ),
+                scores={
+                    "MFE": round(mfe_pct, 4),
+                    "MAE": round(mae_pct, 4),
+                    "HW": float(entry.high_water or 0),
+                    "LW": float(entry.low_water or 0),
+                    "PreTP1": 1.0 if entry.pre_tp1_armed else 0.0,
+                },
             )
             result = fn_kt10001(host, entry.stk_cd, qty)
     except Exception as exc:
@@ -383,10 +471,13 @@ def _sell(host: str, entry: StopEntry, qty: int, price: int, held_qty: int, reas
             f"({SELL_RETRY_SEC}초 후 재시도)"
         )
         return False
+    from utils.trade_costs import net_return_pct
+
     record_sell(entry.stk_cd)
-    if price < entry.entry_price:
+    is_loss = net_return_pct(entry.entry_price, price) < 0
+    if is_loss:
         record_loss_sell(entry.stk_cd)
-    record_trade_result(entry.stk_cd, loss=price < entry.entry_price)
+    record_trade_result(entry.stk_cd, loss=is_loss)
     from trading.fractional_manager import MAX_STEP, manager as fractional
 
     ord_no = str(result.get("ord_no") or "-")
@@ -407,6 +498,7 @@ def _sell(host: str, entry: StopEntry, qty: int, price: int, held_qty: int, reas
         "tp2": f"2차 익절가 {entry.tp2:,}원",
     }.get(reason, f"손절가 {entry.stop_price:,}원")
     left = f" · 잔량 {held_qty - qty:,}주 계속 감시" if not full and held_qty > qty else ""
+    protect = " · Pre-TP1 방어 적용" if entry.pre_tp1_armed else ""
     _notify(
         "\n".join([
             "====================",
@@ -415,17 +507,18 @@ def _sell(host: str, entry: StopEntry, qty: int, price: int, held_qty: int, reas
             f"* 종목: {entry.label}",
             f"* 현재가: {price:,}원 / 기준: {level}",
             f"* 평단 대비: {ret:+.1f}%",
+            f"* MFE/MAE: {mfe_pct:+.2f}% / {mae_pct:+.2f}%{protect}",
             f"* 매도 수량: {qty:,}주 (시장가 · 주문번호 {ord_no}){left}",
         ])
     )
     return True
 
 
-def _advance_stage(entry: StopEntry, price: int) -> None:
+def _advance_stage(entry: StopEntry, price: int, cfg: dict | None = None) -> None:
     """익절 단계 상향: 본전 손절 + 트레일링 시작."""
     entry.stage += 1
-    entry.high_water = max(entry.high_water, price)
-    entry.stop_price = max(entry.stop_price, exit_policy.breakeven(entry.entry_price))
+    _update_mfe_mae(entry, price)
+    entry.stop_price = max(entry.stop_price, exit_policy.breakeven(entry.entry_price, cfg))
 
 
 # ---------------------------------------------------------------------------
@@ -443,7 +536,8 @@ def _sync(host: str, entries: dict[str, StopEntry], holdings: dict[str, Held]) -
             continue
         entry = entries.get(code)
         if entry is not None:
-            if entry.status == STATUS_HELD and h.qty > entry.qty:
+            # 부분 매도·외부 매도 수량 감소도 동기화 (증가뿐 아니라 감소)
+            if entry.status == STATUS_HELD and h.qty > 0 and h.qty != entry.qty:
                 entry.qty = h.qty
                 changed = True
             continue
@@ -527,16 +621,30 @@ def _check_once() -> None:
                 changed = True
             if entry.retry_at > now:
                 continue
-            before = (entry.stop_price, entry.high_water, entry.breach_at, entry.tp_breach_at)
+            before = (
+                entry.stop_price,
+                entry.high_water,
+                entry.low_water,
+                entry.pre_tp1_armed,
+                entry.breach_at,
+                entry.tp_breach_at,
+            )
             action = decide(entry, h.price, h.qty, now, opening, cfg)
-            if before != (entry.stop_price, entry.high_water, entry.breach_at, entry.tp_breach_at):
+            if before != (
+                entry.stop_price,
+                entry.high_water,
+                entry.low_water,
+                entry.pre_tp1_armed,
+                entry.breach_at,
+                entry.tp_breach_at,
+            ):
                 changed = True
             if action is None:
                 continue
             reason, qty = action
             changed = True
             if reason in ("tp1", "tp2") and qty <= 0:
-                _advance_stage(entry, h.price)
+                _advance_stage(entry, h.price, cfg)
                 _notify(
                     f"{_REASONS[reason]} 도달 {entry.label} — 보유 1주라 매도 없이 손절가를 본전 "
                     f"{entry.stop_price:,}원으로 올리고 트레일링 시작"
@@ -547,7 +655,7 @@ def _check_once() -> None:
                 continue
             if reason in ("tp1", "tp2"):
                 entry.qty -= qty
-                _advance_stage(entry, h.price)
+                _advance_stage(entry, h.price, cfg)
             else:
                 del entries[code]
         if changed:

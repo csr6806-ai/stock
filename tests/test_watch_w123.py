@@ -134,6 +134,7 @@ class DeferredSellTest(unittest.TestCase):
 
         with (
             mock.patch.object(ds, "_note_signal"),
+            mock.patch("trading.exit_policy.in_open_guard", return_value=False),
             mock.patch("trading.auto_sell.has_pending", return_value=False),
             mock.patch("trading.auto_sell.fetch_holdings", return_value=held),
             mock.patch("trading.auto_sell.clear_pending"),
@@ -160,6 +161,7 @@ class DeferredSellTest(unittest.TestCase):
 
         with (
             mock.patch.object(ds, "_note_signal") as note,
+            mock.patch("trading.exit_policy.in_open_guard", return_value=False),
             mock.patch("trading.auto_sell.has_pending", return_value=False),
             mock.patch("trading.auto_sell.fetch_holdings", return_value=[]),
             mock.patch("telegram.tel_send.send_message"),

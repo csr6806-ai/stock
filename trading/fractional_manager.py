@@ -123,6 +123,41 @@ def tranche_amount(target_budget: int, step: int) -> int:
     return target_budget * (step + 1) // MAX_STEP - target_budget * step // MAX_STEP
 
 
+def clamp_followup_target(
+    stored_target: int,
+    step: int,
+    fresh_cap: int,
+    *,
+    max_step: int = MAX_STEP,
+) -> tuple[int, int, int]:
+    """2·3차 분할 매수 타겟 하향 재클램프.
+
+    returns (new_target, this_tranche, prev_target)
+    - 1차(step<=0) 또는 저장 타겟 없음: new_target = fresh_cap, 일반 tranche
+    - 2·3차: new_target = min(stored, fresh_cap) 만 허용(상향 금지)
+      이미 집행분(already = stored*step/max_step)을 반영해
+      this_tranche = max(0, min(desired_cum - already, new_target - already))
+      desired_cum = new_target * (step+1) / max_step
+    """
+    step = max(0, int(step))
+    stored = max(0, int(stored_target))
+    cap = max(0, int(fresh_cap))
+    ms = max(1, int(max_step))
+
+    if step <= 0 or stored <= 0:
+        target = cap
+        return target, tranche_amount(target, 0), stored
+
+    if cap >= stored:
+        return stored, tranche_amount(stored, step), stored
+
+    new_target = cap
+    already = stored * step // ms
+    desired_cum = new_target * (step + 1) // ms
+    tranche = max(0, min(desired_cum - already, new_target - already))
+    return new_target, tranche, stored
+
+
 def _share(base: int, step: int) -> int:
     """기준 수량의 step/MAX_STEP (반올림)."""
     return (2 * base * step + MAX_STEP) // (2 * MAX_STEP)
@@ -256,13 +291,38 @@ class FractionalOrderManager:
             states = self._load()
             s = states.get(code) or FractionalState(code, name)
             s.stock_name = name or s.stock_name
-            if s.buy_step == 0 or s.target_budget <= 0:
-                s.target_budget = target_budget
+            tb = max(0, int(target_budget))
+            if tb > 0:
+                if s.buy_step == 0 or s.target_budget <= 0:
+                    s.target_budget = tb
+                elif tb < s.target_budget:
+                    # 2·3차 하향 재클램프 반영 (상향은 무시)
+                    s.target_budget = tb
             s.pending.append(PendingOrder(ord_no, SIDE_BUY, qty, min(to_step, MAX_STEP), held_before, _now()))
             s.last_updated = _now()
             states[code] = s
             self._save(states)
         self.ensure_running()
+
+    def set_target_budget(self, code: str, target_budget: int, *, down_only: bool = True) -> int:
+        """분할 매수 타겟 예산 갱신. down_only=True 면 하향만. 저장 후 최종 타겟 반환."""
+        code = normalize_stk_cd(code)
+        tb = max(0, int(target_budget))
+        with _lock:
+            states = self._load()
+            s = states.get(code)
+            if s is None:
+                return 0
+            if down_only and s.target_budget > 0 and tb > s.target_budget:
+                return s.target_budget
+            if tb <= 0:
+                return s.target_budget
+            if s.target_budget != tb:
+                s.target_budget = tb
+                s.last_updated = _now()
+                states[code] = s
+                self._save(states)
+            return s.target_budget
 
     def register_sell(
         self,

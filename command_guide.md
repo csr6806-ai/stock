@@ -192,7 +192,7 @@
 4. `kis anal` — 보유 종목 요약 (종목 많으면 `kis.anal_max_holdings` 만큼만)
 5. `kis status` — WS 접속키 세션 캐시 여부 확인
 
-- 설정: `config/config.py` 한투 전용 키·CANO·ACNT_PRDT_CD · `settings.json` `kis` 블록 (`paper_rps` 기본 1.8, `real_rps` 15)
+- 설정: `config/config.py` 한투 전용 키·CANO·ACNT_PRDT_CD · `settings.json` `kis` 블록 (`paper_rps` 기본 1.8, `real_rps` 15, `enforce_entry_guard`/`enforce_portfolio_risk`/`guard_fail_closed` 기본 true)
 - 코드: `kis/` 패키지 · `telegram/commands/kis_cmd.py` · `dispatch.py` 는 `kis` 접두사만 분기
 - **API 명세**: 프로젝트 루트 한투 Open API 엑셀 → `python scripts/kis_docs_convert.py` → `kis_docs/manifest.json` · `kis_docs/apis/*.md`
 
@@ -467,7 +467,7 @@ rank 4 cmd 10 gdcrs add () 100000
 | `auto frac` | 3분할 매수·매도 진행률 (`🟩 [1/3 매수 완료]` 등) · 체결 대기 주문 |
 | `auto frac reset {종목코드}` | 종목 분할 상태 초기화 (보유 주식은 유지, 다음 auto buy 는 1차 진입부터) |
 
-- **자동 청산 정책 (`trading/exit_policy.py`, `settings.json` `exit_policy`):** 손절 = max(매매 계획 손절가, 평단 × (1 − clamp(ATR%×1.5, 3~6%))) · **하한선(최후 손절) −8%** 즉시 시장가 (`hard_floor_pct`) · 1차 익절 평단 + max(ATR%×1.5, 3%) 에서 1/3 매도 후 손절을 본전+0.3% 로 · **2차(최종) 익절 평단 +20%** (`final_take_pct`) — `final_take_mode=partial_trail`(기본)이면 1/3+트레일, `full`이면 잔량 전량(auto sell hard_take 와 정합) · 추매 시 `register_stop(merge_scale_in)` 으로 stage·고점·본전 래칫 유지 · 손절·트레일링 이탈은 **60초 지속** 시에만 매도 · **09:10 전에는 하한선만** 작동. `stls`·`trst` 는 자동 청산 종목을 건너뜀 (이중 매도 방지)
+- **자동 청산 정책 (`trading/exit_policy.py`, `settings.json` `exit_policy`):** 손절 = max(매매 계획 손절가, 평단 × (1 − clamp(ATR%×1.5, 3~6%))) · **하한선(최후 손절) −8%** 즉시 시장가 (`hard_floor_pct`) · 1차 익절 평단 + max(ATR%×1.5, 3%) 에서 1/3 매도 후 손절을 본전+0.3% 로 · **2차(최종) 익절 평단 +20%** (`final_take_pct`) — `final_take_mode=partial_trail`(기본)이면 1/3+트레일, `full`이면 잔량 전량(auto sell hard_take 와 정합) · **Pre-TP1 방어**(`pre_tp1_protect_enabled`): stage 0에서도 MFE/MAE(`high_water`/`low_water`) 추적, 1차 익절 목표폭의 **80%** 도달 시 원 손절폭을 **50%**로 축소 상향(진입가 미만 1틱 상한) · 추매 시 `register_stop(merge_scale_in)` 으로 stage·고점·본전 래칫 유지 · 손절·트레일링 이탈은 **60초 지속** 시에만 매도 · **09:10 전에는 하한선만** 작동. `stls`·`trst` 는 자동 청산 종목을 건너뜀 (이중 매도 방지). 복기에 MFE·MAE·수익 포획률 집계
 - **진입 필터 (`trading/entry_guard.py`, `settings.json` `entry_guard`, 기본 `profile: personal`):** auto buy · watch buy · jggs · 텔레그램 `buy` 공통. 09:10~15:15 · 시황(Bear 신규 1건) · 유동성(참고 표시만, 매수 SKIP 없음 · 추천 채점 제외는 20일 평균 **5억** 미만) · 최근 5분 거래량 **1.2**배 · 체결강도(ka10003) ≥100 (90 미만 차단) · 호가(ka10004) 스프레드 2틱·잔량 **주문×1.5배** · VWAP +3% 이내 · RSI·MACD · 등락률 8%·갭 4%(10시 전) · 매매 계획 +2%·손익비 2.0 · 업종 분산 · 10:30 전 3건 · 상한가 97% · **손실 매도 후 2영업일 재진입 금지**. 자동 경로는 `auto_soften`(기본 켜짐): 거래량·체결강도·VWAP·RSI(90 미만)·MACD·당일 +8~25% 추격·실질RR 0.8 이상 미달은 **½배정 통과**. **SKIP** 은 시간·Panic·Bear 한도·스프레드·장 초반 한도·실손실 재진입·상한가·목표가≤현재가·목표가>상한가·실질RR&lt;0.8·당일 +25% 이상만. 유동성 하한·페이스는 매수를 막지 않음. 텔레그램 수동 `buy` 는 기존처럼 **경고 후 `y`/`n`** (2분). 모의투자 등에서 체결강도·호가가 비어 있으면 *확인 불가*로 통과
 - **auto buy SKIP 완화:** Gemini REJECT·바스켓 skip·섹터과밀(keep 3)·신호 STALE 은 기본 ½. 바스켓/과밀이 주문을 막지 않음. AI 매수 REJECT 는 매수하한 미달일 때만 SKIP.
   - **수동 `buy` 종합 점수:** auto buy 와 같은 recmtotal 종합 점수(수급55·차트25·환경·재료)를 매겨 `auto_buy.min_score`(기본 50, `auto score` 로 변경) 미만이면 경고 → `y` 승인 (종목당 약 6초 추가, `entry_guard.manual_score_check` false 로 끔 · `manual_min_score` 로 기준 따로 지정, 0 = auto buy 기준). 점수는 접수 메시지와 주문 근거(복기 점수 구간 분석)에 함께 남음
@@ -478,7 +478,7 @@ rank 4 cmd 10 gdcrs add () 100000
 - **보유 종목 추매:** 이미 보유한 종목도 추매 판정(아래 *추매·비중 통제*)을 통과하면 매수 — 리포트 `/ 🆕 1차 매수 진입`, `/ 🔄 2차 추가 매수`, `/ 🔄 3차 최종 매수`, `/ 🚫 매수 차단`, `/ 🚫 추매 차단 (비중 한도)` 표시
 - **3분할 매매 (`trading/fractional_manager.py`, 상태 파일 `config/data/fractional_state.json`, 재시작해도 유지):**
   - 종목별 `buy_step`·`sell_step`(0~3, `MAX_STEP` 상수)·`target_budget`·`sell_base_qty`·체결 대기 주문 저장 (파일 접근은 RLock + 임시 파일 교체)
-  - auto buy: `buy_step` 0 → 타겟 예산 = min(잔액 × 시황·섹터 비율, 비중 한도 여력) 저장 후 **1/3 매수**(🆕 1차 매수 진입) · 1 → 다음 1/3(🔄 2차 추가 매수) · 2 → 남은 1/3(🔄 3차 최종 매수) · **3 → `분할 매수 한도 초과(3/3 완료)`로 차단**(🚫 매수 차단, `🟥 [3/3 매수 완료] (MAX 비중 도달)`)
+  - auto buy: `buy_step` 0 → 타겟 예산 = min(잔액 × 시황·섹터 비율, 비중 한도 여력) 저장 후 **1/3 매수**(🆕 1차 매수 진입) · 1→2차·2→3차는 저장 타겟의 다음 1/3. **`target_budget_reclamp`(기본 on):** 2·3차에서 타겟을 `min(저장, 현재여력)`으로만 **하향** 재클램프(상향 금지, 기집행분 반영) · **3 → `분할 매수 한도 초과(3/3 완료)`로 차단**
   - auto sell: 점수 등급 = 1차 매도 직전 보유 수량(`sell_base_qty`, 기준)의 **누적 매도 목표** (🟡 1/3 · 🟠 2/3 · 🔴 3/3). 이번 수량 = 기준의 목표 비율 − 이미 판 수량(기준 − 현재 보유, 수동 매도 포함) → 이미 목표만큼 팔았으면 `목표 n/3 이미 달성 → 추가 매도 없음` (예: 19주 중 1/3=6주 판 뒤 다시 🟡 → 매도 없음, 🟠 → 7주 더 매도해 누적 2/3·잔량 6주, 🔴 → 잔량 전부). 기준보다 보유가 늘면(추가 매수) 현재 보유를 기준으로 새로 셈. 전량(70점↑·절대 손절) 또는 3/3 매도 체결 → 종목 상태 삭제(초기화). 분할 매도 도중 다시 매수 체결되면 매도 진행률만 0으로
   - **단계는 체결 확인 후에만 올림:** REST 에는 OnReceiveChejanData 가 없어 접수 주문번호를 체결 대기로 저장 → 5초마다 ka10076(당일 체결)로 체결 수량 > 0 확인 시 반영 + 텔레그램 `🧩 [분할 매수 체결] … 🟩 [1/3 매수 완료]` 알림. 접수일이 지난 주문은 잔고 증감으로 판정, 변화 없으면 미체결로 단계 유지
   - 체결 대기 중인 종목은 다음 auto buy·auto sell 에서 제외 · 다른 경로로 전량 매도돼 보유에서 사라진 종목은 auto buy·auto sell 실행 시 자동 정리 · 자동 손절 체결 시에도 초기화
@@ -560,7 +560,7 @@ Panic 시장에서 무조건 '매수 금지' 대신, 이 패닉이 반등 기회
 | `watch analyze [그룹명] [news]` | 조건 미통과 종목까지 전 종목 채점 (종목마다 통과 조건 표시) |
 | `watch buy {투자금액} [그룹명] [news]` | 조건 통과 · 총점 60점↑(`watchlist.min_score`) 종목을 auto buy 와 같은 방식으로 3분할 순차 매수 |
 | `watch sell [그룹명] [news]` | 보유 중인 관심종목만 auto sell 듀얼 트랙 진단 → `y`/`n` 승인 후 시장가 매도 (장외면 defer → 장 개시 후 승인) |
-| `kis watch recm` / `analyze` / `buy {금액}` | 같은 `watchlist.json` · **키움 watch 와 동일 4조건 게이트** + `watchlist.min_score` · 점수/주문은 한투 API (`signal_log` `watch_buy`) |
+| `kis watch recm` / `analyze` / `buy {금액}` | 같은 `watchlist.json` · **키움 watch 와 동일 4조건 게이트** + `watchlist.min_score` · 점수/주문은 한투 API · **공통 entry_guard·portfolio_risk** (`signal_log` `watch_buy`) |
 | `watch groups` | 영웅문(HTS·MTS) 관심그룹 목록 · 그룹코드 · 그룹별 종목 수와 종목명(그룹당 최대 10개) — 실행할 때마다 키움 서버에서 실시간 조회 (ka01300 + 그룹마다 ka01301, 백그라운드 전송) |
 | `watch group {그룹명}` | 그 그룹 종목 리스트 · 현재가(등락률) · 보유 표시 (`watch list {그룹명}` 과 같음) |
 | `watch import {그룹명}` | 영웅문 관심그룹 종목(ka01301)을 로컬 관심종목에 합침 — 이미 있는 종목은 건너뜀 (예: `watch import 지수`) |
@@ -578,7 +578,7 @@ Panic 시장에서 무조건 '매수 금지' 대신, 이 패닉이 반등 기회
 
 - **장중 정기 점검(자동):** 평일 장 시간에 `watch real` / `watch real anal` 을 계좌·모드별로 자동 실행 — 기본 **한투 anal 10:00·12:00·14:00 · 삼증 eval 11:00·13:00·15:00**. `watch_real_schedule.mode` · `account_modes`. 한투+KIS 로그인 시 실잔고↔JSON **드리프트만 TG 안내**(자동 apply 없음). anal 후 `external_watch_state.json`에 floor·액션 저장 → eval 시 **리스크 펄스**(골든타임·방어선·액션악화) → `external_pulse.jsonl`. 장중 스냅샷·AI·펄스는 `logs/review/external_*.jsonl`. **EOD 다이제스트** 기본 15:40(`watch_real_log.eod_digest_time`).
 - **한투 실잔고 sync:** `kis watch real 한투 sync` (dry-run) · `… sync apply` (JSON 반영). 삼증 등 타 계좌 덮어쓰기 금지.
-- **장외 `watch sell` 유예:** 장외 진단 → `deferred_sells.json` → 장 개시 재진단·드리프트 무효화 후 y/n
+- **장외 `watch sell` 유예:** 장외 진단 → `deferred_sells.json` → 장 개시 방향성 재검증(갭하락 긴급상향·상방반등 무효화·open_guard 유지) 후 y/n
 
 - **영웅문 관심그룹:** `[그룹명]` 을 붙이면 로컬 관심종목 대신 그 그룹을 명령 실행 시점에 키움에서 조회해 대상으로 씀 (예: `watch recm 지수 news`, `watch buy 1000000 지수`). 그룹명은 대소문자·공백 무시 일치 → 그룹코드 → 유일한 부분 일치 순으로 찾음. 업종·지수 코드처럼 6자리 주식 종목코드가 아니거나 종목명이 확인되지 않는 항목은 제외하고 안내. 모의투자 로그인에서는 실계좌 영웅문 관심그룹이 조회되지 않을 수 있음
 

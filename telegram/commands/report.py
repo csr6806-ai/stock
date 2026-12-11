@@ -14,7 +14,7 @@ from api.ka10075 import fn_ka10075
 from api.kt00001 import fn_kt00001
 from api.kt00004 import fn_kt00004
 from utils import session
-from utils.formatters import to_float
+from utils.formatters import abs_int, to_float
 from utils.kt00004_fields import (
     holding_pl_amt,
     holding_pl_rt,
@@ -143,22 +143,84 @@ def _account_summary_lines(
     entr = pick_field(src, "entr") or pick_field(result, "entr", "dbst_bal")
     ord_alow = pick_field(src, "ord_alow_amt")
     pymn_alow = pick_field(src, "pymn_alow_amt")
+    d2 = pick_field(result, "d2_entra", "d2entra") or pick_field(src, "d2_entra", "d2entra", "entr_d2")
+    stock_eval_raw = pick_field(result, "tot_est_amt", "evlt_amt")
+    aset_raw = pick_field(result, "aset_evlt_amt", "tot_evlt_amt", "prsm_dpst_aset_amt")
+    purchase_raw = pick_field(result, "tot_pur_amt", "tot_buy_amt")
 
-    rows = [
-        ("예수금", entr, "원"),
-        ("주문가능금액", ord_alow, "원"),
-        ("출금가능금액", pymn_alow, "원"),
-        ("D+2추정예수금", pick_field(result, "d2_entra", "d2entra"), "원"),
-        ("유가잔고평가액", pick_field(result, "tot_est_amt", "evlt_amt"), "원"),
-        ("예탁자산평가액", pick_field(result, "aset_evlt_amt", "tot_evlt_amt", "prsm_dpst_aset_amt"), "원"),
-        ("총매입금액", pick_field(result, "tot_pur_amt", "tot_buy_amt"), "원"),
-    ]
-    for label, raw, unit in rows:
-        if not raw:
-            continue
-        lines.append(f"* {label}: {_format_number(raw)}{unit}")
+    lines.extend(
+        _asset_composition_lines(
+            cash_entr=entr,
+            cash_d2=d2,
+            stock_eval=stock_eval_raw,
+            aset_api=aset_raw,
+            purchase=purchase_raw,
+            holdings=holdings_rows(result),
+            ord_alow=ord_alow,
+            pymn_alow=pymn_alow,
+        )
+    )
 
     lines.extend(_profit_lines(result, realized))
+    return lines
+
+
+def _asset_composition_lines(
+    *,
+    cash_entr: str,
+    cash_d2: str,
+    stock_eval: str,
+    aset_api: str,
+    purchase: str,
+    holdings: list,
+    ord_alow: str = "",
+    pymn_alow: str = "",
+) -> list[str]:
+    """주식·현금 잔고를 한눈에 보이도록 자산 구성 블록을 만든다."""
+    cash_now = abs_int(cash_entr)
+    cash = abs_int(cash_d2) if cash_d2 else cash_now
+    stocks = abs_int(stock_eval)
+    if stocks <= 0 and holdings:
+        stocks = sum(_holding_value(item) for item in holdings)
+        stocks = int(round(stocks))
+    purchase_i = abs_int(purchase)
+    aset_i = abs_int(aset_api)
+    # 전체 = 주식평가 + 현금잔고(D+2 우선). API 예탁자산이 더 크면 참고용으로만 표시
+    total = stocks + cash
+    if total <= 0 and aset_i > 0:
+        total = aset_i
+
+    lines: list[str] = []
+    if total > 0:
+        stock_pct = stocks / total * 100
+        cash_pct = cash / total * 100
+        lines.append(
+            f"* 자산 구성: 전체 {total:,}원 = 주식 {stocks:,}원 ({stock_pct:.1f}%)"
+            f" + 현금잔고 {cash:,}원 ({cash_pct:.1f}%)"
+        )
+        lines.append(
+            f"* 현금잔고: D+2 {cash:,}원"
+            + (f" · 예수금(D+0) {cash_now:,}원" if cash_now and cash_now != cash else "")
+            + (f" · 주문가능 {_format_number(ord_alow)}원" if ord_alow else "")
+        )
+    else:
+        # 폴백: 개별 필드만
+        for label, raw in (
+            ("예수금", cash_entr),
+            ("D+2추정예수금", cash_d2),
+            ("유가잔고평가액", stock_eval),
+        ):
+            if raw:
+                lines.append(f"* {label}: {_format_number(raw)}원")
+
+    if purchase_i > 0:
+        lines.append(f"* 총매입금액: {purchase_i:,}원 (주식 평가 {stocks:,}원)")
+    elif stocks > 0 and total <= 0:
+        lines.append(f"* 유가잔고평가액: {stocks:,}원")
+    if aset_i > 0 and total > 0 and aset_i != total:
+        lines.append(f"* 예탁자산평가액(API): {aset_i:,}원")
+    if pymn_alow:
+        lines.append(f"* 출금가능금액: {_format_number(pymn_alow)}원")
     return lines
 
 
@@ -197,6 +259,14 @@ def _holding_value(item: dict) -> float:
     return value or to_float(item.get("cur_prc"), absolute=True) * to_float(item.get("rmnd_qty"), absolute=True)
 
 
+def _cash_balance(result: dict, deposit: dict | None) -> int:
+    """D+2 추정예수금 우선, 없으면 예수금."""
+    src = deposit or {}
+    d2 = pick_field(result, "d2_entra", "d2entra") or pick_field(src, "d2_entra", "d2entra", "entr_d2")
+    entr = pick_field(src, "entr") or pick_field(result, "entr", "dbst_bal")
+    return abs_int(d2) if d2 else abs_int(entr)
+
+
 def build_report_message(
     result: dict, host_url: str, *, deposit: dict | None = None
 ) -> str:
@@ -204,12 +274,21 @@ def build_report_message(
         deposit = _fetch_deposit_detail(host_url)
     info = _account_summary_lines(result, deposit, fetch_realized_pnl(host_url))
     holdings = holdings_rows(result)
-    info += [SEP, "[보유 종목 현황] (비중 높은 순)" if holdings else "[보유 종목 현황]", SEP]
+    info += [SEP, "[보유 종목 현황] (계좌 비중 높은 순)" if holdings else "[보유 종목 현황]", SEP]
     if not holdings:
         info.append("* (없음)")
     else:
         ranked = sorted(((item, _holding_value(item)) for item in holdings), key=lambda x: x[1], reverse=True)
-        total_value = sum(value for _, value in ranked)
+        stock_total = sum(value for _, value in ranked)
+        cash = _cash_balance(result, deposit)
+        account_total = stock_total + cash
+        if account_total <= 0:
+            account_total = stock_total
+        if cash > 0 and account_total > 0:
+            info.append(
+                f"* 참고: 비중 = 종목평가 ÷ 전체자산(주식 {int(round(stock_total)):,} + 현금 {cash:,})"
+                f" · 현금잔고 비중 {cash / account_total * 100:.1f}%"
+            )
         for idx, (item, value) in enumerate(ranked, 1):
             stk_nm = pick_field(item, "stk_nm") or "-"
             stk_cd = pick_field(item, "stk_cd")
@@ -219,7 +298,12 @@ def build_report_message(
             pl = _format_number(holding_pl_amt(item))
             rt = holding_pl_rt(item) or "-"
             evlt = pick_field(item, "evlt_amt")
-            weight = f" [비중: {value / total_value * 100:.2f}%]" if total_value > 0 else ""
+            if account_total > 0:
+                weight = f" [계좌비중: {value / account_total * 100:.2f}%]"
+            elif stock_total > 0:
+                weight = f" [비중: {value / stock_total * 100:.2f}%]"
+            else:
+                weight = ""
             info.append(f"{idx}. {stk_nm} ({stk_cd}){weight}")
             info.append(f" - 보유 수량: {qty}주 / 매입가: {avg}원" if avg != "-" else f" - 보유 수량: {qty}주")
             evlt_part = f" / 평가 {_format_number(evlt)}원" if evlt else ""

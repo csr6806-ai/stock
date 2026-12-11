@@ -42,9 +42,14 @@ def handle_kis_auto(command: str) -> str:
                 send_message(format_auto_buy_report(res))
             except KisSessionError as exc:
                 send_message(f"KIS auto buy 취소: {exc}")
+            except Exception as exc:
+                send_message(f"KIS auto buy 오류(가드 Fail-safe): {exc}")
 
         threading.Thread(target=_job, daemon=True).start()
-        return f"KIS auto buy 시작 — 예산 {budget:,}원 · 조건 {seq}"
+        return (
+            f"KIS auto buy 시작 — 예산 {budget:,}원 · 조건 {seq} "
+            "(entry_guard·portfolio_risk 적용)"
+        )
     if sub == "sell":
         q = parts[2] if len(parts) == 3 else None
         return start_kis_auto_sell(q)
