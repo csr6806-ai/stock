@@ -22,11 +22,11 @@
 
 [리밸런싱 — plan_rebalance] 실행 흐름
   1) 시황 점수 → 한도 % → 목표 주식액 = 총자산 × 한도
-  2) 초과액 = 주식 평가액 − 목표 − (이미 매도 대기 중인 금액). 총자산의 rebalance_min_excess_pct(2%) 미만이면 무시
-  3) 점수≥rebalance_protect_score 이고 수익률>rebalance_protect_return_pct 인 우량 보유는 제외
-  4) 나머지: 점수 낮은 순 → 수익률 낮은 순 → 평가금 큰 순. 이미 매도 대기 종목 건너뜀
-  5) 종목마다 매도 수량 = min(보유, ⌈남은 초과액 ÷ 현재가⌉) → 차감
-  6) auto sell 진단이 승인 대기 목록에 올림 → y/번호 승인 후 시장가 매도
+  2) 초과액 = 주식 평가액 − 목표 − (이미 매도 대기 중인 금액). 총자산의 rebalance_min_excess_pct(2%) 이상이면 주식비중 트리밍
+  3) 주식비중 초과가 미달이고 rebalance_sector_excess_enabled 이면 섹터별 sector_hard_pct 초과 트리밍
+  4) 점수≥rebalance_protect_score 이고 수익률>rebalance_protect_return_pct 인 우량 보유는 제외
+  5) 나머지: 점수 낮은 순 → 수익률 낮은 순 → 평가금 큰 순. 이미 매도 대기 종목 건너뜀
+  6) 종목마다 매도 수량 = min(보유, ⌈남은 초과액 ÷ 현재가⌉) → 차감 (주문 없음)
 
 [로그] logs/portfolio_risk.log (기각·축소 WARNING · 통과 INFO) + 콘솔.
        텔레그램에는 auto buy 리포트·수동 buy 응답·auto sell 승인 목록에 '[Risk]'·'[Market]' 사유가 표시된다.
@@ -296,9 +296,10 @@ class PortfolioRiskManager:
         already_selling: dict[str, int] | None = None,
         score_by_code: dict[str, int] | None = None,
     ) -> RebalancePlan:
-        """시황 한도를 넘는 주식 평가액을 점수·수익률 하위 종목부터 순차 매도 (주문 없음).
+        """시황 한도·섹터 hard 초과분을 점수·수익률 하위 종목부터 순차 매도 제안 (주문 없음).
 
         score_by_code: 종목별 매도진단 점수. rebalance_protect_score↑ & 수익률 양호면 보호(스킵).
+        주식비중 초과가 min_excess 미달이면 rebalance_sector_excess_enabled 시 섹터 hard 트리밍.
         """
         already_selling = already_selling or {}
         score_by_code = score_by_code or {}
@@ -309,30 +310,58 @@ class PortfolioRiskManager:
         plan = RebalancePlan(limit, assets, equity, target, max(0, excess))
         if not self.enabled or not self.cfg.get("rebalance_enabled", True) or assets <= 0:
             return plan
-        if excess < assets * float(self.cfg["rebalance_min_excess_pct"]) / 100:
-            return plan
-        protect_score = int(self.cfg.get("rebalance_protect_score", 60))
+        min_excess_pct = float(self.cfg.get("rebalance_min_excess_pct", 2.0))
+        min_excess_won = assets * min_excess_pct / 100.0
+        if excess >= min_excess_won:
+            self._append_equity_rebalance_sells(
+                plan, portfolio, already_selling, score_by_code, remaining=excess
+            )
+        elif bool(self.cfg.get("rebalance_sector_excess_enabled", True)):
+            self._append_sector_rebalance_sells(
+                plan, portfolio, already_selling, score_by_code
+            )
+        _emit(
+            logging.WARNING,
+            plan.headline + " → " + (", ".join(f"{s.name} {s.qty:,}주" for s in plan.sells) or "매도 대상 없음"),
+        )
+        return plan
+
+    def _protect_ret_bp(self) -> int:
         protect_ret_pct = float(self.cfg.get("rebalance_protect_return_pct", -3.0))
-        protect_ret_bp = int(protect_ret_pct * 100)
-        remaining = excess
+        return int(protect_ret_pct * 100)
+
+    def _is_protected_holding(self, p: Position, score: int) -> bool:
+        protect_score = int(self.cfg.get("rebalance_protect_score", 60))
+        ret_bp = p.return_bp
+        return (
+            score >= protect_score
+            and ret_bp is not None
+            and ret_bp > self._protect_ret_bp()
+        )
+
+    def _append_equity_rebalance_sells(
+        self,
+        plan: RebalancePlan,
+        portfolio: Portfolio,
+        already_selling: dict[str, int],
+        score_by_code: dict[str, int],
+        *,
+        remaining: float,
+    ) -> None:
         candidates = []
         for p in portfolio.positions.values():
             if p.code in already_selling or p.price <= 0 or p.qty <= 0:
                 continue
             score = int(score_by_code.get(p.code, 0))
-            ret_bp = p.return_bp
-            if (
-                score >= protect_score
-                and ret_bp is not None
-                and ret_bp > protect_ret_bp
-            ):
-                continue  # 우량·양호 보유 보호
+            if self._is_protected_holding(p, score):
+                continue
             candidates.append(p)
         candidates.sort(key=lambda p: _liquidation_key(p, score_by_code.get(p.code, 0)))
+        left = float(remaining)
         for p in candidates:
-            if remaining <= 0:
+            if left <= 0:
                 break
-            qty = min(p.qty, math.ceil(remaining / p.price))
+            qty = min(p.qty, math.ceil(left / p.price))
             score = int(score_by_code.get(p.code, 0))
             ret = "수익률 미확인" if p.return_bp is None else f"수익률 {p.return_bp / 100:+.2f}%"
             plan.sells.append(
@@ -345,12 +374,80 @@ class PortfolioRiskManager:
                     f"현금 비중 리밸런싱 ({ret} · 점수 {score} 하위 순)",
                 )
             )
-            remaining -= qty * p.price
-        _emit(
-            logging.WARNING,
-            plan.headline + " → " + (", ".join(f"{s.name} {s.qty:,}주" for s in plan.sells) or "매도 대상 없음"),
-        )
-        return plan
+            left -= qty * p.price
+
+    def _append_sector_rebalance_sells(
+        self,
+        plan: RebalancePlan,
+        portfolio: Portfolio,
+        already_selling: dict[str, int],
+        score_by_code: dict[str, int],
+    ) -> None:
+        """개별 섹터 sector_hard_pct 초과분 트리밍 (주문 없음)."""
+        assets = float(plan.assets)
+        if assets <= 0:
+            return
+        hard = float(self.cfg.get("sector_hard_pct", 30.0))
+        min_excess_pct = float(self.cfg.get("rebalance_min_excess_pct", 2.0))
+        groups: dict[str, list[Position]] = {}
+        for p in portfolio.positions.values():
+            if p.code in already_selling or p.price <= 0 or p.qty <= 0:
+                continue
+            try:
+                sector = str(self.sector_of(p.code) or "").strip()
+            except Exception:
+                sector = ""
+            if not sector:
+                continue
+            groups.setdefault(sector, []).append(p)
+
+        for sector, positions in groups.items():
+            sector_value = float(sum(p.evaluation for p in positions))
+            sector_pct = sector_value / assets * 100.0
+            if sector_pct < hard + min_excess_pct:
+                continue
+            sector_already = float(
+                sum(
+                    int(already_selling.get(code, 0) or 0)
+                    for code in {p.code for p in positions}
+                )
+            )
+            sector_excess_won = sector_value - (assets * hard / 100.0) - sector_already
+            if sector_excess_won < assets * min_excess_pct / 100.0:
+                continue
+            candidates = []
+            protected_n = 0
+            for p in positions:
+                score = int(score_by_code.get(p.code, 0))
+                if self._is_protected_holding(p, score):
+                    protected_n += 1
+                    continue
+                candidates.append(p)
+            if not candidates:
+                if protected_n:
+                    _emit(
+                        logging.WARNING,
+                        f"섹터 비중 초과({sector}:{sector_pct:.1f}%>{hard:.0f}%) "
+                        f"이나 전 종목 보호 — 강제 매도 생략",
+                    )
+                continue
+            candidates.sort(key=lambda p: _liquidation_key(p, score_by_code.get(p.code, 0)))
+            remaining = sector_excess_won
+            for p in candidates:
+                if remaining <= 0:
+                    break
+                qty = min(p.qty, math.ceil(remaining / p.price))
+                plan.sells.append(
+                    RebalanceSell(
+                        p.code,
+                        p.name,
+                        qty,
+                        p.price,
+                        p.return_bp,
+                        f"섹터 비중 초과({sector}:{sector_pct:.1f}%>{hard:.0f}%)",
+                    )
+                )
+                remaining -= qty * p.price
 
 
 def _liquidation_key(p: Position, score: int = 0) -> tuple:

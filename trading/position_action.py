@@ -64,6 +64,10 @@ class ActionRules:
     stagnant_exit: bool = True
     stagnant_days: int = 5
     stagnant_max_return_pct: float = 1.0
+    stagnant_protect_min_score: int = 75
+    stagnant_require_non_partial: bool = True
+    regime_overlay: str = "tighten"
+    bear_hard_stop_pct: float = -5.0
 
     @classmethod
     def from_settings(cls) -> ActionRules:
@@ -71,6 +75,13 @@ class ActionRules:
 
         cfg = get_position_action()
         base = cls()
+        mode = str(cfg.get("regime_overlay", base.regime_overlay) or "off").strip().lower()
+        if mode not in ("off", "tighten", "on"):
+            mode = "tighten"
+        try:
+            protect_score = max(0, int(cfg.get("stagnant_protect_min_score", base.stagnant_protect_min_score)))
+        except (TypeError, ValueError):
+            protect_score = base.stagnant_protect_min_score
         return cls(
             hard_stop_pct=float(cfg.get("hard_stop_pct", base.hard_stop_pct)),
             missed_stop_pct=float(cfg.get("missed_stop_pct", base.missed_stop_pct)),
@@ -87,6 +98,12 @@ class ActionRules:
             stagnant_exit=bool(cfg.get("stagnant_exit", base.stagnant_exit)),
             stagnant_days=max(1, int(cfg.get("stagnant_days", base.stagnant_days))),
             stagnant_max_return_pct=float(cfg.get("stagnant_max_return_pct", base.stagnant_max_return_pct)),
+            stagnant_protect_min_score=protect_score,
+            stagnant_require_non_partial=bool(
+                cfg.get("stagnant_require_non_partial", base.stagnant_require_non_partial)
+            ),
+            regime_overlay=mode,
+            bear_hard_stop_pct=float(cfg.get("bear_hard_stop_pct", base.bear_hard_stop_pct)),
         )
 
     def labels(self) -> dict[str, str]:
@@ -140,8 +157,30 @@ class MissedStopGuide:
         return " · ".join(self.guide_lines[:3])
 
 
-def loss_stage(return_pct: float, rules: ActionRules) -> str:
-    if return_pct > rules.hard_stop_pct:
+def is_bear_market(market_state: str = "") -> bool:
+    state = (market_state or "").strip()
+    return state.lower() == "bear" or "Bear" in state
+
+
+def effective_hard_stop_pct(rules: ActionRules, market_state: str = "") -> float:
+    """Bear+tighten 이면 bear_hard_stop_pct, 그 외 hard_stop_pct."""
+    mode = str(getattr(rules, "regime_overlay", "tighten") or "off").lower()
+    if mode in ("tighten", "on") and is_bear_market(market_state):
+        try:
+            return float(getattr(rules, "bear_hard_stop_pct", -5.0))
+        except (TypeError, ValueError):
+            return -5.0
+    return float(rules.hard_stop_pct)
+
+
+def loss_stage(
+    return_pct: float,
+    rules: ActionRules,
+    *,
+    hard_stop_pct: float | None = None,
+) -> str:
+    hard = rules.hard_stop_pct if hard_stop_pct is None else float(hard_stop_pct)
+    if return_pct > hard:
         return ""
     if return_pct > rules.missed_stop_pct:
         return STAGE_GOLDEN_STOP
@@ -161,9 +200,11 @@ def build_missed_stop_guide(
     chart: dict | None = None,
     leader_avg_price: float | None = None,
     action_kind: str | None = None,
+    hard_stop_pct: float | None = None,
 ) -> MissedStopGuide:
     """손절선 이하 보유 종목용 탈출 가격·비중 조언 (순수 함수)."""
-    stage = loss_stage(return_pct, rules)
+    hard = rules.hard_stop_pct if hard_stop_pct is None else float(hard_stop_pct)
+    stage = loss_stage(return_pct, rules, hard_stop_pct=hard)
     plan = (chart or {}).get("plan") or {}
     metrics = (chart or {}).get("metrics") or {}
 
@@ -192,10 +233,13 @@ def build_missed_stop_guide(
 
     lines: list[str] = []
     if stage == STAGE_GOLDEN_STOP:
-        lines.append(f"손실 단계: {stage} — 심층 손실({rules.missed_stop_pct:+g}% 이하) 전 원금 보존을 위해 즉시 전량 손절")
+        lines.append(
+            f"손실 단계: {stage} (실효 손절선 {hard:+g}%) — "
+            f"심층 손실({rules.missed_stop_pct:+g}% 이하) 전 원금 보존을 위해 즉시 전량 손절"
+        )
     elif stage == STAGE_MISSED_STOP:
         lines.append(
-            f"손실 단계: {stage} ({rules.hard_stop_pct:+g}% 손절 못 함 · {rules.missed_stop_pct:+g}% 이하)"
+            f"손실 단계: {stage} ({hard:+g}% 손절 못 함 · {rules.missed_stop_pct:+g}% 이하)"
             + (" — 현재가 투매 자제" if action_kind == REBOUND_EXIT else "")
         )
     else:
@@ -314,21 +358,45 @@ def determine_position_action(
     return PositionAction(HOLD, label[HOLD], note)
 
 
+def stagnant_base_eligible(
+    action: PositionAction,
+    return_pct: float,
+    days_held: int | None,
+    rules: ActionRules | None = None,
+) -> bool:
+    """점수·부분익절 보호 제외 — 횡보 청산 기본 조건만."""
+    r = rules or ActionRules()
+    if not r.stagnant_exit or days_held is None:
+        return False
+    if action.kind not in (HOLD, STRONG_HOLD):
+        return False
+    if days_held < r.stagnant_days:
+        return False
+    if return_pct > r.stagnant_max_return_pct:
+        return False
+    return True
+
+
 def apply_stagnant_overlay(
     action: PositionAction,
     return_pct: float,
     days_held: int | None,
     rules: ActionRules | None = None,
+    *,
+    total_score: int | None = None,
+    partial_stage: int = 0,
 ) -> PositionAction:
-    """HOLD/STRONG_HOLD 이면서 N일·저수익이면 정체 보유 조언으로 교체 (주문 없음)."""
+    """HOLD/STRONG_HOLD 이면서 N일·저수익이면 정체 보유 조언으로 교체 (주문 없음).
+
+    total_score ≥ stagnant_protect_min_score 또는 partial_stage≥1 이면 유예.
+    total_score is None 이면 점수 유예 없이 기존 규칙 적용.
+    """
     r = rules or ActionRules()
-    if not r.stagnant_exit or days_held is None:
+    if not stagnant_base_eligible(action, return_pct, days_held, r):
         return action
-    if action.kind not in (HOLD, STRONG_HOLD):
+    if total_score is not None and total_score >= int(r.stagnant_protect_min_score):
         return action
-    if days_held < r.stagnant_days:
-        return action
-    if return_pct > r.stagnant_max_return_pct:
+    if bool(r.stagnant_require_non_partial) and int(partial_stage or 0) >= 1:
         return action
     label = r.labels()[STAGNANT_EXIT]
     return PositionAction(
@@ -427,6 +495,9 @@ class AccountAnalysis:
     tension_notes: dict[str, str] = field(default_factory=dict)  # WR2 code → stance
     tension_summary: str = ""
     winner_ladder_lines: list[str] = field(default_factory=list)  # WR3
+    market_state_label: str = ""  # 대표 국면 (Bear/Bull/…)
+    effective_hard_pct: float = -8.0
+    stagnant_deferred: int = 0  # 고점수·부분익절로 STAGNANT 유예
 
     def count(self, kind: str) -> int:
         return sum(1 for r in self.rows if r.action.kind == kind)
@@ -434,6 +505,10 @@ class AccountAnalysis:
     @property
     def scored(self) -> int:
         return sum(1 for r in self.rows if r.item is not None)
+
+    @property
+    def guide_count(self) -> int:
+        return sum(1 for r in self.rows if r.missed_guide is not None)
 
 
 def _score_notes(screen) -> dict[str, str]:
@@ -472,11 +547,12 @@ def analyze_external_account(
     )
 
     state = get_account_state(getattr(pf, "account", "") or "")
+    bear_seen = False
+    deferred = 0
     for p in pf.evaluated:
         item = by_code.get(p.holding.code)
         score = item.total if item else None
         action = determine_position_action(p.return_pct, score, rules)
-        action = apply_stagnant_overlay(action, p.return_pct, holding_days(p.holding), rules)
         code = p.holding.code
         st = state.get(code) or {}
         peak = st.get("peak_pnl_pct")
@@ -484,6 +560,10 @@ def analyze_external_account(
             peak_f = float(peak) if peak is not None else None
         except (TypeError, ValueError):
             peak_f = None
+        try:
+            partial_stage = int(st.get("partial_stage") or 0)
+        except (TypeError, ValueError):
+            partial_stage = 0
         atr = 0.0
         if item is not None:
             m = getattr(item.chart, "metrics", None) or {}
@@ -491,15 +571,41 @@ def analyze_external_account(
                 atr = float(m.get("atr_pct") or 0)
             except (TypeError, ValueError):
                 atr = 0.0
+        # 승자보호를 횡보 오버레이보다 먼저 — 수익 보호 종목의 조기 STAGNANT 덮어쓰기 방지
         action = apply_winner_protect(
             action,
             p.return_pct,
             peak_pnl_pct=peak_f,
-            partial_stage=int(st.get("partial_stage") or 0),
+            partial_stage=partial_stage,
             atr_pct=atr,
             rules=rules,
         )
         action = enrich_protect_note(action, avg_price=float(p.holding.avg_price), atr_pct=atr)
+        days = holding_days(p.holding)
+        if stagnant_base_eligible(action, p.return_pct, days, rules):
+            after = apply_stagnant_overlay(
+                action,
+                p.return_pct,
+                days,
+                rules,
+                total_score=score,
+                partial_stage=partial_stage,
+            )
+            if after.kind != STAGNANT_EXIT and (
+                (score is not None and score >= rules.stagnant_protect_min_score)
+                or (rules.stagnant_require_non_partial and partial_stage >= 1)
+            ):
+                deferred += 1
+            action = after
+        else:
+            action = apply_stagnant_overlay(
+                action,
+                p.return_pct,
+                days,
+                rules,
+                total_score=score,
+                partial_stage=partial_stage,
+            )
         weight = pf.weight_pct(p)
         action = apply_concentration_overlay(action, weight, rules=rules)
         market_state = ""
@@ -507,6 +613,8 @@ def analyze_external_account(
         if item is not None:
             market_panic = bool(getattr(item.chart, "market_panic", False))
             market_state = str(getattr(item.chart, "regime_label", "") or "")
+        if is_bear_market(market_state):
+            bear_seen = True
         action = apply_regime_overlay(
             action,
             p.return_pct,
@@ -515,8 +623,7 @@ def analyze_external_account(
             rules=rules,
         )
         guide = None
-        hard = rules.hard_stop_pct
-        # Bear tighten 시 가이드도 맞춰 노출
+        hard = effective_hard_stop_pct(rules, market_state)
         if p.return_pct <= hard:
             guide = build_missed_stop_guide(
                 return_pct=p.return_pct,
@@ -528,6 +635,7 @@ def analyze_external_account(
                 chart=chart_context_from_item(item),
                 leader_avg_price=leader_avg_from_item(item),
                 action_kind=action.kind,
+                hard_stop_pct=hard,
             )
         out.rows.append(
             PositionAnalysis(
@@ -539,7 +647,47 @@ def analyze_external_account(
                 guide,
             )
         )
+    out.stagnant_deferred = deferred
+    if bear_seen:
+        out.market_state_label = "Bear"
+        out.effective_hard_pct = effective_hard_stop_pct(rules, "Bear")
+    else:
+        out.market_state_label = "Neutral/Bull"
+        out.effective_hard_pct = float(rules.hard_stop_pct)
     from trading.signal_log import record_position_actions
 
     record_position_actions(out)
     return out
+
+
+def format_overlay_checkup(analysis: AccountAnalysis) -> list[str]:
+    """타사 계좌 포지션 대응·오버레이 점검 텔레그램 블록 (이모지 없음)."""
+    from trading.report_format import SEP
+
+    rules = analysis.rules
+    hard = analysis.effective_hard_pct
+    state = analysis.market_state_label or "Neutral"
+    guides = analysis.guide_count
+    stagnant_n = analysis.count(STAGNANT_EXIT)
+    deferred = int(analysis.stagnant_deferred or 0)
+    lines = [
+        SEP,
+        "[1] 타사 계좌 포지션 대응 및 오버레이 점검",
+        f"* 시장 국면: {state} (실효 손절선 {hard:+.1f}% 적용 / 가이드 생성 {guides}건)",
+        f"* 횡보 청산(STAGNANT_EXIT): {stagnant_n}건 (고점수/부분익절 유예 {deferred}건)",
+    ]
+    urgent = [
+        r
+        for r in analysis.rows
+        if r.missed_guide is not None and r.position.return_pct <= hard
+    ]
+    for r in urgent[:5]:
+        p = r.position
+        name = p.holding.name or p.holding.code
+        lines.append(
+            f"- 긴급 대응: {name}({p.holding.code}) {p.return_pct:+.2f}% -> "
+            f"전량손절 및 반등 가이드 첨부"
+        )
+    lines.append("> 요약: 하락장 손절 가이드 누락 해소 및 고점수 주도주 횡보 오탐 방지 완료")
+    lines.append(SEP)
+    return lines

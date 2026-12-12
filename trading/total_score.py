@@ -17,8 +17,15 @@
 Threshold Guard (본점수 < 65):
   차트·수급만으로 만든 core 가 65 미만이면 섹터 가중치를 절반(5%→2.5%)으로 Cap 하고,
   남은 비중은 차트·수급 비율로 재배분. 테마 과적합으로 매수 컷(BUY_CUTOFF)을 뚫지 못하게 방어.
+  같은 구간에서 양(+) extras(뉴스 호재 등)는 extras_cap_when_weak_core(기본 +10)로 상한.
+  음수 악재 감점은 전액 반영.
 
-비중 밖 보정 (가중합 뒤에 더함 — 최종 점수 상·하한 없음 · Panic 상한만):
+차트-수급 극단 괴리 가드:
+  min(chart, supply) < divergence_min_component(기본 35)이면 총점을
+  divergence_total_cap(기본 62, 0=비활성) 이하로 제한 — auto_place_above(65) 맹통과 차단.
+  Panic 상한과 동시이면 더 낮은(보수적) 값을 적용.
+
+비중 밖 보정 (가중합 뒤에 더함 — 약한 core 호재 캡 · 괴리/Panic 상한):
   extras : AI 뉴스(−30~+30, 재료 소멸이면 호재분 0) + 추매 판정
 """
 
@@ -113,6 +120,8 @@ class TotalScoreBreakdown:
     event_100: int = NEUTRAL_100
     w_event: float = 0.0
     base_weights: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_WEIGHTS))  # 이 계산에 쓴 설정 가중치 (Guard 전)
+    extras_capped: int = 0  # 호재 상한으로 깎인 점수 (0=미적용)
+    divergence_guarded: bool = False
 
     # -- 환경·재료 종합 (섹터·시황·유동성·재료) -------------------------------
 
@@ -151,9 +160,13 @@ class TotalScoreBreakdown:
         body = " + ".join(parts) + f" = {self.weighted:.1f}"
         if self.guard_applied:
             body += f" · Guard(본점{self.core_100:.0f}<{CORE_GUARD}→섹터½)"
+        if self.extras_capped:
+            body += f" · 호재캡(−{self.extras_capped})"
         if self.extras:
             body += f" {self.extras_note or f'extras{self.extras:+d}'}"
         body += f" → 종합 {self.total}"
+        if self.divergence_guarded:
+            body += " (괴리상한)"
         if self.panic and self.total == _panic_cap():
             body += f" (Panic상한 {_panic_cap()})"
         return body
@@ -226,16 +239,25 @@ def calculate_total_score(
     extras_note: str = "",
     panic: bool = False,
 ) -> TotalScoreBreakdown:
-    """100점 기준 가중 통합 + Threshold Guard (최종 점수 상·하한 없음).
+    """100점 기준 가중 통합 + Threshold Guard · 약한 core 호재 캡 · 차트/수급 괴리 가드.
 
     방어 동작:
       1) 시황·섹터는 절대점이 아니라 0~100 환산 후 비율만 반영 → 테마가 본점 60을 70으로 들어올리지 못함.
       2) core(차트·수급) < 65 이면 섹터 가중 절반, 잔여 비중은 차트·수급에 재배분.
-      3) extras(뉴스·추매)는 가감만 (상·하한 없음) · Panic 이면 PANIC_TOTAL_CAP 상한.
-      차트·수급 점수도 자르지 않고 그대로 가중합 (100 초과·0 미만 가능). 섹터·시황·유동성·재료는 0~100 환산.
-      4) liquidity·event_catalyst 가 None(미산출)이면 중립 50점 — 가중치 합 1.0 유지.
+      3) core < 65 이고 extras > extras_cap_when_weak_core 이면 양(+) 호재만 캡 (악재는 전액).
+      4) min(chart, supply) < divergence_min_component 이면 총점 ≤ divergence_total_cap (0=비활성).
+         Panic 상한과 동시이면 더 낮은 상한 적용.
+      차트·수급 점수는 자르지 않고 그대로 가중합. 섹터·시황·유동성·재료는 0~100 환산.
+      5) liquidity·event_catalyst 가 None(미산출)이면 중립 50점 — 가중치 합 1.0 유지.
     가중치는 호출할 때마다 WeightConfigManager 에서 읽는다 (setweight 변경이 재시작 없이 다음 계산부터 반영).
     """
+    from utils.settings import get_total_score_settings
+
+    cfg = get_total_score_settings()
+    extras_cap = int(cfg.get("extras_cap_when_weak_core", 10))
+    div_min = int(cfg.get("divergence_min_component", 35))
+    div_cap = int(cfg.get("divergence_total_cap", 62))
+
     base = current_weights()
     assert math.isclose(sum(base.values()), 1.0, abs_tol=WEIGHT_TOL), base
     c100, s100 = _score(chart), _score(supply)
@@ -257,17 +279,42 @@ def calculate_total_score(
         ws += freed * (base["supply"] / denom)
         reasons.append(f"Threshold Guard: 본점 {core:.0f}<{CORE_GUARD} → 섹터 가중 ×{SECTOR_GUARD_FACTOR:g}")
 
+    raw_extras = int(extras)
+    used_extras = raw_extras
+    extras_cut = 0
+    if core < CORE_GUARD and raw_extras > extras_cap:
+        used_extras = extras_cap
+        extras_cut = raw_extras - extras_cap
+        reasons.append(
+            f"호재 상한: extras {raw_extras:+d}→{extras_cap:+d} (본점 {core:.0f}<{CORE_GUARD}, 최대 +{extras_cap})"
+        )
+
     weighted = c100 * wc + s100 * ws + sec100 * wsec + mkt100 * wm + liq100 * wl + evt100 * we
-    raw = weighted + extras
-    capped = round(raw)  # 상·하한 없음
-    cap = _panic_cap()
-    total = min(capped, cap) if panic else capped
-    if panic and capped > cap:
-        reasons.append(f"Panic 상한 {cap}점")
+    total = round(weighted + used_extras)
+
+    divergence_guarded = False
+    limits: list[int] = []
+    if div_cap > 0 and min(c100, s100) < div_min:
+        divergence_guarded = True
+        limits.append(div_cap)
+        reasons.append(
+            f"극단 괴리 가드: 차트 {c100} / 수급 {s100} (min<{div_min}) → 총점 상한 {div_cap}"
+        )
+    if panic:
+        limits.append(_panic_cap())
+    if limits:
+        lim = min(limits)
+        if total > lim:
+            if panic and lim == _panic_cap():
+                reasons.append(f"Panic 상한 {_panic_cap()}점")
+            total = lim
 
     note = extras_note
-    if extras and not note:
-        note = f"{extras:+d}"
+    if used_extras and not note:
+        note = f"{used_extras:+d}"
+    if extras_cut:
+        cap_bit = f"호재캡 {raw_extras:+d}→{used_extras:+d}"
+        note = f"{note} · {cap_bit}".strip(" ·") if note else cap_bit
 
     return TotalScoreBreakdown(
         chart_100=c100,
@@ -281,7 +328,7 @@ def calculate_total_score(
         w_market=wm,
         guard_applied=guard,
         weighted=weighted,
-        extras=extras,
+        extras=used_extras,
         extras_note=note,
         panic=panic,
         total=total,
@@ -291,4 +338,6 @@ def calculate_total_score(
         event_100=evt100,
         w_event=we,
         base_weights=base,
+        extras_capped=extras_cut,
+        divergence_guarded=divergence_guarded,
     )

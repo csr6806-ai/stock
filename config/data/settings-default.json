@@ -50,7 +50,10 @@
       "market": 0.05,
       "liquidity": 0.05,
       "event": 0.05
-    }
+    },
+    "extras_cap_when_weak_core": 10,
+    "divergence_min_component": 35,
+    "divergence_total_cap": 62
   },
   "safety_guard": {
     "enabled": true,
@@ -99,7 +102,10 @@
     "rebalance_min_excess_pct": 2.0,
     "rebalance_min_score_diff": 10,
     "rebalance_protect_score": 60,
-    "rebalance_protect_return_pct": -3.0
+    "rebalance_protect_return_pct": -3.0,
+    "rebalance_cost_score_mult": 10.0,
+    "rebalance_block_same_sector_swap": true,
+    "rebalance_sector_excess_enabled": true
   },
   "expert_review": {
     "enabled": true,
@@ -121,6 +127,8 @@
     "stagnant_exit": true,
     "stagnant_days": 5,
     "stagnant_max_return_pct": 1.0,
+    "stagnant_protect_min_score": 75,
+    "stagnant_require_non_partial": true,
     "winner_protect": true,
     "post_partial_breakeven": true,
     "trail_protect_ratio": 0.5,
@@ -419,8 +427,10 @@
     "stale_demote": true,
     "tape_confirm": true,
     "tape_min_strength": 95,
+    "tape_fail_closed_intraday": true,
     "entry_zone_gate": true,
     "entry_zone_below_pct": 3.0,
+    "entry_zone_require_live_intraday": true,
     "sector_crowd_gate": true,
     "crowd_keep_n": 3
   },

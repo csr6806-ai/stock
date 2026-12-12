@@ -108,12 +108,19 @@ class StagnantTest(unittest.TestCase):
         self.assertEqual(merged[0].qty, 15)
 
     def test_overlay(self) -> None:
-        rules = ActionRules(stagnant_exit=True, stagnant_days=5, stagnant_max_return_pct=1.0, hold_score=70)
+        # 점수 유예 없이(None) 기존 STAGNANT 동작 유지
+        rules = ActionRules(
+            stagnant_exit=True,
+            stagnant_days=5,
+            stagnant_max_return_pct=1.0,
+            hold_score=70,
+            stagnant_protect_min_score=75,
+        )
         hold = determine_position_action(0.5, 80, rules)
         self.assertEqual(hold.kind, STRONG_HOLD)
-        out = apply_stagnant_overlay(hold, 0.5, 5, rules)
+        out = apply_stagnant_overlay(hold, 0.5, 5, rules, total_score=None)
         self.assertEqual(out.kind, STAGNANT_EXIT)
-        keep = apply_stagnant_overlay(hold, 0.5, 4, rules)
+        keep = apply_stagnant_overlay(hold, 0.5, 4, rules, total_score=None)
         self.assertEqual(keep.kind, STRONG_HOLD)
         # 손절/익절 계열은 overlay 안 함
         stop = determine_position_action(-9.0, 50, rules)

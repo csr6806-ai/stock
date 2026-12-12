@@ -270,9 +270,14 @@ def _avg_value20(item: TotalItem) -> float:
 
 
 def rank_candidates(items: list[TotalItem], markets: dict[str, MarketStatus] | None = None) -> list[BuyCandidate]:
-    """총점 → 수급 점수 → 20일 평균 거래대금 내림차순으로 1순위부터 번호를 매긴다."""
-    cands = [
-        BuyCandidate(
+    """총점 → 수급 점수 → 20일 평균 거래대금 내림차순으로 1순위부터 번호를 매긴다.
+
+    recmtotal 규칙으로 observe/buy_block 강등된 종목(TAPE_NO_DATA·ZONE_NO_LIVE 등)은
+    skip에 사유를 남겨 즉시 매수하지 않는다.
+    """
+    cands: list[BuyCandidate] = []
+    for i in items:
+        c = BuyCandidate(
             0, i.chart.code, i.chart.name, i.total, i.sd.total, _avg_value20(i), int(i.chart.plan.get("stop") or 0),
             (markets or {}).get(i.chart.market), i.chart.sector_fit, i.chart.scale_in, i.news,
             panic=i.chart.panic_buy, uncapped=i.uncapped_total,
@@ -282,8 +287,11 @@ def rank_candidates(items: list[TotalItem], markets: dict[str, MarketStatus] | N
             scores=score_columns(i.score_breakdown()),
             cond_seqs=list(getattr(i, "cond_seqs", None) or []),
         )
-        for i in items
-    ]
+        act = getattr(i, "log_action", "") or ""
+        note = getattr(i, "log_note", "") or ""
+        if act in ("observe", "buy_block"):
+            c.skip = f"규칙 강등 — {note or act}"
+        cands.append(c)
     cands.sort(key=lambda c: (c.score, c.sd_score, c.avg_value), reverse=True)
     for rank, c in enumerate(cands, 1):
         c.rank = rank
@@ -864,6 +872,8 @@ def skip_bucket(skip: str) -> str:
         return "섹터과밀"
     if "STALE" in s or "재채점" in s:
         return "신호TTL"
+    if "TAPE_NO_DATA" in s or "ZONE_NO_LIVE" in s or s.startswith("규칙 강등"):
+        return "장중시세·유동성"
     if "Panic" in s or "패닉" in s:
         return "패닉"
     if "VI" in s or "ka10054" in s or "안전장치" in s:

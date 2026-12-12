@@ -140,8 +140,10 @@ _DEMOTE_WEIGHT = (
     ("CHASE_LIVE", 18),
     ("PREMIUM", 16),
     ("TAPE_WAIT", 14),
+    ("TAPE_NO_DATA", 14),
     ("DIP_WAIT", 13),
     ("ZONE_HIGH", 13),
+    ("ZONE_NO_LIVE", 13),
     ("NO_ACT", 12),
     ("GAP_WAIT", 11),
     ("CROWD", 10),
@@ -408,28 +410,49 @@ def apply_signal_freshness(result, *, now: datetime | None = None) -> None:
     result.rule_summary = f"{prev} · {bit}".strip(" ·") if prev else bit
 
 
-def apply_tape_confirm(result) -> None:
-    """R13: buy_ok에 유동성 pace·체결강도·스프레드 게이트 (추가 TR 없음)."""
+def apply_tape_confirm(result, *, market_open: bool | None = None) -> None:
+    """R13: buy_ok에 유동성 pace·체결강도·스프레드 게이트 (추가 TR 없음).
+
+    장중(`market_open`)이고 `tape_fail_closed_intraday`이면 liquidity 미확인 시
+    buy_ok를 observe로 강등한다. 장외는 기존 TAPE_SKIP(통과)을 유지한다.
+    """
     from utils.settings import get_auto_buy_settings
 
     cfg = get_recmtotal_settings()
     if not cfg.get("tape_confirm", True):
         return
+    if market_open is None:
+        from utils.market_hours import is_market_open
+
+        market_open = is_market_open()
+    fail_closed = bool(cfg.get("tape_fail_closed_intraday", True))
     eg = get_entry_guard()
     min_pace = float(eg.get("min_value_pace", 0.5))
     min_str = float(cfg.get("tape_min_strength", 95))
     max_spread = int(eg.get("max_spread_ticks", 3))
     min_score = get_auto_buy_settings()["min_score"]
     notes = dict(getattr(result, "rule_notes", None) or {})
-    n_wait = n_ok = n_skip = 0
+    n_wait = n_ok = n_skip = n_nodata = 0
+
+    def _nodata(code: str, item) -> None:
+        nonlocal n_nodata
+        tag = "TAPE_NO_DATA(장중유동성미확인)"
+        _append_note(notes, code, tag)
+        item.log_action = "observe"
+        item.log_note = tag[:80]
+        n_nodata += 1
+
     for i in result.ranked:
         if i.total < min_score or getattr(i, "log_action", "") != "buy_ok":
             continue
         code = i.chart.code
         liq = getattr(i.chart, "liquidity", None)
         if liq is None:
-            _append_note(notes, code, "TAPE_SKIP")
-            n_skip += 1
+            if market_open and fail_closed:
+                _nodata(code, i)
+            else:
+                _append_note(notes, code, "TAPE_SKIP")
+                n_skip += 1
             continue
         tags: list[str] = []
         pace = getattr(liq, "pace", None)
@@ -448,19 +471,24 @@ def apply_tape_confirm(result) -> None:
             i.log_note = tag[:80]
             n_wait += 1
         elif pace is None and strength is None and spread is None:
-            _append_note(notes, code, "TAPE_SKIP")
-            n_skip += 1
+            if market_open and fail_closed:
+                _nodata(code, i)
+            else:
+                _append_note(notes, code, "TAPE_SKIP")
+                n_skip += 1
         else:
             _append_note(notes, code, "TAPE_OK")
             n_ok += 1
     result.rule_notes = notes
-    if n_wait:
+    if n_wait or n_nodata:
         result.ranked = _soft_demote(result.ranked, notes)
     bits = []
     if n_wait:
         bits.append(f"TAPE대기 {n_wait}")
     if n_ok:
         bits.append(f"TAPE통과 {n_ok}")
+    if n_nodata:
+        bits.append(f"TAPE미확인 {n_nodata}")
     if n_skip:
         bits.append(f"TAPE스킵 {n_skip}")
     if bits:
@@ -469,31 +497,45 @@ def apply_tape_confirm(result) -> None:
         result.rule_summary = f"{prev} · {bit}".strip(" ·") if prev else bit
 
 
-def _ref_price(result, item) -> float:
-    """R14용 기준가: live_quotes → metrics.close."""
+def _ref_price_with_source(result, item) -> tuple[float, bool]:
+    """R14용 기준가: (가격, 실시간시세여부). live_quotes 양수 → live, 아니면 close 폴백."""
     code = item.chart.code
     quotes = getattr(result, "live_quotes", None) or {}
     live = quotes.get(code)
     if live and live > 0:
-        return float(live)
+        return float(live), True
     metrics = getattr(item.chart, "metrics", None) or {}
     close = float(metrics.get("close") or 0)
-    return close if close > 0 else 0.0
+    return (close if close > 0 else 0.0), False
 
 
-def apply_entry_zone_gate(result) -> None:
-    """R14: live/close ↔ plan.entry 근접만 buy_ok 유지."""
+def _ref_price(result, item) -> float:
+    """R14용 기준가: live_quotes → metrics.close (하위 호환)."""
+    return _ref_price_with_source(result, item)[0]
+
+
+def apply_entry_zone_gate(result, *, market_open: bool | None = None) -> None:
+    """R14: live/close ↔ plan.entry 근접만 buy_ok 유지.
+
+    장중이고 `entry_zone_require_live_intraday`이면 live_quotes 없이
+    전일 종가로 ENTRY_ZONE을 부여하지 않고 observe로 강등한다.
+    """
     from utils.settings import get_auto_buy_settings
 
     cfg = get_recmtotal_settings()
     if not cfg.get("entry_zone_gate", True):
         return
+    if market_open is None:
+        from utils.market_hours import is_market_open
+
+        market_open = is_market_open()
+    require_live = bool(cfg.get("entry_zone_require_live_intraday", True))
     eg = get_entry_guard()
     below = float(cfg.get("entry_zone_below_pct", 3.0))
     above = float(eg.get("plan_max_premium_pct", 2.0))
     min_score = get_auto_buy_settings()["min_score"]
     notes = dict(getattr(result, "rule_notes", None) or {})
-    n_zone = n_dip = n_high = n_stop = 0
+    n_zone = n_dip = n_high = n_stop = n_nolive = 0
     for i in list(result.ranked):
         if i.total < min_score:
             continue
@@ -505,7 +547,14 @@ def apply_entry_zone_gate(result) -> None:
         stop = float(plan.get("stop") or 0)
         if entry <= 0:
             continue
-        px = _ref_price(result, i)
+        px, is_live = _ref_price_with_source(result, i)
+        if market_open and require_live and not is_live:
+            tag = "ZONE_NO_LIVE(실시간시세미확인)"
+            _append_note(notes, code, tag)
+            i.log_action = "observe"
+            i.log_note = tag[:80]
+            n_nolive += 1
+            continue
         if px <= 0:
             continue
         if stop > 0 and px <= stop:
@@ -533,7 +582,7 @@ def apply_entry_zone_gate(result) -> None:
             i.log_note = tag[:80]
             n_high += 1
     result.rule_notes = notes
-    if n_dip or n_high or n_stop:
+    if n_dip or n_high or n_stop or n_nolive:
         result.ranked = _soft_demote(result.ranked, notes)
     bits = []
     if n_zone:
@@ -544,6 +593,8 @@ def apply_entry_zone_gate(result) -> None:
         bits.append(f"ZONE높음 {n_high}")
     if n_stop:
         bits.append(f"손절이하 {n_stop}")
+    if n_nolive:
+        bits.append(f"시세미확인 {n_nolive}")
     if bits:
         prev = result.rule_summary or ""
         bit = " · ".join(bits)

@@ -116,6 +116,32 @@ def apply_concentration_overlay(
     )
 
 
+def regime_effective_hard_stop(
+    market_state: str = "",
+    *,
+    rules=None,
+    cfg: dict | None = None,
+) -> float:
+    """Bear+tighten 실효 손절선 — position_action.effective_hard_stop_pct 와 동일 기준."""
+    from dataclasses import replace
+
+    from trading.position_action import ActionRules, effective_hard_stop_pct
+    from utils.settings import get_position_action
+
+    r = rules if isinstance(rules, ActionRules) else ActionRules.from_settings()
+    pacfg = cfg if isinstance(cfg, dict) else get_position_action()
+    mode = str(getattr(r, "regime_overlay", None) or pacfg.get("regime_overlay", "tighten") or "off")
+    mode = mode.lower()
+    if mode not in ("off", "tighten", "on"):
+        mode = "tighten"
+    try:
+        bear_stop = float(pacfg.get("bear_hard_stop_pct", getattr(r, "bear_hard_stop_pct", -5.0)))
+    except (TypeError, ValueError):
+        bear_stop = float(getattr(r, "bear_hard_stop_pct", -5.0))
+    patched = replace(r, regime_overlay=mode, bear_hard_stop_pct=bear_stop)
+    return effective_hard_stop_pct(patched, market_state)
+
+
 def apply_regime_overlay(
     action: PositionAction,
     return_pct: float,
@@ -125,14 +151,16 @@ def apply_regime_overlay(
     rules=None,
 ) -> PositionAction:
     """WR11: Bear/Panic 에서 손실 보유를 더 빨리 REDUCE/손절 쪽으로."""
+    from trading.position_action import is_bear_market
     from utils.settings import get_position_action
 
     cfg = get_position_action()
     mode = str(cfg.get("regime_overlay", "tighten") or "off").lower()
+    if rules is not None:
+        mode = str(getattr(rules, "regime_overlay", mode) or mode).lower()
     if mode not in ("tighten", "on"):
         return action
-    state = (market_state or "").strip()
-    bear = state.lower() == "bear" or "Bear" in state
+    bear = is_bear_market(market_state)
     if not bear and not market_panic:
         return action
     # 이미 매도계열이면 유지
@@ -145,7 +173,9 @@ def apply_regime_overlay(
         REDUCE,
     ):
         return action
-    bear_stop = float(cfg.get("bear_hard_stop_pct", -5.0))
+    bear_stop = regime_effective_hard_stop(market_state, rules=rules, cfg=cfg) if bear else float(
+        cfg.get("bear_hard_stop_pct", -5.0)
+    )
     if market_panic and bool(cfg.get("panic_force_reduce", True)) and return_pct < 0:
         return PositionAction(
             REDUCE,

@@ -176,8 +176,11 @@ def _score_summary_lines(item, br) -> list[str]:
     lines.append(
         f"3. 환경·재료: {br.aux_100}점 (가중치 {_weight_pct(br.aux_weight)}) -> {br.aux_points:.1f}점 ({parts})"
     )
-    extras = f" + 보정({br.extras_note or f'{br.extras:+d}'})" if br.extras else ""
+    extras = f" + 보정({br.extras_note or f'{br.extras:+d}'})" if br.extras or getattr(br, "extras_capped", 0) else ""
     lines.append(f"> 합산 {br.weighted:.1f}점{extras} -> 최종 {item.total}점")
+    for reason in getattr(br, "reasons", None) or []:
+        if any(tok in reason for tok in ("호재 상한", "극단 괴리", "Threshold Guard", "Panic")):
+            lines.append(f"* {reason}")
     return lines
 
 
@@ -498,7 +501,7 @@ def format_external_account_report(pf, diagnosis=None) -> str:
 
 def format_external_analysis_report(analysis) -> str:
     """타사 계좌 분석 (watch real anal {계좌}) — analysis: trading.position_action.AccountAnalysis. 평문."""
-    from trading.position_action import ACTION_ORDER
+    from trading.position_action import ACTION_ORDER, format_overlay_checkup
 
     pf, rules = analysis.portfolio, analysis.rules
     labels = rules.labels()
@@ -510,6 +513,10 @@ def format_external_analysis_report(analysis) -> str:
         f"* 대응 요약: {counts}",
         f"* 판단 규칙: {rules.text()}",
     ]
+    try:
+        lines += ["", *format_overlay_checkup(analysis)]
+    except Exception:
+        pass
     if pf.failed:
         lines.append(f"> 현재가 조회 실패 {len(pf.failed)}종목은 분석 제외")
     lines += [SEP, "[종목별 대응] (비중 높은 순)"]

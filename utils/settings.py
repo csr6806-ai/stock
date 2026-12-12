@@ -531,8 +531,12 @@ def get_recmtotal_settings() -> dict:
         "stale_demote": bool(merged.get("stale_demote", True)),
         "tape_confirm": bool(merged.get("tape_confirm", True)),
         "tape_min_strength": max(0.0, float(merged.get("tape_min_strength", 95))),
+        "tape_fail_closed_intraday": bool(merged.get("tape_fail_closed_intraday", True)),
         "entry_zone_gate": bool(merged.get("entry_zone_gate", True)),
         "entry_zone_below_pct": max(0.0, float(merged.get("entry_zone_below_pct", 3.0))),
+        "entry_zone_require_live_intraday": bool(
+            merged.get("entry_zone_require_live_intraday", True)
+        ),
         "sector_crowd_gate": bool(merged.get("sector_crowd_gate", True)),
         "crowd_keep_n": max(1, int(merged.get("crowd_keep_n", 3))),
     }
@@ -625,6 +629,31 @@ def get_scoring_params() -> dict:
 
     params = getattr(rs, "PARAMS", None)
     return dict(params.values()) if params is not None else {}
+
+
+def get_total_score_settings() -> dict:
+    """종합 점수 가드 — 약한 본점수 extras 호재 상한 · 차트/수급 극단 괴리 상한.
+
+    settings.json 에 키가 없어도 settings-default 기본값(10 / 35 / 62)으로 폴백.
+    """
+    block = _merged_block("total_score")
+    try:
+        extras_cap = max(0, int(block.get("extras_cap_when_weak_core", 10)))
+    except (TypeError, ValueError):
+        extras_cap = 10
+    try:
+        div_min = max(0, int(block.get("divergence_min_component", 35)))
+    except (TypeError, ValueError):
+        div_min = 35
+    try:
+        div_cap = max(0, int(block.get("divergence_total_cap", 62)))
+    except (TypeError, ValueError):
+        div_cap = 62
+    return {
+        "extras_cap_when_weak_core": extras_cap,
+        "divergence_min_component": div_min,
+        "divergence_total_cap": div_cap,
+    }
 
 
 def get_market_analysis_params() -> dict:
@@ -724,6 +753,18 @@ def get_portfolio_risk() -> dict:
     except (TypeError, ValueError):
         block["rebalance_min_excess_pct"] = 2.0
     block["rebalance_enabled"] = bool(block.get("rebalance_enabled", True))
+    try:
+        block["rebalance_cost_score_mult"] = max(
+            0.0, float(block.get("rebalance_cost_score_mult", 10.0))
+        )
+    except (TypeError, ValueError):
+        block["rebalance_cost_score_mult"] = 10.0
+    block["rebalance_block_same_sector_swap"] = bool(
+        block.get("rebalance_block_same_sector_swap", True)
+    )
+    block["rebalance_sector_excess_enabled"] = bool(
+        block.get("rebalance_sector_excess_enabled", True)
+    )
     return block
 
 

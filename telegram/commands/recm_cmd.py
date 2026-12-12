@@ -247,6 +247,12 @@ def handle_recmtotal(args: list[str]) -> str:
             news=news,
         )
         send_html_blocks(recm_total.total_blocks(result))
+        score_guard = recm_total.format_score_divergence_report(result)
+        if score_guard:
+            send_message(score_guard)
+        verify = recm_total.format_intraday_entry_verify(result)
+        if verify:
+            send_message(verify)
 
     busy = start_locked("recmtotal", _job)
     if busy:

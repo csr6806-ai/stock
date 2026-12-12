@@ -78,7 +78,7 @@ class TapeConfirmTest(unittest.TestCase):
         ), mock.patch(
             "utils.settings.get_auto_buy_settings", return_value={"min_score": 50}
         ):
-            apply_tape_confirm(result)
+            apply_tape_confirm(result, market_open=False)
         self.assertEqual(ok.log_action, "buy_ok")
         self.assertIn("TAPE_OK", result.rule_notes["OK"])
         self.assertEqual(skip.log_action, "buy_ok")

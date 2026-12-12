@@ -74,7 +74,17 @@ def propose_swap_candidates(
         if not code:
             continue
         score = int(b.get("buy_score", b.get("score", b.get("total", 0))) or 0)
-        buys.append(BuyRow(code=code, name=str(b.get("name") or code), buy_score=score))
+        sector = str(b.get("sector") or "").strip()
+        if not sector:
+            try:
+                from trading.portfolio_manager import stock_sector
+
+                sector = str(stock_sector(code) or "").strip()
+            except Exception:
+                sector = ""
+        buys.append(
+            BuyRow(code=code, name=str(b.get("name") or code), buy_score=score, sector=sector)
+        )
     return propose_rebalance_swaps(held_rows, buys)
 
 DIAGNOSIS_PROMPT = """당신은 20년 경력의 개인 자산관리(PB)·리스크 관리 전문가입니다.

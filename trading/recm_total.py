@@ -354,6 +354,99 @@ def _item_block(
     )
 
 
+def format_score_divergence_report(result: TotalResult) -> str:
+    """약한 본점수 호재 캡 · 차트/수급 극단 괴리 가드 요약 (이모지 없음). 해당 없으면 빈 문자열."""
+    from trading.report_format import SEP
+    from trading.total_score import CORE_GUARD
+    from utils.settings import get_total_score_settings
+
+    cfg = get_total_score_settings()
+    extras_cap = int(cfg.get("extras_cap_when_weak_core", 10))
+    capped_items: list = []
+    div_items: list = []
+    for i in getattr(result, "ranked", None) or []:
+        try:
+            br = i.score_breakdown()
+        except Exception:
+            continue
+        if getattr(br, "extras_capped", 0):
+            capped_items.append((i, br))
+        if getattr(br, "divergence_guarded", False):
+            div_items.append((i, br))
+    if not capped_items and not div_items:
+        return ""
+    lines = [
+        SEP,
+        "[1] 종합 점수 괴리 및 호재 상한 검증",
+        "* 가중치 합계: 1.00 (수급 55% + 차트 25% + 환경/재료 20%)",
+        f"* 호재 상한 캡 발동: {len(capped_items)}종목 (본점수 < {CORE_GUARD} 구간 extras 최대 +{extras_cap} 제한)",
+    ]
+    for i, br in div_items[:12]:
+        name = i.chart.name or i.chart.code
+        code = i.chart.code
+        lines.append(
+            f"- 극단 괴리 차단: {name}({code}) - 차트 {br.chart_100} / 수급 {br.supply_100}"
+            f" -> 총점 {i.total}점 상한 적용"
+        )
+    for i, br in capped_items[:8]:
+        if any(x is i for x, _ in div_items):
+            continue
+        name = i.chart.name or i.chart.code
+        code = i.chart.code
+        lines.append(
+            f"- 호재 캡: {name}({code}) - 본점 {br.core_100:.0f} · extras 캡 −{br.extras_capped}"
+            f" -> 총점 {i.total}점"
+        )
+    lines.append("> 요약: 약한 본점수 종목의 뉴스 가점 돌파 및 외다리 수급 추격 방지 완료")
+    lines.append(SEP)
+    return "\n".join(lines)
+
+
+def format_intraday_entry_verify(result: TotalResult) -> str:
+    """장중 TAPE/ENTRY ZONE 데이터 미확인 강등 요약 (이모지 없음). 해당 없으면 빈 문자열."""
+    from trading.report_format import SEP
+
+    notes = dict(getattr(result, "rule_notes", None) or {})
+    tape_items: list[tuple] = []
+    zone_items: list[tuple] = []
+    n_buy_ok = 0
+    for i in getattr(result, "ranked", None) or []:
+        note = notes.get(i.chart.code, "") or getattr(i, "log_note", "") or ""
+        if getattr(i, "log_action", "") == "buy_ok":
+            n_buy_ok += 1
+        if "TAPE_NO_DATA" in note:
+            tape_items.append(i)
+        if "ZONE_NO_LIVE" in note:
+            zone_items.append(i)
+    if not tape_items and not zone_items:
+        return ""
+    lines = [
+        SEP,
+        "[1] 장중 추천 진입 검증(TAPE / ENTRY ZONE)",
+        f"* 실시간 통과(buy_ok): {n_buy_ok}종목",
+        f"* 장중 데이터 미확인 강등: TAPE미확인 {len(tape_items)}건 / 시세미확인 {len(zone_items)}건",
+    ]
+    seen: set[str] = set()
+    for i in tape_items + zone_items:
+        code = i.chart.code
+        if code in seen:
+            continue
+        seen.add(code)
+        note = notes.get(code, "") or getattr(i, "log_note", "") or ""
+        if "ZONE_NO_LIVE" in note and "TAPE_NO_DATA" not in note:
+            tag = "ZONE_NO_LIVE(실시간시세미확인)"
+        elif "TAPE_NO_DATA" in note and "ZONE_NO_LIVE" not in note:
+            tag = "TAPE_NO_DATA(장중유동성미확인)"
+        elif "ZONE_NO_LIVE" in note:
+            tag = "ZONE_NO_LIVE(실시간시세미확인)"
+        else:
+            tag = "TAPE_NO_DATA(장중유동성미확인)"
+        lines.append(f"- 강등 종목: {i.chart.name}({code}) - {tag}")
+    lines.append("> 요약: 장중 실시간 호가·현재가 누락 종목의 맹목적 매수 통과 차단 완료")
+    lines.append(SEP)
+    return "\n".join(lines)
+
+
 def total_blocks(result: TotalResult, top_n: int = DEFAULT_TOP_N) -> list[str]:
     """텔레그램 HTML 블록 — 종목별 4단 전문 리포트."""
     from utils.settings import get_auto_buy_settings
@@ -410,6 +503,27 @@ def total_blocks(result: TotalResult, top_n: int = DEFAULT_TOP_N) -> list[str]:
         head.append(esc(f"* STALE: 신호연령 {getattr(result, 'signal_age_sec', 0)}초 — analyze/재실행 권고"))
     if result.rule_summary:
         head.append(esc(f"* 규칙필터: {result.rule_summary}"))
+    _notes = dict(getattr(result, "rule_notes", None) or {})
+    _tape_n = sum(1 for n in _notes.values() if "TAPE_NO_DATA" in n)
+    _zone_n = sum(1 for n in _notes.values() if "ZONE_NO_LIVE" in n)
+    if _tape_n or _zone_n:
+        head.append(
+            esc(f"* 장중 데이터 미확인 강등: TAPE미확인 {_tape_n}건 / 시세미확인 {_zone_n}건")
+        )
+    _extras_n = _div_n = 0
+    for _it in result.ranked:
+        try:
+            _br = _it.score_breakdown()
+        except Exception:
+            continue
+        if getattr(_br, "extras_capped", 0):
+            _extras_n += 1
+        if getattr(_br, "divergence_guarded", False):
+            _div_n += 1
+    if _extras_n or _div_n:
+        head.append(
+            esc(f"* 점수 가드: 호재캡 {_extras_n}건 / 극단괴리 {_div_n}건")
+        )
     if result.cio_summary:
         head.append(esc(f"* AI CIO: {result.cio_summary}"))
     if result.critique_summary:
