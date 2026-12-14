@@ -58,6 +58,7 @@ class RebalanceProtectTest(unittest.TestCase):
                 "equity_bull_pct": 100,
                 "equity_neutral_pct": 50,
                 "equity_bear_pct": 30,
+                "include_external_accounts": False,
             }
         )
         # Force excess: mock exposure_limit to 50%

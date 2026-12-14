@@ -1205,28 +1205,45 @@ def score_stochastic(
 
 def price_metrics(daily: pd.DataFrame) -> dict[str, float]:
     """수익률·60일 범위 내 위치·20일 변동성·MA20 이격·ATR (단위 %는 %값)."""
+    from utils.formatters import to_float
+
     close = daily["close"].astype(float)
-    c = float(close.iloc[-1])
+    c = to_float(close.iloc[-1], None)
+    if c is None or c <= 0:
+        return {}
     out: dict[str, float] = {"close": c}
     for days in (5, 20, 60):
         if len(close) > days:
-            out[f"ret{days}"] = (c / float(close.iloc[-1 - days]) - 1) * 100
-    hi = float(daily["high"].tail(LOOKBACK_DAYS).max())
-    lo = float(daily["low"].tail(LOOKBACK_DAYS).min())
-    if hi > lo:
+            prev = to_float(close.iloc[-1 - days], None)
+            if prev and prev > 0:
+                out[f"ret{days}"] = (c / prev - 1) * 100
+    hi = to_float(daily["high"].tail(LOOKBACK_DAYS).max(), None)
+    lo = to_float(daily["low"].tail(LOOKBACK_DAYS).min(), None)
+    if hi is not None and lo is not None and hi > lo:
         out["pos60"] = (c - lo) / (hi - lo) * 100
     if len(close) > 20:
-        out["vol20"] = float(close.pct_change().tail(20).std() * 100)
-        out["gap_ma20"] = (c / float(close.tail(20).mean()) - 1) * 100
+        vol = to_float(close.pct_change().tail(20).std() * 100, None)
+        if vol is not None:
+            out["vol20"] = vol
+        ma20 = to_float(close.tail(20).mean(), None)
+        if ma20 and ma20 > 0:
+            out["gap_ma20"] = (c / ma20 - 1) * 100
     atr_series = atr(daily["high"].astype(float), daily["low"].astype(float), close, 14).dropna()
     if len(atr_series):
-        out["atr14"] = float(atr_series.iloc[-1])
-        out["atr_pct"] = out["atr14"] / c * 100
+        atr14 = to_float(atr_series.iloc[-1], None)
+        if atr14 is not None and atr14 > 0:
+            out["atr14"] = atr14
+            out["atr_pct"] = atr14 / c * 100
     for p, value in moving_averages(daily).items():
         if p in (20, 60, 120) and pd.notna(value):
-            out[f"ma{p}"] = float(value)
-    out["low20"] = float(daily["low"].tail(20).min())
-    out["high60"] = hi
+            mv = to_float(value, None)
+            if mv is not None:
+                out[f"ma{p}"] = mv
+    low20 = to_float(daily["low"].tail(20).min(), None)
+    if low20 is not None:
+        out["low20"] = low20
+    if hi is not None:
+        out["high60"] = hi
     return out
 
 

@@ -48,6 +48,33 @@ def run_renewal_scheduler() -> None:
             result = handle_login(renewal_mode)
             print(result, flush=True)
             send_message(result)
+            # 한투: 키움과 동일 시각에 자동 갱신 (유효기간 1일 · kis.auto_renewal)
+            try:
+                from kis.kis_auth import format_renewal_message, login, resolve_renewal_mode
+                from utils.settings import get_kis
+
+                if get_kis().get("auto_renewal", True):
+                    kis_mode = resolve_renewal_mode()
+                    if kis_mode:
+                        print(f"[login_renewal] 한투 토큰 갱신 ({kis_mode})", flush=True)
+                        kis_result = login(kis_mode)
+                        kis_msg = format_renewal_message(kis_result)
+                        print(kis_msg, flush=True)
+                        send_message(kis_msg)
+            except Exception as exc:
+                print(f"[login_renewal] 한투 갱신 실패: {exc}", flush=True)
+                try:
+                    from utils.ops_events import record_ops_event
+
+                    record_ops_event("kis-renewal", str(exc), level="error")
+                except Exception:
+                    pass
+                try:
+                    from utils.public_ip import append_public_ip_to_message
+
+                    send_message(append_public_ip_to_message(f"한투 토큰 자동 갱신 실패: {exc}"))
+                except Exception:
+                    send_message(f"한투 토큰 자동 갱신 실패: {exc}")
         if _scheduler_wakeup.is_set():
             _scheduler_wakeup.clear()
         if stop_event.wait(timeout=max(60 - now.second, 1)):

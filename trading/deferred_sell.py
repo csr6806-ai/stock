@@ -11,6 +11,7 @@ import json
 import os
 import threading
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -59,6 +60,8 @@ def _pending_to_dict(p) -> dict:
         "base_qty": int(p.base_qty),
         "kind": getattr(p, "kind", "") or "",
         "escalate": bool(getattr(p, "escalate", False)),
+        "queued_at": str(getattr(p, "queued_at", "") or ""),
+        "plan_ref_price": int(getattr(p, "plan_ref_price", 0) or p.price or 0),
     }
 
 
@@ -80,6 +83,8 @@ def _dict_to_pending(d: dict):
         base_qty=int(d.get("base_qty") or 0),
         kind=str(d.get("kind") or ""),
         escalate=bool(d.get("escalate", False)),
+        queued_at=str(d.get("queued_at") or ""),
+        plan_ref_price=int(d.get("plan_ref_price") or d.get("price") or 0),
     )
 
 
@@ -98,16 +103,27 @@ def save_deferred(
     defer_id = uuid.uuid4().hex[:10]
     now = datetime.now()
     ttl = int(cfg.get("defer_ttl_hours", 18))
+    created = now.isoformat(timespec="seconds")
+    stamped = []
+    for p in pending:
+        try:
+            if not getattr(p, "queued_at", ""):
+                p.queued_at = created
+            if not int(getattr(p, "plan_ref_price", 0) or 0):
+                p.plan_ref_price = int(p.price or 0)
+        except Exception:
+            pass
+        stamped.append(_pending_to_dict(p))
     entry = {
         "id": defer_id,
-        "created_at": now.isoformat(timespec="seconds"),
+        "created_at": created,
         "expires_at": (now + timedelta(hours=ttl)).isoformat(timespec="seconds"),
         "source": source,
         "group": group,
         "codes": list(codes or []),
         "market_closed": True,
         "closed_reason": closed_reason,
-        "orders": [_pending_to_dict(p) for p in pending],
+        "orders": stamped,
     }
     with _lock:
         data = _load()
@@ -167,35 +183,286 @@ def _is_hard_floor_breach(order, live_price: int, cfg: dict | None = None) -> bo
     return ret <= -float(floor_pct)
 
 
+def _asymmetric_bounds(cfg: dict) -> tuple[float, float]:
+    """(up_pct, down_pct). 신규 키 우선 · 없으면 레거시 defer_invalidate_pct 대칭."""
+    legacy = None
+    try:
+        if "defer_invalidate_pct" in cfg:
+            legacy = abs(float(cfg.get("defer_invalidate_pct", 3.0)))
+    except (TypeError, ValueError):
+        legacy = 3.0
+    try:
+        up = float(
+            cfg.get(
+                "defer_invalidate_up_pct",
+                cfg.get("defer_up_invalidate_pct", legacy if legacy is not None else 2.5),
+            )
+        )
+    except (TypeError, ValueError):
+        up = 2.5
+    try:
+        down = float(
+            cfg.get(
+                "defer_invalidate_down_pct",
+                cfg.get("defer_down_escalate_pct", -legacy if legacy is not None else -2.0),
+            )
+        )
+    except (TypeError, ValueError):
+        down = -2.0
+    if down > 0:
+        down = -abs(down)
+    return max(0.0, up), down
+
+
+def infer_defer_reason(order) -> str:
+    """PendingSell → hard_stop|soft_exit_escalate|trailing|rebalance|take_profit."""
+    if getattr(order, "escalate", False):
+        return "hard_stop"
+    kind = str(getattr(order, "kind", "") or "")
+    if kind == "rebalance":
+        return "rebalance"
+    st = str(getattr(order, "sell_type", "") or "")
+    if any(k in st for k in ("절대 손절", "개별 악재", "최후 손절", "하한")):
+        return "hard_stop"
+    if "소프트" in st or "escalate" in st.lower() or "긴급" in st:
+        return "soft_exit_escalate"
+    if "익절" in st:
+        return "take_profit"
+    return "trailing"
+
+
+@dataclass
+class DeferEvalResult:
+    action: str  # ESCALATE_SELL | INVALIDATE_REBOUND | RECHECK_REQUIRED | EXECUTE_SELL | HOLD_CANCEL
+    priority: str  # P0_EMERGENCY | P1_NORMAL | P2_REBALANCE
+    age_sec: float
+    drift_pct: float
+    detail: str
+    reason: str = ""
+
+
+def evaluate_deferred_item(
+    *,
+    plan_ref_price: int | float,
+    current_price: int | float,
+    queued_ts: float | datetime | str | None,
+    reason: str = "trailing",
+    now_ts: float | datetime | None = None,
+    cfg: dict | None = None,
+    soft_exit_escalate_enabled: bool | None = None,
+) -> DeferEvalResult:
+    """유예 매도 신선도·상하방 비대칭 재진단 (엄격 우선순위).
+
+    Fail-safe: plan/current/queued 이상 → RECHECK_REQUIRED (예외 미발생).
+    """
+    cfg = cfg or get_auto_sell_settings()
+    up, down = _asymmetric_bounds(cfg)
+    try:
+        freshness_sec = float(cfg.get("execute_freshness_sec", 180))
+    except (TypeError, ValueError):
+        freshness_sec = 180.0
+    soft_on = (
+        bool(cfg.get("soft_exit_escalate_enabled", True))
+        if soft_exit_escalate_enabled is None
+        else bool(soft_exit_escalate_enabled)
+    )
+    reason = str(reason or "trailing").strip() or "trailing"
+
+    def _to_epoch(raw) -> float | None:
+        if raw is None:
+            return None
+        if isinstance(raw, (int, float)):
+            return float(raw)
+        if isinstance(raw, datetime):
+            return raw.timestamp()
+        text = str(raw).strip()
+        if not text:
+            return None
+        try:
+            return datetime.fromisoformat(text[:19]).timestamp()
+        except ValueError:
+            try:
+                return float(text)
+            except ValueError:
+                return None
+
+    now_epoch = _to_epoch(now_ts) if now_ts is not None else datetime.now().timestamp()
+    if now_epoch is None:
+        now_epoch = datetime.now().timestamp()
+    queued_epoch = _to_epoch(queued_ts)
+    try:
+        plan = float(plan_ref_price or 0)
+        live = float(current_price or 0)
+    except (TypeError, ValueError):
+        plan, live = 0.0, 0.0
+
+    if plan <= 0 or live <= 0 or queued_epoch is None:
+        print(
+            f"[deferred_sell] evaluate fail-safe plan={plan} live={live} queued={queued_ts!r}",
+            flush=True,
+        )
+        return DeferEvalResult(
+            "RECHECK_REQUIRED",
+            "P1_NORMAL",
+            0.0,
+            0.0,
+            "계획가·현재가·대기시각 부족 → 재진단",
+            reason=reason,
+        )
+
+    age_sec = max(0.0, now_epoch - queued_epoch)
+    drift_pct = (live - plan) / plan * 100.0
+
+    # 1) 긴급 / 하드스톱 / 소프트 에스컬레이션 · 하방 급락
+    if reason in ("hard_stop", "soft_exit_escalate") or (soft_on and drift_pct <= down):
+        return DeferEvalResult(
+            "ESCALATE_SELL",
+            "P0_EMERGENCY",
+            age_sec,
+            drift_pct,
+            f"긴급 {reason} drift={drift_pct:+.2f}%≤{down:g}% 또는 hard/soft",
+            reason=reason,
+        )
+
+    stale = age_sec > freshness_sec
+    if stale:
+        if drift_pct >= up:
+            return DeferEvalResult(
+                "INVALIDATE_REBOUND",
+                "P1_NORMAL",
+                age_sec,
+                drift_pct,
+                f"신선도 만료·반등 {drift_pct:+.2f}%≥+{up:g}%",
+                reason=reason,
+            )
+        if drift_pct <= down:
+            return DeferEvalResult(
+                "ESCALATE_SELL",
+                "P0_EMERGENCY",
+                age_sec,
+                drift_pct,
+                f"신선도 만료·급락 {drift_pct:+.2f}%≤{down:g}%",
+                reason=reason,
+            )
+        # 중간대: 재진단 · 리밸런스는 취소 선호
+        if reason == "rebalance":
+            return DeferEvalResult(
+                "HOLD_CANCEL",
+                "P2_REBALANCE",
+                age_sec,
+                drift_pct,
+                f"신선도 만료·리밸런스 보류 drift={drift_pct:+.2f}%",
+                reason=reason,
+            )
+        return DeferEvalResult(
+            "RECHECK_REQUIRED",
+            "P1_NORMAL",
+            age_sec,
+            drift_pct,
+            f"신선도 만료·중간대 drift={drift_pct:+.2f}% → 재진단(fail-safe 손절계 실행)",
+            reason=reason,
+        )
+
+    # Fresh
+    if drift_pct >= up and reason not in ("take_profit", "rebalance"):
+        return DeferEvalResult(
+            "INVALIDATE_REBOUND",
+            "P1_NORMAL",
+            age_sec,
+            drift_pct,
+            f"신선·반등 무효화 {drift_pct:+.2f}%≥+{up:g}%",
+            reason=reason,
+        )
+    priority = "P2_REBALANCE" if reason == "rebalance" else "P1_NORMAL"
+    return DeferEvalResult(
+        "EXECUTE_SELL",
+        priority,
+        age_sec,
+        drift_pct,
+        f"신선 실행 drift={drift_pct:+.2f}%",
+        reason=reason,
+    )
+
+
+_OUTCOME_PATH = Path(__file__).resolve().parent.parent / "logs" / "review" / "deferred_sell_outcomes.jsonl"
+
+
+def record_defer_outcome(
+    *,
+    status: str,
+    code: str = "",
+    name: str = "",
+    plan_ref_price: float = 0,
+    current_price: float = 0,
+    close_price: float | None = None,
+    priority: str = "",
+    reason: str = "",
+    detail: str = "",
+    budget_blocked_krw: float = 0,
+) -> None:
+    """유예·예산 판정 결과 append (사후 복기용)."""
+    plan = float(plan_ref_price or 0)
+    close = float(close_price) if close_price is not None else float(current_price or 0)
+    close_vs_plan = ((close - plan) / plan * 100.0) if plan > 0 and close > 0 else None
+    row = {
+        "at": datetime.now().isoformat(timespec="seconds"),
+        "date": f"{datetime.now():%Y-%m-%d}",
+        "status": status,  # executed|escalated_sell|invalidated_rebound|budget_deferred|recheck|hold_cancel
+        "code": str(code or ""),
+        "name": str(name or ""),
+        "plan_ref_price": plan,
+        "current_price": float(current_price or 0),
+        "close_price": close,
+        "close_vs_plan_pct": None if close_vs_plan is None else round(close_vs_plan, 4),
+        "priority": priority,
+        "reason": reason,
+        "detail": str(detail or "")[:240],
+        "budget_blocked_krw": float(budget_blocked_krw or 0),
+    }
+    try:
+        _OUTCOME_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with _OUTCOME_PATH.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        print(f"[deferred_sell] outcome log: {exc}", flush=True)
+
+
+def load_defer_outcomes(*, days: int = 7, max_items: int = 200) -> list[dict]:
+    if not _OUTCOME_PATH.is_file():
+        return []
+    since = (datetime.now() - timedelta(days=max(1, days))).strftime("%Y-%m-%d")
+    out: list[dict] = []
+    try:
+        for line in _OUTCOME_PATH.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("date") or "") < since:
+                continue
+            out.append(row)
+    except OSError:
+        return []
+    return out[-max_items:]
+
+
 def _classify_defer_drift(order, live_price: int, cfg: dict | None = None) -> tuple[str, str]:
     """방향성·트랙 기반 판정 → (keep|escalate|invalidate, 사유)."""
     cfg = cfg or get_auto_sell_settings()
     snap = int(getattr(order, "price", 0) or 0)
     live = int(live_price or 0)
     signed = _signed_drift_pct(snap, live)
-    try:
-        down = float(cfg.get("defer_down_escalate_pct", -2.0))
-    except (TypeError, ValueError):
-        down = -2.0
-    try:
-        up = float(
-            cfg.get(
-                "defer_up_invalidate_pct",
-                cfg.get("defer_invalidate_pct", 3.0),
-            )
-        )
-    except (TypeError, ValueError):
-        up = 3.0
+    up, down = _asymmetric_bounds(cfg)
 
     if signed <= down:
         return "escalate", f"갭하락 {signed:+.2f}%≤{down:g}% → 긴급 상향"
 
     if signed >= up:
         if _is_profit_track(order):
-            # 익절 트랙 상방: 무효화하지 않고 재진단/유지
             return "keep", f"익절 갭상승 {signed:+.2f}%≥+{up:g}% → 재진단"
         avg = int(getattr(order, "avg_price", 0) or 0)
-        # 위험/손절 트랙이 본절·수익권으로 반등하면 무효화
         if avg > 0 and live >= avg:
             return (
                 "invalidate",
@@ -335,11 +602,37 @@ def activate_deferred_sells(host: str) -> int:
                 _note_signal(src, [p], f"deferred_invalidated · {blocked}")
                 continue
             live = int(held.price or 0)
+            plan_ref = int(p.price or 0)
+            reason = infer_defer_reason(p)
+            ev = evaluate_deferred_item(
+                plan_ref_price=plan_ref,
+                current_price=live,
+                queued_ts=str(item.get("created_at") or ""),
+                reason=reason,
+                cfg=cfg,
+            )
+            # 레거시 트랙 보정 (익절 상방 keep 등)
             action, detail = _classify_defer_drift(p, live, cfg)
-            signed = _signed_drift_pct(int(p.price or 0), live)
+            if ev.action == "ESCALATE_SELL":
+                action, detail = "escalate", ev.detail
+            elif ev.action == "INVALIDATE_REBOUND":
+                action, detail = "invalidate", ev.detail
+            elif ev.action == "HOLD_CANCEL":
+                action, detail = "invalidate", ev.detail
+            signed = ev.drift_pct
             if action == "invalidate":
                 invalid_notes.append(f"{p.code} {detail}")
                 _note_signal(src, [p], f"deferred_invalidated · {detail}")
+                record_defer_outcome(
+                    status="invalidated_rebound",
+                    code=p.code,
+                    name=getattr(p, "name", "") or "",
+                    plan_ref_price=plan_ref,
+                    current_price=live,
+                    priority=ev.priority,
+                    reason=reason,
+                    detail=detail,
+                )
                 print(f"[deferred_sell] 스킵 {p.code}: {detail}", flush=True)
                 continue
             qty = min(int(p.qty), int(held.qty))
@@ -349,10 +642,31 @@ def activate_deferred_sells(host: str) -> int:
             p.held_qty = held.qty
             p.avg_price = held.avg_price
             p.price = live or p.price
-            if action == "escalate":
+            if action == "escalate" or ev.priority == "P0_EMERGENCY":
                 p.escalate = True
                 escalate_notes.append(f"{p.name or p.code}({p.code}) {signed:+.2f}%")
                 _note_signal(src, [p], f"deferred_escalate · {detail}")
+                record_defer_outcome(
+                    status="escalated_sell",
+                    code=p.code,
+                    name=getattr(p, "name", "") or "",
+                    plan_ref_price=plan_ref,
+                    current_price=live,
+                    priority="P0_EMERGENCY",
+                    reason=reason,
+                    detail=detail,
+                )
+            else:
+                record_defer_outcome(
+                    status="executed",
+                    code=p.code,
+                    name=getattr(p, "name", "") or "",
+                    plan_ref_price=plan_ref,
+                    current_price=live,
+                    priority=ev.priority,
+                    reason=reason,
+                    detail=detail,
+                )
             snap_orders.append((src, defer_id, p))
 
     # 처리한 후보만 파일에서 제거 · open_guard 대기는 유지

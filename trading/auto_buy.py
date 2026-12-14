@@ -36,6 +36,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -269,6 +270,13 @@ def _avg_value20(item: TotalItem) -> float:
     return sum(values) / len(values) if values else 0.0
 
 
+def _safe_metric_float(raw, default: float = 0.0) -> float:
+    """차트 지표 float 변환 — pandas.NA / NaN 이 와도 Auto Buy 전체가 죽지 않게."""
+    from utils.formatters import to_float
+
+    return float(to_float(raw, default) or default)
+
+
 def rank_candidates(items: list[TotalItem], markets: dict[str, MarketStatus] | None = None) -> list[BuyCandidate]:
     """총점 → 수급 점수 → 20일 평균 거래대금 내림차순으로 1순위부터 번호를 매긴다.
 
@@ -282,7 +290,7 @@ def rank_candidates(items: list[TotalItem], markets: dict[str, MarketStatus] | N
             (markets or {}).get(i.chart.market), i.chart.sector_fit, i.chart.scale_in, i.news,
             panic=i.chart.panic_buy, uncapped=i.uncapped_total,
             plan=dict(i.chart.plan), target=int(i.chart.plan.get("target") or 0),
-            atr_pct=float(i.chart.metrics.get("atr_pct") or 0.0),
+            atr_pct=_safe_metric_float(i.chart.metrics.get("atr_pct")),
             chart_score=i.chart.raw_total, stock_total=i.stock_total, market_adjust=i.chart.market_adjust,
             scores=score_columns(i.score_breakdown()),
             cond_seqs=list(getattr(i, "cond_seqs", None) or []),
@@ -437,6 +445,12 @@ def _send_buy(host: str, c: BuyCandidate, strategy: str = STRATEGY_TAG) -> None:
                     qty_before=qty_before,
                     oso_keys_before=oso_before,
                     strategy=strategy,
+                    orig_order_price=int(c.order_price or 0),
+                    signal_ts=time.time(),
+                    target_price=int(c.target or 0),
+                    stop_price=int(c.stop or 0),
+                    entry_score=float(c.score or 0),
+                    plan_ref_price=int(c.price or c.order_price or 0),
                 )
             )
         except Exception as exc:
@@ -534,7 +548,7 @@ async def cascade_orders(
         stop_pct_val = resolve_entry_stop_pct(
             price=price,
             stop=int(c.stop or 0),
-            atr_pct_val=float(c.atr_pct) if c.atr_pct else None,
+            atr_pct_val=_safe_metric_float(c.atr_pct) or None,
         )
         c.risk_stop_pct = stop_pct_val
         c.risk_alloc_before = alloc

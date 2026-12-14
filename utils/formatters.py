@@ -13,11 +13,28 @@ import math
 
 
 def to_float(raw, default: float | None = 0.0, *, absolute: bool = False) -> float | None:
-    """'1,234' · '+61300' · '--19' · 12.5 → float. None · 빈 값 · NaN · 무한대 · 해석 불가면 default."""
+    """'1,234' · '+61300' · '--19' · 12.5 → float. None · 빈 값 · NaN · NA · 무한대 · 해석 불가면 default."""
+    if raw is None:
+        return default
+    # pandas.NA / NaT / NAType — float(pd.NA) 는 TypeError 를 내므로 선행 차단
+    try:
+        import pandas as pd
+
+        if not isinstance(raw, (str, bytes, dict, list, tuple)) and pd.isna(raw):
+            return default
+    except (TypeError, ValueError):
+        return default
+    except Exception:
+        pass
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        value = float(raw)
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return default
     else:
-        text = str(raw if raw is not None else "").replace(",", "").strip()
+        text = str(raw).replace(",", "").strip()
+        if text in ("", "<NA>", "NaT", "nan", "NaN", "None"):
+            return default
         digits = text.lstrip("+-")
         if not digits:
             return default

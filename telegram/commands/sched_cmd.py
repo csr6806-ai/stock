@@ -14,6 +14,7 @@ from utils.settings import (
     get_auto_sell_settings,
     get_daily_briefing,
     get_git_sync_time,
+    get_kis,
     get_login_renewal,
     get_market_hours,
     get_nextday_pick,
@@ -126,7 +127,12 @@ def handle_sched_list() -> str:
         _SEP,
         "[1] 자동 스케줄링 현황 (재시작 없이 즉시 반영)",
         _SEP,
-        f"* [{'ON' if renewal.get('enabled', True) else 'OFF'}] 토큰 갱신 (renewal): 매일 {renewal['time']}",
+        f"* [{'ON' if renewal.get('enabled', True) else 'OFF'}] 토큰 갱신 (renewal): 매일 {renewal['time']}"
+        + (
+            f" · 한투도 함께({get_kis().get('renewal_mode', 'last')})"
+            if get_kis().get("auto_renewal", True)
+            else " · 한투 자동갱신 OFF"
+        ),
         f"* [{'ON' if pick.get('morning_enabled') else 'OFF'}] 오전 매수 후보 (morning): 평일 {pick['morning_time']}",
         f"* [{'ON' if pick.get('enabled') else 'OFF'}] 내일의 매수 후보 (pick): 평일 {pick['time']}",
         f"* [{'ON' if sell.get('enabled', True) else 'OFF'}] 정기 매도 진단 (sell): 평일 {_fmt_times(sell.get('schedule') or [])}",
@@ -149,9 +155,10 @@ def handle_sched_list() -> str:
     lines.append(f"* [{'ON' if perf_time else 'OFF'}] 추천·복기 성과 갱신 (perf): {perf_label}")
 
     wknd = "매일(주말 포함)" if briefing.get("weekends", True) else "평일"
+    auto_fix = " · 오류 시 자동수정" if briefing.get("auto_fix", True) else ""
     lines.append(
         f"* [{'ON' if briefing.get('enabled', True) and briefing.get('time') else 'OFF'}]"
-        f" AI 시스템 브리핑 (briefing): {wknd} {briefing.get('time', '')}",
+        f" AI 시스템 브리핑 (briefing): {wknd} {briefing.get('time', '')}{auto_fix}",
     )
     lines.append(
         f"* [{'ON' if git_on and git_time else 'OFF'}] GitHub 자동 업로드 (gitsync): 매일 {git_time or '(없음)'}",
@@ -296,16 +303,23 @@ def handle_sched(args: list[str]) -> str:
         state = "ON" if enabled else "OFF"
         return _change_done(_target_label(canon, account), canon, state, state)
 
-    if action == "set" and len(rest) >= 2 and rest[0].lower() == "briefing" and rest[1].lower() == "weekends":
-        if len(rest) < 3:
-            return "사용법: sched set briefing weekends on|off"
-        flag = _on_off(rest[2])
-        if flag is None:
-            return "weekends 는 on 또는 off 로 입력하세요."
-        before = "주말 포함" if get_daily_briefing().get("weekends", True) else "평일만"
-        set_daily_briefing(weekends=flag)
-        after = "주말 포함" if flag else "평일만"
-        return _change_done("AI 시스템 브리핑 주말", "briefing", before, after)
+    if action == "set" and len(rest) >= 2 and rest[0].lower() == "briefing":
+        sub = rest[1].lower()
+        if sub in ("weekends", "autofix", "auto_fix"):
+            if len(rest) < 3:
+                return f"사용법: sched set briefing {sub} on|off"
+            flag = _on_off(rest[2])
+            if flag is None:
+                return f"{sub} 는 on 또는 off 로 입력하세요."
+            if sub == "weekends":
+                before = "주말 포함" if get_daily_briefing().get("weekends", True) else "평일만"
+                set_daily_briefing(weekends=flag)
+                after = "주말 포함" if flag else "평일만"
+                return _change_done("AI 시스템 브리핑 주말", "briefing", before, after)
+            before = "ON" if get_daily_briefing().get("auto_fix", True) else "OFF"
+            set_daily_briefing(auto_fix=flag)
+            after = "ON" if flag else "OFF"
+            return _change_done("AI 시스템 브리핑 자동수정", "briefing", before, after)
 
     if action in ("set", "add", "del"):
         if len(rest) < 2:
@@ -336,7 +350,8 @@ def handle_sched(args: list[str]) -> str:
         "  sched add|del sell|buy|real.계좌 {HH:MM}\n"
         "  sched set real mode anal|eval · sched set real.{계좌} mode anal|eval\n"
         "  sched on|off {대상} · sched reset [{대상}]\n"
-        "  sched set briefing weekends on|off"
+        "  sched set briefing weekends on|off\n"
+        "  sched set briefing autofix on|off"
     )
 
 

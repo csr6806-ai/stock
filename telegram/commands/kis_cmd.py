@@ -58,6 +58,8 @@ def format_login_report(result: LoginResult) -> str:
         f"* 계좌 번호: {account_label(get_credentials())}",
         f"* 토큰 상태: {token_line}",
         f"* 호출 제한: {_rps_line(result.mode)}",
+        f"* 자동 갱신: {'ON · login renewal 시각에 함께' if get_kis().get('auto_renewal', True) else 'OFF'}"
+        f" (모드 {get_kis().get('renewal_mode', 'last')})",
         SEP,
         "[계좌 잔고 요약]",
         f"* D+2 예수금: {s.deposit_d2:,}원",

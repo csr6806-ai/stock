@@ -21,6 +21,7 @@ _RISK = {
     "rebalance_block_same_sector_swap": True,
     "rebalance_sector_excess_enabled": True,
     "sector_hard_pct": 30.0,
+    "include_external_accounts": False,
 }
 
 

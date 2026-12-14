@@ -24,7 +24,21 @@
   },
   "buy_time": {
     "timeout_sec": 0,
-    "mode": "off"
+    "mode": "off",
+    "max_chase_pct": 1.2,
+    "max_spread_ticks": 3,
+    "allow_market_fallback": true,
+    "max_followup_steps": 10
+  },
+  "buy_followup": {
+    "enabled": true,
+    "followup_max_age_sec": 300,
+    "followup_max_chase_pct": 1.2,
+    "followup_min_rr": 1.3,
+    "followup_max_spread_ticks": 3,
+    "followup_vwap_max_premium_pct": 2.5,
+    "followup_check_vi": true,
+    "followup_fail_closed": true
   },
   "sell_cooldown_hours": 0,
   "trade_costs": {
@@ -32,6 +46,13 @@
     "sell_fee_pct": 0.015,
     "sell_tax_pct": 0.18,
     "slippage_pct": 0.09
+  },
+  "recm_backtest": {
+    "apply_trade_costs": true,
+    "include_slippage": true,
+    "stop_loss_pct": -5.0,
+    "min_bucket_samples": 5,
+    "min_ic_samples": 15
   },
   "max_holdings": 0,
   "nextday_pick": {
@@ -41,6 +62,14 @@
     "top_n": 3,
     "morning_enabled": true,
     "morning_time": "09:30"
+  },
+  "pick_filter": {
+    "exclude_held_in_pick": true,
+    "respect_sector_cap": true,
+    "event_calendar_enabled": true,
+    "event_high_impact_top_n_cap": 2,
+    "bear_regime_score_bonus": 10,
+    "bear_regime_top_n_cap": 2
   },
   "total_score": {
     "weights": {
@@ -105,7 +134,11 @@
     "rebalance_protect_return_pct": -3.0,
     "rebalance_cost_score_mult": 10.0,
     "rebalance_block_same_sector_swap": true,
-    "rebalance_sector_excess_enabled": true
+    "rebalance_sector_excess_enabled": true,
+    "include_external_accounts": true,
+    "external_accounts_scope": ["한투", "삼증"],
+    "external_cache_ttl_sec": 180,
+    "external_fail_mode": "kiwoom_only"
   },
   "expert_review": {
     "enabled": true,
@@ -262,17 +295,22 @@
     "defer_ttl_hours": 18,
     "defer_rediagnose": true,
     "defer_invalidate_pct": 3.0,
-    "defer_up_invalidate_pct": 3.0,
+    "defer_up_invalidate_pct": 2.5,
     "defer_down_escalate_pct": -2.0,
+    "defer_invalidate_up_pct": 2.5,
+    "defer_invalidate_down_pct": -2.0,
     "defer_respect_open_guard": true,
     "execute_freshness": true,
-    "execute_invalidate_pct": 3.0,
+    "execute_freshness_sec": 180,
+    "execute_invalidate_pct": 2.5,
     "execute_rediagnose": false,
+    "soft_exit_escalate_enabled": true,
     "gemini_action": "soft",
     "sell_rank": "advisory",
     "urgency_sort": true,
     "sell_budget_gate": true,
-    "sell_budget_pct": 40,
+    "sell_budget_pct": 35,
+    "sell_budget_emergency_bypass": true,
     "sell_budget_exempt_max_tier": 0,
     "sell_budget_partial_slice": true,
     "sell_budget_min_slice_qty": 1
@@ -350,7 +388,20 @@
     "early_until": "10:30",
     "early_max_entries": 3,
     "upper_limit_pct": 97.0,
-    "loss_reentry_days": 2
+    "loss_reentry_days": 2,
+    "fundamental_guard_enabled": true,
+    "fundamental_cache_sec": 3600,
+    "min_market_cap_bil": 100.0,
+    "hard_min_market_cap_bil": 30.0,
+    "max_per": 80.0,
+    "block_negative_roe_below": -10.0,
+    "max_pbr": 10.0,
+    "min_roe": 0.0,
+    "pos_250d_high_max_pct": 98.0,
+    "pos_250d_low_min_pct": 5.0,
+    "credit_guard_enabled": true,
+    "max_credit_ratio_pct": 7.0,
+    "hard_credit_ratio_pct": 10.0
   },
   "recm_perf_time": "16:10",
   "git_sync": {
@@ -392,8 +443,9 @@
   },
   "daily_briefing": {
     "enabled": true,
-    "time": "10:00",
+    "time": "10:45",
     "weekends": true,
+    "auto_fix": true,
     "review_days": 30,
     "history_days": 14,
     "changelog_days": 30,
@@ -454,6 +506,8 @@
   "kis": {
     "enabled": false,
     "default_mode": "paper",
+    "auto_renewal": true,
+    "renewal_mode": "last",
     "real_rps": 15.0,
     "paper_rps": 1.8,
     "token_cache_path": "config/data/kis_token_cache.json",

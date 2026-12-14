@@ -20,6 +20,7 @@ CFG = {
     "equity_bear_pct": 30.0,
     "rebalance_enabled": True,
     "rebalance_min_excess_pct": 2.0,
+    "include_external_accounts": False,
 }
 SECTOR = {"A1": "반도체", "A2": "반도체", "A3": "반도체", "A4": "반도체", "B1": "2차전지", "B2": "2차전지", "C1": "은행"}
 MARKET = {"A1": "0", "A2": "0", "A3": "10", "A4": "0", "B1": "10", "B2": "10", "C1": "0"}

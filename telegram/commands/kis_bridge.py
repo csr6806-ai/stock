@@ -8,7 +8,19 @@ from kis.kis_auth import login, logout
 from kis.kis_session import KisSessionError, is_logged_in
 from telegram.commands import dispatch as kiwoom_dispatch
 from telegram.commands.kis_cmd import USAGE, format_login_report, format_status
+from utils.public_ip import append_public_ip_to_message
 from utils.settings import get_kis
+
+
+def _kis_login_fail(mode: str, exc: BaseException) -> str:
+    """키움 login 실패와 동일하게 공인 IP 안내 + ops 기록."""
+    try:
+        from utils.ops_events import record_ops_event
+
+        record_ops_event(f"kis-login-{mode}", str(exc), level="error")
+    except Exception:
+        pass
+    return append_public_ip_to_message(f"한투 로그인 실패: {exc}")
 
 _KIWOOM_ONLY = frozenset(
     {
@@ -77,6 +89,15 @@ def kis_usage() -> str:
 
 
 def _require_kis() -> str | None:
+    """세션 없으면 캐시에서 자동 복원 시도 (키움은 login 필수)."""
+    if is_logged_in():
+        return None
+    try:
+        from kis.kis_auth import ensure_session
+
+        ensure_session()
+    except Exception as exc:
+        return f"한투 세션이 없습니다. kis login paper | kis login real ({exc})"
     if not is_logged_in():
         return "한투 세션이 없습니다. kis login paper | kis login real"
     return None
@@ -122,12 +143,12 @@ def dispatch_kis_mirror(command: str) -> str | None:
         try:
             return format_login_report(login("paper"))
         except (KisSessionError, OSError) as exc:
-            return f"한투 로그인 실패: {exc}"
+            return _kis_login_fail("paper", exc)
     if lower == "login real":
         try:
             return format_login_report(login("real"))
         except (KisSessionError, OSError) as exc:
-            return f"한투 로그인 실패: {exc}"
+            return _kis_login_fail("real", exc)
     if lower in ("logout", "로그아웃"):
         logout()
         return "한투 세션을 종료했습니다."

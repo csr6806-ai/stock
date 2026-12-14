@@ -6,7 +6,7 @@
   [전략·매매 복기] : 체결 CSV(logs/YYYYMMDD_{모드}.csv)를 종목별 선입선출(FIFO)로 매수 → 매도를 짝지어
                      청산 건마다 진입·청산 가격, 손익, 보유 기간, 진입 전략·근거, 청산 사유를 만든다.
                      승률 · 손익비(평균 수익 ÷ 평균 손실) · Profit Factor(총수익 ÷ 총손실) · 전략별 · 청산 사유별 · 베스트/워스트.
-                     손익은 체결가 기준(수수료·세금 제외) — 계좌 실현손익은 일일 리포트(ka10074) 참고.
+                     손익은 매수/매도 수수료·증권거래세 반영 세후 기준 — 계좌 실현손익은 일일 리포트(ka10074) 참고.
   [3] 추천·판단 성과 : signal_log(recmtotal · auto buy · watch · 타사 계좌 분석) 의 5·10·20거래일 수익률을
                      종합 점수 구간별 · 출처별 · 대응 액션별로 집계 (액션 적중 = 매도 계열은 이후 하락, 보유 계열은 이후 상승).
                      + 매수·매도 판단(주문 / 점수 미달 스킵 / 필터 스킵 / 보류) 사후 검증과 놓친 상승·하락 TOP N
@@ -938,6 +938,123 @@ def mfe_mae_stats(trips: list[RoundTrip], *, cfg: dict | None = None) -> MfeMaeS
     )
 
 
+def summarize_deferred_sell_outcomes(
+    records: list[dict] | None = None,
+    close_prices: dict[str, float] | None = None,
+    *,
+    days: int = 1,
+) -> dict:
+    """유예매도 판정 집계 — counts + 상태별 평균 close_vs_plan_pct.
+
+    close_prices 가 있으면 종목별 종가로 close_vs_plan_pct 를 재계산해 덮어쓴다.
+    """
+    from trading.deferred_sell import load_defer_outcomes
+
+    rows = list(records) if records is not None else load_defer_outcomes(days=days)
+    if close_prices:
+        enriched = []
+        for r in rows:
+            row = dict(r)
+            code = str(row.get("code") or "")
+            plan = float(row.get("plan_ref_price") or 0)
+            close = float(close_prices.get(code) or row.get("close_price") or 0)
+            if plan > 0 and close > 0:
+                row["close_price"] = close
+                row["close_vs_plan_pct"] = round((close - plan) / plan * 100.0, 4)
+            enriched.append(row)
+        rows = enriched
+
+    def _bucket(status: str) -> list[dict]:
+        aliases = {
+            "executed": ("executed",),
+            "escalated_sell": ("escalated_sell", "escalated_drop"),
+            "invalidated_rebound": ("invalidated_rebound",),
+            "budget_deferred": ("budget_deferred",),
+        }
+        keys = aliases.get(status, (status,))
+        return [r for r in rows if str(r.get("status") or "") in keys]
+
+    def _avg_cvp(bucket: list[dict]) -> float | None:
+        vals = []
+        for r in bucket:
+            v = r.get("close_vs_plan_pct")
+            if v is None:
+                continue
+            try:
+                vals.append(float(v))
+            except (TypeError, ValueError):
+                continue
+        return round(sum(vals) / len(vals), 2) if vals else None
+
+    executed = _bucket("executed")
+    escalated = _bucket("escalated_sell")
+    rebound = _bucket("invalidated_rebound")
+    budget = _bucket("budget_deferred")
+    return {
+        "total": len(rows),
+        "executed": len(executed),
+        "escalated_sell": len(escalated),
+        "invalidated_rebound": len(rebound),
+        "budget_deferred": len(budget),
+        "avg_close_vs_plan": {
+            "executed": _avg_cvp(executed),
+            "escalated_sell": _avg_cvp(escalated),
+            "invalidated_rebound": _avg_cvp(rebound),
+            "budget_deferred": _avg_cvp(budget),
+        },
+        "records": rows,
+    }
+
+
+def format_deferred_sell_review_block(
+    summary: dict | None = None,
+    *,
+    days: int = 1,
+) -> list[str]:
+    """[유예매도 및 매도예산 복기] 텔레그램 블록. 이벤트 0건이면 빈 리스트."""
+    summary = summary if summary is not None else summarize_deferred_sell_outcomes(days=days)
+    if int(summary.get("total") or 0) <= 0:
+        return []
+    av = summary.get("avg_close_vs_plan") or {}
+    esc_avg = av.get("escalated_sell")
+    reb_avg = av.get("invalidated_rebound")
+    bud_avg = av.get("budget_deferred")
+    lines = [
+        "====================",
+        "[1] 유예매도 및 매도예산 복기",
+        (
+            f"* 전체 이벤트: {summary['total']}건 "
+            f"(즉시실행 {summary['executed']} / 긴급전환 {summary['escalated_sell']} / "
+            f"반등무효화 {summary['invalidated_rebound']} / 예산보류 {summary['budget_deferred']})"
+        ),
+        (
+            f"- 긴급전환(P0): {summary['escalated_sell']}건"
+            + (
+                f" (예산 우회 체결 {summary['escalated_sell']}건"
+                + (f", 평균 계획가 대비 {esc_avg:+.1f}%)" if esc_avg is not None else ")")
+            )
+        ),
+        (
+            f"- 반등무효화: {summary['invalidated_rebound']}건"
+            + (f" (종가 기준 계획가 대비 {reb_avg:+.1f}% 회복)" if reb_avg is not None else "")
+        ),
+        (
+            f"- 예산보류: {summary['budget_deferred']}건"
+            + (f" (종가 기준 계획가 대비 {bud_avg:+.1f}%)" if bud_avg is not None else "")
+        ),
+    ]
+    tips = []
+    if summary["invalidated_rebound"] and reb_avg is not None and reb_avg > 0:
+        tips.append("반등무효화 방어 유효")
+    if summary["escalated_sell"]:
+        tips.append("P0 우회 청산으로 추가 하락 차단")
+    if summary["budget_deferred"] and bud_avg is not None and bud_avg < 0:
+        tips.append("예산보류 후 추가 하락 — 상한 재검토")
+    lines.append("> 요약: " + (", ".join(tips) if tips else "유예매도 판정 집계"))
+    lines.append("====================")
+    return lines
+
+
 def format_mfe_mae_block(review: TradeReview) -> list[str]:
     """장마감 청산 효율 및 MFE/MAE 복기 (이모지 없음)."""
     from trading.report_format import SEP
@@ -1348,6 +1465,7 @@ def format_review_report(review: TradeReview, signals: list[dict], *, returns_no
     from utils.trade_log_paths import mode_label_from_tag
 
     days = (review.end - review.start).days + 1
+    defer_block = format_deferred_sell_review_block(days=max(1, days))
     lines = [
         *format_mfe_mae_block(review),
         "",
@@ -1356,6 +1474,8 @@ def format_review_report(review: TradeReview, signals: list[dict], *, returns_no
         *format_score_analysis(review),
         "",
     ]
+    if defer_block:
+        lines += [*defer_block, ""]
     lines += section_title(2, f"매매 복기 (최근 {days}일 · {mode_label_from_tag(review.mode_tag)})")
     stats = trip_stats(review.trips)
     lines.append(
@@ -1371,8 +1491,14 @@ def format_review_report(review: TradeReview, signals: list[dict], *, returns_no
             f"* 승률: {stats.win_rate:.1f}% (수익 {stats.wins} / 손실 {stats.n - stats.wins}) · 손익비 {payoff} · Profit Factor {pf}",
             f"* 손익 합계: {_won(stats.total_pnl)} · 평균 {stats.avg_pct:+.2f}% (수익 평균 {stats.avg_win_pct:+.2f}% / 손실 평균 {stats.avg_loss_pct:+.2f}%)",
             f"* 평균 보유: {stats.avg_hold_days:.1f}일",
-            "> 손익은 체결가 기준 (수수료·세금 제외)",
         ]
+        try:
+            from utils.trade_costs import format_costs_summary_header
+
+            lines += format_costs_summary_header()
+        except Exception:
+            lines.append("* 적용 비용 기준: 매수/매도 수수료 · 증권거래세 반영")
+        lines.append("> 손익은 매수/매도 수수료 및 증권거래세 반영 세후 기준")
         groups: dict[str, list[RoundTrip]] = defaultdict(list)
         for t in review.trips:
             groups[strategy_label(t.entry_strategy)].append(t)

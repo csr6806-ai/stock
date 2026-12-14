@@ -90,6 +90,8 @@ class PendingSell:
     rank_note: str = ""  # AG6 긴급도 순위 근거
     urgency_tier: int = 4  # A4 결정론적 티어 (0=최우선)
     escalate: bool = False  # deferred 갭 하락 긴급 상향 → 정렬 최상위
+    queued_at: str = ""  # ISO — 유예·진단 시각 (신선도 age_sec)
+    plan_ref_price: int = 0  # 유예 스냅샷 계획가 (0이면 price)
 
     @property
     def label(self) -> str:
@@ -218,14 +220,17 @@ def apply_sell_pending_budget_detail(
         return SellBudgetGateResult(list(pending), [], 0.0, 0.0)
     if cap_pct is None:
         try:
-            cap_pct = float(cfg.get("sell_budget_pct", 40))
+            raw_cap = float(cfg.get("sell_budget_pct", 35))
         except (TypeError, ValueError):
-            cap_pct = 40.0
+            raw_cap = 35.0
+        # 0~1 소수면 % 로 환산 (프롬프트 0.35 ↔ 설정 35)
+        cap_pct = raw_cap * 100.0 if 0 < raw_cap <= 1.0 else raw_cap
     cap = max(0.0, float(cap_pct))
     try:
         exempt_max = int(cfg.get("sell_budget_exempt_max_tier", 0))
     except (TypeError, ValueError):
         exempt_max = 0
+    emergency_bypass = bool(cfg.get("sell_budget_emergency_bypass", True))
     partial_slice = bool(cfg.get("sell_budget_partial_slice", True))
     try:
         min_slice = max(1, int(cfg.get("sell_budget_min_slice_qty", 1)))
@@ -244,6 +249,10 @@ def apply_sell_pending_budget_detail(
                 if p.price > 0 and p.held_qty > 0:
                     equity += p.price * p.held_qty
     if equity <= 0 or cap <= 0:
+        print(
+            f"[auto_sell] sell_budget fail-safe bypass equity={equity} cap={cap}",
+            flush=True,
+        )
         return SellBudgetGateResult(list(pending), [], 0.0, cap)
 
     # 긴급도 미설정분 보정 · 정렬 보장
@@ -259,9 +268,10 @@ def apply_sell_pending_budget_detail(
         cost_pct = notional / equity * 100.0 if equity > 0 else 0.0
         tier = urgency_tier(p)
         p.urgency_tier = tier
+        is_p0 = tier <= 0 or bool(getattr(p, "escalate", False))
 
-        # 긴급 손절 티어: 예산 상한 예외 · used 에는 반영
-        if tier <= exempt_max:
+        # P0 긴급: sell_budget_emergency_bypass 또는 exempt_max_tier 로 우회 · used 반영
+        if (emergency_bypass and is_p0) or (tier <= exempt_max):
             kept.append(p)
             used += cost_pct
             exempt_n += 1
@@ -292,6 +302,22 @@ def apply_sell_pending_budget_detail(
                 continue
 
         deferred.append(p)
+        try:
+            from trading.deferred_sell import record_defer_outcome
+
+            record_defer_outcome(
+                status="budget_deferred",
+                code=p.code,
+                name=p.name or "",
+                plan_ref_price=int(getattr(p, "plan_ref_price", 0) or p.price or 0),
+                current_price=int(p.price or 0),
+                priority="P2_REBALANCE" if p.kind == KIND_REBALANCE else "P1_NORMAL",
+                reason=p.sell_type or "",
+                detail=f"budget used={used:.1f}/{cap:g}% need={cost_pct:.1f}%",
+                budget_blocked_krw=float(notional),
+            )
+        except Exception:
+            pass
         print(
             f"[auto_sell] budget defer {p.code} need={cost_pct:.1f}% used={used:.1f}/{cap:g}%",
             flush=True,
@@ -836,13 +862,18 @@ def freshness_invalidate(
 
 
 def filter_pending_freshness(host: str, orders: list[PendingSell]) -> tuple[list[PendingSell], list[str]]:
-    """실행 직전 live 시세로 무효 주문 제거. (유효 목록, 스킵 메모)."""
+    """실행 직전 live 시세 · 비대칭 신선도 재진단으로 무효/긴급 반영."""
+    from trading.deferred_sell import (
+        evaluate_deferred_item,
+        infer_defer_reason,
+        record_defer_outcome,
+    )
     from utils.settings import get_auto_sell_settings
 
     cfg = get_auto_sell_settings()
     if not bool(cfg.get("execute_freshness", True)):
         return list(orders), []
-    invalidate_pct = float(cfg.get("execute_invalidate_pct", cfg.get("defer_invalidate_pct", 3.0)))
+    invalidate_pct = float(cfg.get("execute_invalidate_pct", cfg.get("defer_invalidate_pct", 2.5)))
     kept: list[PendingSell] = []
     notes: list[str] = []
     for o in orders:
@@ -857,10 +888,51 @@ def filter_pending_freshness(host: str, orders: list[PendingSell]) -> tuple[list
             print(f"[auto_sell] freshness quote fail {o.code}: {exc}", flush=True)
             kept.append(o)  # fail-open
             continue
-        reason = freshness_invalidate(o, live, invalidate_pct=invalidate_pct)
-        if reason:
-            notes.append(f"{o.label}: {reason}")
-            print(f"[auto_sell] freshness skip {o.code}: {reason}", flush=True)
+        plan = int(getattr(o, "plan_ref_price", 0) or o.price or 0)
+        queued = str(getattr(o, "queued_at", "") or "") or datetime.now().isoformat(timespec="seconds")
+        defer_reason = infer_defer_reason(o)
+        ev = evaluate_deferred_item(
+            plan_ref_price=plan,
+            current_price=live,
+            queued_ts=queued,
+            reason=defer_reason,
+            cfg=cfg,
+        )
+        if ev.action == "INVALIDATE_REBOUND":
+            notes.append(f"{o.label}: {ev.detail}")
+            record_defer_outcome(
+                status="invalidated_rebound",
+                code=o.code,
+                name=o.name or "",
+                plan_ref_price=plan,
+                current_price=live,
+                priority=ev.priority,
+                reason=defer_reason,
+                detail=ev.detail,
+            )
+            print(f"[auto_sell] freshness skip {o.code}: {ev.detail}", flush=True)
+            continue
+        if ev.action == "HOLD_CANCEL":
+            notes.append(f"{o.label}: {ev.detail}")
+            record_defer_outcome(
+                status="hold_cancel",
+                code=o.code,
+                name=o.name or "",
+                plan_ref_price=plan,
+                current_price=live,
+                priority=ev.priority,
+                reason=defer_reason,
+                detail=ev.detail,
+            )
+            continue
+        if ev.action == "ESCALATE_SELL":
+            o.escalate = True
+            o.urgency_tier = 0
+        # 레거시 대칭 무효화 보조 (익절 되돌림 등)
+        legacy = freshness_invalidate(o, live, invalidate_pct=invalidate_pct)
+        if legacy and ev.action not in ("ESCALATE_SELL", "EXECUTE_SELL"):
+            notes.append(f"{o.label}: {legacy}")
+            print(f"[auto_sell] freshness skip {o.code}: {legacy}", flush=True)
             continue
         if live > 0:
             o.price = live

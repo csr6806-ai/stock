@@ -136,8 +136,9 @@
 
 | 명령 | 설명 |
 |------|------|
-| `kis login paper` / `kis login real` | 한투 OAuth 토큰 발급·`config/data/kis_token_cache.json` 캐시 복원 + 잔고(`TTTC8434R`) 검증 리포트 (**Phase 1**) |
+| `kis login paper` / `kis login real` | 한투 OAuth 토큰 발급·`config/data/kis_token_cache.json` 캐시 복원 + 잔고(`TTTC8434R`) 검증 리포트. 실패 시 공인 IP 안내(키움과 동일) |
 | `kis status` / `kis logout` | 세션·만료 시각 · 토큰 폐기·캐시 삭제 |
+| **한투 토큰 유지** | ① `login renewal` 시각에 키움과 함께 자동 갱신(`kis.auto_renewal`, 기본 ON · `renewal_mode`: last/paper/real) ② API 호출 시 캐시 자동 복원·만료 토큰 1회 재발급 ③ 토큰 발급 네트워크 오류 최대 3회 재시도 |
 | `kis r` | 잔고·보유 종목 (주식잔고조회 연속조회) |
 | `kis price {코드}` | 현재가 (Phase 2 연동 테스트) |
 | `kis flow {코드}` | 일봉·투자자 → `FlowData` + `smart_score` (Phase 2 연동 테스트) |
@@ -268,11 +269,12 @@
 
 #### `점검` (`briefing`)
 
-**AI 시스템 점검 브리핑**을 즉시 생성 (주말 포함 매일 `settings.json` `daily_briefing.time`, 기본 **10:00** 자동 · `daily_briefing.weekends: false` 면 평일만). (`telegram/daily_reviewer.py`)
+**AI 시스템 점검 브리핑**을 즉시 생성 (주말 포함 매일 `settings.json` `daily_briefing.time`, 기본 **10:45** 자동 · `daily_briefing.weekends: false` 면 평일만). (`telegram/daily_reviewer.py`)
 
-- 실행할 때마다 실제 데이터로 현황을 채움: 최근 30일 복기 통계(청산·승률·근거 연결률·제외 행) · 추천 성과 기록 건수 · 데이터 파일별 행 수 · 이미 구현된 기능 · 최근 14일 제안 이력(반복 방지) · **프로그램 변경 이력**(`utils/changelog.py` → `logs/changes/changelog.jsonl`, `daily_briefing.changelog_days`·`changelog_max_entries`, 미기록 스냅샷 변경 경로) · **소스 정적 점검**(`utils/code_audit.py`: 여러 파일의 같은 함수 · 하드코딩 상수 · 광범위 except · TODO · 큰 파일 · 이미 있는 설정 키)
-- Gemini(CTO·수석 퀀트 역할)가 **매매 복기 고도화 1건**(개발자·트레이더·AI 전문가 관점) + **개발·운영 개선 1건**(버그 · 개발 효율 · 공통화 · 설정값 분리 중 1가지, 대상 파일·함수·상수 명시) + **Cursor 용 개발 프롬프트**를 작성 → 텔레그램 2개 메시지(본문 · 프롬프트)
-- 이력: `logs/review/daily_briefing.jsonl` (성공 시 **전문** — `developer`·`trader`·`ai_expert`·개선 4필드·`dev_prompt`·`evidence`·`generated_at`, `version: 2`) · 끄기: `daily_briefing.enabled: false`
+- 실행할 때마다 실제 데이터로 현황을 채움: 최근 30일 복기 통계(청산·승률·근거 연결률·제외 행) · 추천 성과 기록 건수 · 데이터 파일별 행 수 · 이미 구현된 기능 · 최근 14일 제안 이력(반복 방지) · **프로그램 변경 이력**(`utils/changelog.py` → `logs/changes/changelog.jsonl`, `daily_briefing.changelog_days`·`changelog_max_entries`, 미기록 스냅샷 변경 경로) · **소스 정적 점검**(`utils/code_audit.py`) · **런타임 진단**(`utils/runtime_health.py`: `logs/ops/events.jsonl` 운영 오류 · 핵심 모듈 문법 스모크 · 고도화 패치 실패)
+- Gemini(CTO·수석 퀀트 역할)가 **매매 복기 고도화 1건** + **개발·운영 개선 1건**(버그 우선 — 운영 오류·회귀 있으면 필수) + **개발 프롬프트** → 텔레그램 2개 메시지
+- **자동 수정** (`daily_briefing.auto_fix`, 기본 ON): 개선 유형이 **버그**이거나 런타임 진단 `needs_fix`이면 승인 없이 elevate 패치 파이프라인으로 즉시 적용 (`sched set briefing autofix on|off`)
+- 이력: `logs/review/daily_briefing.jsonl` · 끄기: `daily_briefing.enabled: false` · 스케줄: `sched on briefing` · `sched set briefing 10:45`
 
 #### `고도화` (`elevate`) — 15분 승인형 AI 개발
 

@@ -5,7 +5,7 @@
                                                    (재료 소멸 보유 종목 → 최소 1/3 비중 축소 승인 대기)
   auto_buy_schedule(기본 08:15~15:15 매시 :15)   : auto buy {budget} {cond_seq} 정기 실행 (평일·로그인·장중)
   recm_perf_time(기본 16:10)                      : recm_log.csv · review/signal_log.csv 의 5·10·20거래일 수익률(ret5/10/20) 채우기
-  daily_briefing.time(기본 10:00)                 : AI 시스템 점검 브리핑 (telegram/daily_reviewer.py, 로그인 불필요)
+  daily_briefing.time(기본 10:45)                 : AI 시스템 점검 브리핑·오류 시 auto_fix (telegram/daily_reviewer.py)
   watch_real_schedule.accounts                    : 타사 계좌 정기 점검 — mode=eval|anal (account_modes)
                                                    (기본 한투 anal 10:00·12:00·14:00 · 삼증 eval 11:00·13:00·15:00)
   watch_real_log.eod_digest_time(기본 15:40)      : 당일 snapshots·pulse·advisor EOD 다이제스트 TG

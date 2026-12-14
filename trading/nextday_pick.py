@@ -3,13 +3,17 @@
 순위: 주포 지지선 가점(+) 종목 우선 → 종합 점수 → 주포 지지선 점수.
 조건검색 결과가 MAX_STOCKS 를 넘으면 앞에서부터 MAX_STOCKS 종목만 분석한다 (종목당 TR 7회 · 약 5초).
 시초가 갭 필터는 익일 장전(morning)에서 적용 — 장 마감 리포트에는 후보·교체 현황만 요약한다.
+
+추천 슬롯: 보유 종목·섹터 한도·이벤트 캘린더·약세/패닉 시황을 pick_filter 로 반영한다.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
+from pathlib import Path
 
 from api.ka10172 import fetch_condition_stocks
 from trading.gap_queue import format_gap_filter_report
@@ -17,10 +21,23 @@ from trading.kiwoom_tr_manager import FlowData, fetch_flow_data
 from trading.smart_score import SmartScore, calculate_smart_score, score_breakdown_lines, support_watch
 from trading.swap_rebalance import BuyRow, holdings_from_portfolio, propose_rebalance_swaps
 from utils.condition_names import condition_label, condition_name
-from utils.tg_format import bold, esc, fold, italic, level_icon, point_icon, under
+from utils.tg_format import POSITIVE_MIN, bold, esc, italic, level_icon, under
 
 MAX_STOCKS = 40
 _OTHERS_SHOWN = 7
+_EVENT_CALENDAR = Path(__file__).resolve().parent.parent / "config" / "data" / "event_calendar.json"
+_PICK_FILTER_DEFAULTS = {
+    "exclude_held_in_pick": True,
+    "respect_sector_cap": True,
+    "event_calendar_enabled": True,
+    "event_high_impact_top_n_cap": 2,
+    "bear_regime_score_bonus": 10,
+    "bear_regime_top_n_cap": 2,
+}
+_HIGH_IMPACT_TYPES = frozenset(
+    {"EARNINGS", "RATE", "CPI", "FOMC", "MACRO", "INDEX", "PIPELINE", "GUIDANCE"}
+)
+_MACRO_KEYS = frozenset({"macro", "MARKET", "_macro", "market"})
 
 
 class MarketClosedError(RuntimeError):
@@ -38,12 +55,255 @@ class PickResult:
     run_at: datetime = field(default_factory=datetime.now)
     markets: dict = field(default_factory=dict)  # recmsd 시황 브리핑용 MarketStatus
     swap_lines: list[str] = field(default_factory=list)
+    excluded_held: list[str] = field(default_factory=list)
+    excluded_sector: list[str] = field(default_factory=list)
+    event_warnings: list[str] = field(default_factory=list)
+    regime_note: str = ""
+    ok_min_score: int = POSITIVE_MIN
+    effective_top_n: int | None = None
 
 
 def _rank_key(item: tuple[FlowData, SmartScore]) -> tuple[bool, int, int]:
     score = item[1]
     leader_pts = score.points("leader")
     return (leader_pts > 0, score.total, leader_pts)
+
+
+def _pick_filter_cfg() -> dict:
+    try:
+        from utils.settings import get_pick_filter
+
+        return get_pick_filter()
+    except Exception:
+        return dict(_PICK_FILTER_DEFAULTS)
+
+
+def _sector_limits() -> tuple[int, float]:
+    try:
+        from utils.settings import get_portfolio_risk
+
+        pr = get_portfolio_risk()
+        return int(pr.get("sector_max_count", 3)), float(pr.get("sector_hard_pct", 30.0))
+    except Exception:
+        return 3, 30.0
+
+
+def _resolve_sector(code: str, sector_of: Callable[[str], str] | None = None) -> str:
+    if sector_of is not None:
+        raw = sector_of(code)
+    else:
+        try:
+            from trading.portfolio_manager import stock_sector
+
+            raw = stock_sector(code)
+        except Exception:
+            raw = ""
+    sector = str(raw or "").strip()
+    return sector if sector else "기타"
+
+
+def _portfolio_snapshot(host: str, portfolio=None, *, sector_of: Callable[[str], str] | None = None):
+    """(held_codes, held_sector_counts, held_sector_pct, portfolio). Fail-open."""
+    pf = portfolio
+    if pf is None:
+        try:
+            from trading.portfolio_manager import try_portfolio
+
+            pf = try_portfolio(host, refresh=False)
+        except Exception as exc:
+            print(f"[pick] 포트폴리오 스냅샷 실패 (fail-open): {exc}", flush=True)
+            pf = None
+    if pf is None:
+        return set(), {}, {}, None
+
+    held = set(pf.positions.keys())
+    counts: dict[str, int] = {}
+    values: dict[str, int] = {}
+    for code, pos in pf.positions.items():
+        sector = _resolve_sector(code, sector_of)
+        if sector == "기타":
+            continue
+        counts[sector] = counts.get(sector, 0) + 1
+        values[sector] = values.get(sector, 0) + int(getattr(pos, "evaluation", 0) or 0)
+    assets = int(getattr(pf, "market_assets", 0) or 0)
+    pct = {s: (v / assets * 100.0) for s, v in values.items()} if assets > 0 else {}
+    return held, counts, pct, pf
+
+
+def filter_ranked_by_portfolio(
+    ranked: list[tuple[FlowData, SmartScore]],
+    *,
+    held_codes: set[str] | None = None,
+    held_sector_counts: dict[str, int] | None = None,
+    held_sector_pct: dict[str, float] | None = None,
+    exclude_held: bool = True,
+    respect_sector_cap: bool = True,
+    sector_max_count: int = 3,
+    sector_hard_pct: float = 30.0,
+    sector_of: Callable[[str], str] | None = None,
+) -> tuple[list[tuple[FlowData, SmartScore]], list[str], list[str]]:
+    """보유·섹터 한도 반영. 기타/미확인 섹터는 한도 미적용. ranked 는 이미 점수순이어야 한다."""
+    held_codes = held_codes or set()
+    held_sector_counts = held_sector_counts or {}
+    held_sector_pct = held_sector_pct or {}
+    kept: list[tuple[FlowData, SmartScore]] = []
+    excluded_held: list[str] = []
+    excluded_sector: list[str] = []
+    picked_counts: dict[str, int] = {}
+
+    for data, score in ranked:
+        code = data.stk_cd
+        label = f"{data.stk_nm}({code})" if data.stk_nm else code
+        if exclude_held and code in held_codes:
+            excluded_held.append(label)
+            continue
+        sector = _resolve_sector(code, sector_of)
+        if respect_sector_cap and sector != "기타":
+            count_after = held_sector_counts.get(sector, 0) + picked_counts.get(sector, 0)
+            pct_hit = held_sector_pct.get(sector, 0.0) >= float(sector_hard_pct)
+            if count_after >= int(sector_max_count) or pct_hit:
+                excluded_sector.append(f"{label}[{sector}]")
+                continue
+            picked_counts[sector] = picked_counts.get(sector, 0) + 1
+        kept.append((data, score))
+    return kept, excluded_held, excluded_sector
+
+
+def _event_date(raw: object) -> date | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+
+
+def _iter_calendar_events(raw) -> list[dict]:
+    items: list[dict] = []
+    if isinstance(raw, list):
+        for row in raw:
+            if isinstance(row, dict):
+                items.append(row)
+        return items
+    if not isinstance(raw, dict):
+        return items
+    for key, val in raw.items():
+        if not isinstance(val, list):
+            continue
+        for row in val:
+            if not isinstance(row, dict):
+                continue
+            entry = dict(row)
+            if key in _MACRO_KEYS:
+                entry.setdefault("impact", entry.get("impact") or "HIGH")
+                entry.setdefault("event_type", entry.get("event_type") or "MACRO")
+            items.append(entry)
+    return items
+
+
+def _check_upcoming_events(target: date | set[date] | list[date], *, path: Path | None = None) -> list[str]:
+    """event_calendar.json 에서 날짜가 일치하는 이벤트를 경고 문자열로 반환. 파일 없거나 파싱 실패 시 []."""
+    if isinstance(target, date):
+        dates = {target}
+    else:
+        dates = {d for d in target if isinstance(d, date)}
+    if not dates:
+        return []
+    cal_path = path or _EVENT_CALENDAR
+    try:
+        raw = json.loads(cal_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return []
+
+    warnings: list[str] = []
+    seen: set[str] = set()
+    for ev in _iter_calendar_events(raw):
+        ev_date = _event_date(ev.get("date"))
+        if ev_date is None or ev_date not in dates:
+            continue
+        status = str(ev.get("status") or "UPCOMING").strip().upper()
+        if status and status not in ("UPCOMING", "SCHEDULED", ""):
+            # RELEASED 등은 당일 매크로 주의에서 제외 (이미 반영된 재료)
+            if status == "RELEASED":
+                continue
+        etype = str(ev.get("event_type") or "OTHER").strip().upper() or "OTHER"
+        impact_raw = str(ev.get("impact") or "").strip().upper()
+        if impact_raw in ("HIGH", "H"):
+            impact = "HIGH"
+        elif etype in _HIGH_IMPACT_TYPES:
+            impact = "HIGH"
+        else:
+            impact = impact_raw or "MED"
+        title = str(ev.get("title") or etype).strip() or etype
+        key = f"{ev_date.isoformat()}|{title}"
+        if key in seen:
+            continue
+        seen.add(key)
+        warnings.append(f"[{impact}] {title} ({ev_date.isoformat()})")
+        if len(warnings) >= 12:
+            break
+    return warnings
+
+
+def nextday_event_dates(run_at: datetime | None = None) -> set[date]:
+    """익일~+3일 및 다음 평일 (휴장·주말 완충)."""
+    base = (run_at or datetime.now()).date()
+    out: set[date] = set()
+    for i in range(1, 4):
+        out.add(base + timedelta(days=i))
+    nxt = base + timedelta(days=1)
+    while nxt.weekday() >= 5:
+        nxt += timedelta(days=1)
+    out.add(nxt)
+    return out
+
+
+def _evaluate_regime(markets) -> tuple[str, bool]:
+    """Bear/Panic 이면 (안내문구, True). markets 비어 있으면 fail-open."""
+    if not markets:
+        return "", False
+    bear = False
+    for m in markets.values():
+        if getattr(m, "risky", False) or getattr(m, "panic", False):
+            bear = True
+            break
+        state = getattr(m, "state", "")
+        if callable(state):
+            try:
+                state = state()
+            except Exception:
+                state = ""
+        if str(state) in ("Bear", "Panic"):
+            bear = True
+            break
+    if bear:
+        return "약세/패닉 국면: 추천 기준 +10점 상향 및 추천 수 상한 제한", True
+    return "", False
+
+
+def effective_ok_min_score(cfg: dict | None = None, *, bear: bool = False) -> int:
+    cfg = cfg or _pick_filter_cfg()
+    bonus = int(cfg.get("bear_regime_score_bonus", 10)) if bear else 0
+    return POSITIVE_MIN + bonus
+
+
+def effective_top_n(
+    top_n: int,
+    cfg: dict | None = None,
+    *,
+    event_warnings: list[str] | None = None,
+    bear: bool = False,
+) -> int:
+    cfg = cfg or _pick_filter_cfg()
+    n = max(0, int(top_n))
+    warnings = event_warnings or []
+    high_impact = any(w.startswith("[HIGH]") for w in warnings)
+    if high_impact and bool(cfg.get("event_calendar_enabled", True)):
+        n = min(n, int(cfg.get("event_high_impact_top_n_cap", 2)))
+    if bear:
+        n = min(n, int(cfg.get("bear_regime_top_n_cap", 2)))
+    return n
 
 
 def run_pick(
@@ -55,8 +315,11 @@ def run_pick(
     max_stocks: int = MAX_STOCKS,
     rank_key: Callable[[tuple[FlowData, SmartScore]], tuple] = _rank_key,
     tag: str = "pick",
+    pick_mode: str = "nextday",
+    top_n: int | None = None,
 ) -> PickResult:
-    """조건검색 → 종목별 analyze → 순위. require_today 면 첫 종목에 오늘 시세가 없을 때 MarketClosedError."""
+    """조건검색 → 종목별 analyze → 순위. require_today 면 첫 종목에 오늘 시세가 없을 때 MarketClosedError.
+    pick_mode: nextday(익일 이벤트 창) | morning(당일 이벤트)."""
     stocks = fetch_condition_stocks(cond_seq)
     result = PickResult(cond_seq, condition_name(cond_seq), found=len(stocks))
     result.skipped = max(0, len(stocks) - max_stocks)
@@ -75,15 +338,57 @@ def run_pick(
         if progress and idx % 10 == 0 and idx < len(targets):
             progress(f"[{tag}] {idx}/{len(targets)} 종목 분석 완료")
     result.ranked = sorted(scored, key=rank_key, reverse=True)
-    result.swap_lines = _swap_lines_for_pick(host, result.ranked)
+
+    cfg = _pick_filter_cfg()
+    try:
+        from trading.market_analyzer import get_market_status
+
+        result.markets = get_market_status(host) or {}
+    except Exception as exc:
+        print(f"[pick] 시황 조회 실패 (fail-open): {exc}", flush=True)
+        result.markets = {}
+
+    result.regime_note, bear = _evaluate_regime(result.markets)
+    result.ok_min_score = effective_ok_min_score(cfg, bear=bear)
+
+    if bool(cfg.get("event_calendar_enabled", True)):
+        if pick_mode == "morning":
+            event_dates: set[date] = {result.run_at.date()}
+        else:
+            event_dates = nextday_event_dates(result.run_at)
+        result.event_warnings = _check_upcoming_events(event_dates)
+    else:
+        result.event_warnings = []
+
+    held, sector_counts, sector_pct, pf = _portfolio_snapshot(host)
+    sector_max, hard_pct = _sector_limits()
+    result.ranked, result.excluded_held, result.excluded_sector = filter_ranked_by_portfolio(
+        result.ranked,
+        held_codes=held,
+        held_sector_counts=sector_counts,
+        held_sector_pct=sector_pct,
+        exclude_held=bool(cfg.get("exclude_held_in_pick", True)),
+        respect_sector_cap=bool(cfg.get("respect_sector_cap", True)),
+        sector_max_count=sector_max,
+        sector_hard_pct=hard_pct,
+    )
+
+    if top_n is not None:
+        result.effective_top_n = effective_top_n(
+            top_n, cfg, event_warnings=result.event_warnings, bear=bear
+        )
+
+    result.swap_lines = _swap_lines_for_pick(host, result.ranked, portfolio=pf)
     return result
 
 
-def _swap_lines_for_pick(host: str, ranked: list[tuple[FlowData, SmartScore]]) -> list[str]:
+def _swap_lines_for_pick(host: str, ranked: list[tuple[FlowData, SmartScore]], portfolio=None) -> list[str]:
     try:
-        from trading.portfolio_manager import try_portfolio
+        pf = portfolio
+        if pf is None:
+            from trading.portfolio_manager import try_portfolio
 
-        pf = try_portfolio(host, refresh=False)
+            pf = try_portfolio(host, refresh=False)
         if pf is None:
             return []
         holdings = holdings_from_portfolio(pf, host=host)
@@ -118,13 +423,34 @@ def candidate_block(rank: int, data: FlowData, score: SmartScore) -> str:
     return "\n".join(lines)
 
 
-def pick_blocks(result: PickResult, top_n: int) -> list[str]:
-    """텔레그램 HTML 블록 목록."""
-    cond = condition_label(result.cond_seq, result.cond_name)
-    head = [
-        "====================", bold("[1] 내일의 매수 후보 (Next Day Pick)"), "====================",
-        italic(f"{result.run_at:%m/%d %H:%M} · {cond}"),
+def _filter_header_lines(result: PickResult, *, title: str, effective_n: int) -> list[str]:
+    regime = result.regime_note or "정상 국면"
+    event_count = len(result.event_warnings)
+    lines = [
+        "====================",
+        bold(f"[1] {title} ({condition_label(result.cond_seq, result.cond_name)} / 상위 {effective_n}종목)"),
+        f"* 시황/이벤트: {esc(regime)} / 이벤트 주의 {event_count}건",
     ]
+    for warn in result.event_warnings[:8]:
+        lines.append(f"  - {esc(warn)}")
+    lines.append(
+        f"* 사전 제외: 보유중 {len(result.excluded_held)}종목 / 섹터한도 초과 {len(result.excluded_sector)}종목"
+    )
+    lines.append("> 참고: 보유 종목 및 섹터 한도 초과 종목은 추천 슬롯에서 제외됨")
+    lines.append("====================")
+    return lines
+
+
+def pick_blocks(result: PickResult, top_n: int) -> list[str]:
+    """텔레그램 HTML 블록 목록 (이모지 없음)."""
+    cfg = _pick_filter_cfg()
+    _, bear = _evaluate_regime(result.markets)
+    effective_n = result.effective_top_n
+    if effective_n is None:
+        effective_n = effective_top_n(top_n, cfg, event_warnings=result.event_warnings, bear=bear)
+
+    head = _filter_header_lines(result, title="장후 익일 추천", effective_n=effective_n)
+    head.append(italic(f"{result.run_at:%m/%d %H:%M}"))
     if not result.found:
         return ["\n".join(head + ["조건검색 결과 종목이 없습니다."])]
     support = sum(1 for _, s in result.ranked if s.points("leader") > 0)
@@ -140,7 +466,7 @@ def pick_blocks(result: PickResult, top_n: int) -> list[str]:
     if not result.ranked:
         return ["\n".join(head + ["분석 가능한 종목이 없습니다."])]
 
-    top = result.ranked[:top_n]
+    top = result.ranked[:effective_n]
     gap_report = format_gap_filter_report(
         total=len(top),
         immediate_n=len(top),
@@ -149,14 +475,14 @@ def pick_blocks(result: PickResult, top_n: int) -> list[str]:
     )
     blocks = ["\n".join(head), esc(gap_report)]
     blocks += [candidate_block(rank, data, score) for rank, (data, score) in enumerate(top, 1)]
-    others = result.ranked[top_n : top_n + _OTHERS_SHOWN]
+    others = result.ranked[effective_n : effective_n + _OTHERS_SHOWN]
     tail: list[str] = []
     if others:
         tail.append(bold("그 외 순위"))
         tail += [
             f"{level_icon(score.total)} {rank}. {esc(data.label)} {bold(f'{score.total}점')}"
             f" · 주포 {score.points('leader'):+d}"
-            for rank, (data, score) in enumerate(others, top_n + 1)
+            for rank, (data, score) in enumerate(others, effective_n + 1)
         ]
     if result.failed:
         tail.append(f"[ERR] 조회 실패: {esc(', '.join(result.failed))}")

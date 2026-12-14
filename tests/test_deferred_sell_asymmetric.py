@@ -70,11 +70,23 @@ class SettingsFallbackTest(unittest.TestCase):
         data = json.loads(default.read_text(encoding="utf-8"))
         asell = data.setdefault("auto_sell", {})
         asell["defer_invalidate_pct"] = 3.5
-        for k in ("defer_up_invalidate_pct", "defer_down_escalate_pct", "defer_respect_open_guard"):
+        for k in (
+            "defer_up_invalidate_pct",
+            "defer_down_escalate_pct",
+            "defer_invalidate_up_pct",
+            "defer_invalidate_down_pct",
+            "defer_respect_open_guard",
+        ):
             asell.pop(k, None)
         # default 에서도 제거해 merged 폴백 경로 검증
         def_data = json.loads(default.read_text(encoding="utf-8"))
-        for k in ("defer_up_invalidate_pct", "defer_down_escalate_pct", "defer_respect_open_guard"):
+        for k in (
+            "defer_up_invalidate_pct",
+            "defer_down_escalate_pct",
+            "defer_invalidate_up_pct",
+            "defer_invalidate_down_pct",
+            "defer_respect_open_guard",
+        ):
             def_data.get("auto_sell", {}).pop(k, None)
         default.write_text(json.dumps(def_data, ensure_ascii=False), encoding="utf-8")
         settings.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")

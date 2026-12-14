@@ -56,7 +56,8 @@ def stochastic(
             return out.iloc[:, 0], out.iloc[:, 1]
     lowest = low.rolling(k).min()
     highest = high.rolling(k).max()
-    span = (highest - lowest).replace(0, pd.NA)
+    # pd.NA 대신 np.nan — 이후 float()/astype(float) 경로에서 NAType TypeError 방지
+    span = (highest - lowest).replace(0, np.nan)
     fast_k = (close - lowest) / span * 100
     slow_k = fast_k.astype(float).rolling(smooth_k).mean()
     slow_d = slow_k.rolling(d).mean()
@@ -80,14 +81,17 @@ def macd(
 
 def atr_pct(daily: pd.DataFrame, length: int = 14) -> float | None:
     """마지막 ATR(length) ÷ 마지막 종가 × 100 (일봉 high·low·close 필요, 부족하면 None)."""
+    from utils.formatters import to_float
+
     if daily is None or len(daily) <= length:
         return None
     close = daily["close"].astype(float)
     series = atr(daily["high"].astype(float), daily["low"].astype(float), close, length).dropna()
-    last = float(close.iloc[-1])
-    if series.empty or last <= 0:
+    last = to_float(close.iloc[-1], None)
+    atr_last = to_float(series.iloc[-1], None) if not series.empty else None
+    if last is None or last <= 0 or atr_last is None:
         return None
-    return float(series.iloc[-1]) / last * 100
+    return atr_last / last * 100
 
 
 def vwap(minute: pd.DataFrame) -> float | None:

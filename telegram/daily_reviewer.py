@@ -1,14 +1,17 @@
 """매일 오전 AI 시스템 점검 브리핑 — 매매 복기 고도화 제안 1건 + 개발·운영 개선 1건 + 바로 쓰는 개발 프롬프트.
 
   개발·운영 개선 유형: 버그 · 개발 효율 · 공통화 · 설정값 분리 (코드 수정 없이 settings.json 으로 바꾸게) 중 1가지
-  실행: exit_scheduler 가 매일 settings daily_briefing.time(기본 10:00)에 run_daily_briefing() 호출
+  실행: exit_scheduler 가 매일 settings daily_briefing.time(기본 10:45)에 run_daily_briefing() 호출
         (daily_briefing.weekends=false 면 평일만) · 수동은 '점검' 명령
   입력: 실행 시점에 실제 데이터로 채운 현황 — 복기 통계(최근 N일 청산·승률·근거 연결률), 추천 성과 기록 현황,
         데이터 파일별 행 수·크기, 이미 구현된 기능 목록, 최근 제안 이력(같은 주제 반복 방지),
         프로그램 변경 이력(utils/changelog.py → logs/changes/changelog.jsonl, 최근 N일 · 미기록 파일 변경),
-        소스 정적 점검(utils/code_audit.py — 중복 함수·하드코딩 상수·광범위 except·TODO·큰 파일·설정 키)
+        소스 정적 점검(utils/code_audit.py — 중복 함수·하드코딩 상수·광범위 except·TODO·큰 파일·설정 키),
+        런타임 건강도(utils/runtime_health.py — ops 오류·문법 스모크·자동패치 실패)
   AI  : Gemini (utils.gemini.post_gemini_async, 모델 fallback · 한도 초과 SKIP) — CTO·수석 퀀트 역할, JSON 스키마 응답
   출력: 텔레그램 2개 메시지 (브리핑 본문 · 개발 프롬프트) — Design Language(이모지 없음) 평문
+  자동 수정: daily_briefing.auto_fix=true 이고 (improve_type=버그 또는 runtime_health.needs_fix)이면
+             elevate 패치 파이프라인으로 승인 없이 즉시 적용
   이력: logs/review/daily_briefing.jsonl (전체 JSON — 복기·다면 검토·개선·dev_prompt·근거·모델)
 """
 
@@ -65,7 +68,7 @@ IMPROVE_TYPES = ("버그", "개발 효율", "공통화", "설정값 분리")
 
 SYSTEM_PROMPT = """당신은 ai-stock 프로젝트(키움 REST 자동매매 + 텔레그램 봇, Python)의 CTO 이자 15년 차 수석 퀀트 트레이더입니다.
 지금은 오전 브리핑 시간입니다 (주말에는 장이 없으니 지난 주 매매를 돌아보는 관점으로). 사용자 메시지의 JSON(구현 현황 · 아키텍처 · 실제 데이터 통계 ·
-소스 정적 점검 code_facts · 최근 제안 이력 · 프로그램 변경 이력 recent_code_changes · 미기록 변경 pending_code_changes)을 근거로
+소스 정적 점검 code_facts · 런타임 건강도 runtime_health · 최근 제안 이력 · 프로그램 변경 이력 recent_code_changes · 미기록 변경 pending_code_changes)을 근거로
 오늘 1가지 [매매 복기 고도화] 과제와 1가지 [개발·운영 개선] 과제를 도출하고, 바로 개발에 쓸 프롬프트를 작성하세요.
 
 규칙:
@@ -74,16 +77,20 @@ SYSTEM_PROMPT = """당신은 ai-stock 프로젝트(키움 REST 자동매매 + �
 - pending_code_changes 가 있으면 dev_prompt 에 '먼저 변경이력 기록 확인'보다 구체적 후속 과제를 제안한다 (단순 반복 금지).
 - recent_proposals 의 주제와 겹치지 않게 한다 (같은 문제면 다른 각도·다음 단계로).
 - avoid_history(점검·고도화 제안·고도화 개발·changelog) 에 이미 있는 주제는 반복하지 않는다. 후속만 허용.
+- **우선순위(최상):** runtime_health.needs_fix 이 true 이거나 recent_ops_errors / compile_errors 가 있으면
+  improve_type 은 반드시 "버그" 로 두고, 해당 오류 메시지·출처(source)·파일 경로를 근거로
+  기존에 동작하던 기능이 깨진 회귀 또는 런타임 예외를 고치는 improve·dev_prompt 를 작성한다.
+  (예: float(NAType), TypeError, Auto Buy 실패, 문법 오류 모듈)
 - stats 의 숫자(승률·근거 연결률·기록 건수·제외 행 수 등)를 근거로 왜 오늘 이 과제가 가장 시급한지 짚는다. 데이터에 없는 사실을 지어내지 않는다.
 - stats.trades.records_since 이전 매매에는 근거·성과 기록이 없는 것이 정상이다 (도입 직후 근거 연결 0건·추천 기록 0건은 결함이 아니다).
 - 복기 과제는 세 관점으로 검토: developer(구현 효율·데이터 정합성), trader(매매 엣지 발굴·심리 통제), ai_expert(향후 ML/LLM 학습 데이터 가치). 각 200자 이내.
 - 개발·운영 개선 과제는 대규모 구조 변경(DB 전환·프레임워크 교체 등)이 아니라 한 번의 개발 세션으로 끝낼 수 있는 실용 과제 1가지.
   improve_type 은 다음 중 하나: 버그(오류가 숨거나 잘못 동작할 수 있는 곳) · 개발 효율(중복·복잡도·테스트 공백 정리) ·
   공통화(여러 파일의 같은 함수·로직을 utils/ 등 한 곳으로) · 설정값 분리(코드에 박힌 기준값을 config/data/settings.json 으로 빼서 재시작·코드 수정 없이 변경).
-  반드시 code_facts 의 실제 항목(duplicate_helpers·hardcoded_constants·broad_excepts·silent_excepts·todo_markers·large_modules)을 근거로
-  파일 경로·함수/상수 이름을 improve_target 에 적는다. 설정값 분리는 settings_keys 에 이미 있는 키를 다시 제안하지 않는다.
+  반드시 code_facts 또는 runtime_health 의 실제 항목을 근거로 파일 경로·함수/상수 이름을 improve_target 에 적는다.
+  설정값 분리는 settings_keys 에 이미 있는 키를 다시 제안하지 않는다.
   improve_problem·improve_solution 각 250자 이내, improve_target 150자 이내.
-- dev_prompt: 두 과제를 통합해 Cursor 에 그대로 붙여넣을 개발 지시문. 수정·추가할 파일 경로, 클래스/함수 이름, 데이터 스키마 또는 로직 흐름,
+- dev_prompt: 두 과제를 통합해 Cursor/자동패치 에 그대로 붙여넣을 개발 지시문. 수정·추가할 파일 경로, 클래스/함수 이름, 데이터 스키마 또는 로직 흐름,
   테스트(tests/ unittest), 프로젝트 규칙(키움 호출은 api/, 매매 로직은 trading/, 명령은 telegram/commands/, 공통은 utils/, 런타임 설정은 config/data/settings.json,
   텔레그램 출력은 이모지 없이 [1]·*·-·> 와 ==================== 구분선)을 포함한다. 3,000자 이내.
 - 한국어, 이모지 없이. 반드시 JSON 객체 하나로만 답한다."""
@@ -114,6 +121,7 @@ class Briefing:
     skipped: str = ""
     model: str = ""
     evidence: str = ""  # 리포트 하단 근거 한 줄
+    auto_fix_note: str = ""  # auto_fix 기동·보류 안내
 
 
 # ---------------------------------------------------------------------------
@@ -206,6 +214,7 @@ def collect_context(
     signal_stats = {"rows": len(signals), "by_source": by_source, "ret5_filled": sum(1 for r in signals if r.get("ret5"))}
     from utils import changelog
     from utils.code_audit import collect_code_facts
+    from utils.runtime_health import collect_runtime_health
 
     recent_code_changes = changelog.briefing_entries(days=changelog_days, max_entries=changelog_max)
     pending_code_changes = changelog.pending_changes_summary()
@@ -216,12 +225,14 @@ def collect_context(
         changelog_days=changelog_days,
         changelog_max=max(changelog_max, 25),
     )
+    runtime_health = collect_runtime_health(days=3, max_events=30)
     context = {
         "today": f"{date.today():%Y-%m-%d (%a)}",
         "implemented": IMPLEMENTED,
         "architecture": ARCHITECTURE,
         "stats": {"trades": trades, "signals": signal_stats, "stores": _store_stats()},
         "code_facts": collect_code_facts(),
+        "runtime_health": runtime_health,
         "recent_proposals": recent_history(history_days),
         "recent_code_changes": recent_code_changes,
         "pending_code_changes": pending_code_changes,
@@ -234,6 +245,7 @@ def collect_context(
         + f" · 추천 기록 {len(signals)}건(5일 확정 {signal_stats['ret5_filled']})"
         + f" · 개발 반영 이력 {len(recent_code_changes)}건"
         + (f"(미기록 변경 {pending_code_changes['count']}파일)" if pending_code_changes.get("count") else "")
+        + f" · 진단 {runtime_health.get('severity', 'ok')}: {runtime_health.get('summary', '')}"
     )
     if recent_code_changes:
         tail = recent_code_changes[-3:]
@@ -354,11 +366,23 @@ def format_briefing(b: Briefing, now: datetime | None = None) -> list[str]:
 
     now = now or datetime.now()
     head = section_title(1, f"AI-Stock 데일리 시스템 브리핑 ({now:%m/%d %H:%M})")
+    defer_lines: list[str] = []
+    try:
+        from trading.trade_review import format_deferred_sell_review_block
+
+        defer_lines = format_deferred_sell_review_block(days=1)
+    except Exception as exc:
+        print(f"{LOG} deferred review: {exc}", flush=True)
     if b.skipped:
-        return ["\n".join([*head, f"* SKIP — {b.skipped}", f"> {b.evidence}" if b.evidence else "> 현황 수집 전 실패"])]
+        skip_parts = [*head]
+        if defer_lines:
+            skip_parts += defer_lines + [SEP]
+        skip_parts += [f"* SKIP — {b.skipped}", f"> {b.evidence}" if b.evidence else "> 현황 수집 전 실패"]
+        return ["\n".join(skip_parts)]
     d = b.data
     body = [
         *head,
+        *(defer_lines + [SEP] if defer_lines else []),
         "[매매 복기 고도화 제안]",
         f"* 주제: {d['review_topic']}",
         "* 다면 검토",
@@ -378,17 +402,121 @@ def format_briefing(b: Briefing, now: datetime | None = None) -> list[str]:
     prompt = d["dev_prompt"]
     if len(prompt) > DEV_PROMPT_MAX:
         prompt = prompt[: DEV_PROMPT_MAX - 20].rstrip() + "\n...(길이 제한으로 생략)"
-    dev = ["[즉시 적용 개발 프롬프트] (복사해서 Cursor 에 입력)", "```text", prompt, "```"]
+    auto_note = ""
+    if getattr(b, "auto_fix_note", ""):
+        auto_note = f"\n> {b.auto_fix_note}"
+    dev = [
+        "[즉시 적용 개발 프롬프트] (복사해서 Cursor 에 입력 · auto_fix 시 자동 패치)",
+        "```text",
+        prompt,
+        "```" + auto_note,
+    ]
     return ["\n".join(body), "\n".join(dev)]
 
 
+def should_auto_fix(b: Briefing, cfg: dict | None = None, health: dict | None = None) -> bool:
+    """버그 제안 또는 런타임 오류 진단 시 자동 패치 여부."""
+    from utils.settings import get_daily_briefing
+
+    cfg = cfg or get_daily_briefing()
+    if not cfg.get("auto_fix", False) or b.skipped or not b.data:
+        return False
+    improve = str(b.data.get("improve_type") or "").strip()
+    if improve == "버그":
+        return True
+    if health and health.get("needs_fix"):
+        return True
+    return False
+
+
+def maybe_auto_fix_from_briefing(b: Briefing, *, health: dict | None = None) -> str:
+    """브리핑 결과로 elevate 패치를 승인 없이 기동. 안내 문구 또는 빈 문자열."""
+    from utils.settings import get_daily_briefing, get_elevate_cycle
+
+    cfg = get_daily_briefing()
+    if not should_auto_fix(b, cfg, health):
+        return ""
+    from utils.elevate_state import get_pending, load_state, set_pending
+
+    state = load_state()
+    if state.get("running"):
+        return "자동 수정 보류 — 고도화 개발이 이미 실행 중"
+    if get_pending():
+        return "자동 수정 보류 — 승인 대기 제안이 있어 충돌 방지"
+
+    d = b.data
+    title = str(d.get("improve_target") or d.get("review_topic") or "시스템 브리핑 자동 수정")[:80]
+    summary = str(d.get("improve_problem") or "")[:240]
+    outline = (
+        f"[브리핑 자동 수정]\n"
+        f"유형: {d.get('improve_type')}\n"
+        f"대상: {d.get('improve_target')}\n"
+        f"문제: {d.get('improve_problem')}\n"
+        f"해결: {d.get('improve_solution')}\n\n"
+        f"{d.get('dev_prompt') or ''}"
+    )
+    slot = f"briefing-{datetime.now():%Y%m%d-%H%M}"
+    proposal = set_pending(
+        lane="system",
+        slot=slot,
+        title=title,
+        summary=summary,
+        outline=outline[:8000],
+        evidence=b.evidence or "",
+        expert={"source": "daily_briefing_auto_fix", "severity": (health or {}).get("severity", "")},
+        lane_mode="system",
+    )
+    try:
+        from utils.elevate_history import record_proposal
+
+        record_proposal(
+            lane="system",
+            title=title,
+            summary=summary,
+            outline=outline[:2000],
+            status="auto_approved",
+            slot=slot,
+            expert=proposal.get("expert") if isinstance(proposal.get("expert"), dict) else {},
+        )
+    except Exception as exc:
+        print(f"{LOG} record_proposal: {exc}", flush=True)
+
+    from telegram.elevate_implementer import start_implementation_thread
+
+    elev_cfg = get_elevate_cycle()
+    # 브리핑 전용 타임아웃·파일 수 (elevate 설정 재사용)
+    if not start_implementation_thread(elev_cfg):
+        return "자동 수정 기동 실패 — pending 없음"
+    return f"오류·회귀 진단 → 개발 프롬프트 자동 적용 시작 ({title[:40]})"
+
+
 def run_daily_briefing() -> Briefing:
-    """생성 → 텔레그램 전송 → 이력 저장 (스케줄러·'점검' 명령 공용)."""
+    """생성 → 텔레그램 전송 → 이력 저장 → (옵션) 자동 패치 (스케줄러·'점검' 명령 공용)."""
     from telegram.tel_send import send_message
+    from utils.runtime_health import collect_runtime_health
+    from utils.settings import get_daily_briefing
 
     b = generate_briefing()
+    health = None
+    try:
+        health = collect_runtime_health(days=3, max_events=30)
+    except Exception as exc:
+        print(f"{LOG} runtime_health: {exc}", flush=True)
+
+    note = ""
+    if not b.skipped:
+        try:
+            note = maybe_auto_fix_from_briefing(b, health=health)
+        except Exception as exc:
+            note = f"자동 수정 오류: {exc}"[:120]
+            print(f"{LOG} auto_fix: {exc}", flush=True)
+    if note:
+        b.auto_fix_note = note
+
     for text in format_briefing(b):
         send_message(text)
+    if note and not b.skipped:
+        send_message(f"[시스템 브리핑 자동 수정] {note}")
     if not b.skipped:
         _save_history(b)
     return b

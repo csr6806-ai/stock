@@ -86,7 +86,16 @@ def _request(
     tr_cont: str = "",
     header_extra: dict[str, str] | None = None,
     retries: int = 3,
+    _reauth_tried: bool = False,
 ) -> dict[str, Any]:
+    # 재시작 후에도 캐시 토큰으로 자동 복원 (키움은 매번 login 필요)
+    if not get_credentials() or not get_token():
+        try:
+            from kis.kis_auth import ensure_session
+
+            ensure_session()
+        except Exception as exc:
+            raise KisSessionError(f"한투 세션이 없습니다. (kis login paper | kis login real) — {exc}") from exc
     creds = get_credentials()
     if not creds:
         raise KisSessionError("한투 세션이 없습니다.")
@@ -119,10 +128,31 @@ def _request(
             time.sleep(0.5 * (attempt + 1))
             continue
         msg_cd = str(payload.get("msg_cd") or "")
+        msg1 = str(payload.get("msg1") or "")
         rt_cd = str(payload.get("rt_cd") or "")
-        if msg_cd == "EGW00201" or "초당" in str(payload.get("msg1") or ""):
+        if msg_cd == "EGW00201" or "초당" in msg1:
             time.sleep(min(2.0 ** attempt, 8.0))
             continue
+        # 만료 토큰 → 1회 강제 재발급 후 동일 요청 재시도
+        if not _reauth_tried and (
+            msg_cd in ("EGW00123", "EGW00121")
+            or ("만료" in msg1 and "token" in msg1.lower())
+            or "만료된 token" in msg1
+        ):
+            from kis.kis_auth import ensure_session
+
+            ensure_session(mode=get_mode(), force_reissue=True)
+            return _request(
+                method,
+                path,
+                tr_id=tr_id,
+                query=query,
+                body=body,
+                tr_cont=tr_cont,
+                header_extra=header_extra,
+                retries=retries,
+                _reauth_tried=True,
+            )
         if rt_cd not in ("0", "0.0", "") and payload.get("rt_cd") is not None:
             raise KisSessionError(payload.get("msg1") or payload.get("msg_cd") or f"한투 오류 rt_cd={rt_cd}")
         return payload
@@ -176,13 +206,13 @@ def kis_post_order(path: str, *, tr_id: str, body: dict) -> dict[str, Any]:
 
 
 def issue_access_token(mode: str) -> tuple[str, datetime]:
-    """POST /oauth2/tokenP — 1분 1회 제한 고려."""
-    from kis.kis_session import should_wait_before_issue
+    """POST /oauth2/tokenP — 1분 1회 제한 · 네트워크 오류 최대 3회 재시도(키움 login 과 동일)."""
+    from kis.kis_session import parse_expires, should_wait_before_issue
+    from kis.kis_config import validate_credentials
 
     wait = should_wait_before_issue()
     if wait > 0:
         time.sleep(wait)
-    from kis.kis_config import validate_credentials
 
     creds = load_credentials(mode)
     err = validate_credentials(creds)
@@ -193,21 +223,38 @@ def issue_access_token(mode: str) -> tuple[str, datetime]:
         {"grant_type": "client_credentials", "appkey": creds.app_key, "appsecret": creds.app_secret},
         ensure_ascii=False,
     ).encode("utf-8")
+    last_err = ""
+    payload: dict[str, Any] = {}
     with _issue_lock:
-        req = urllib.request.Request(
-            url,
-            data=body,
-            method="POST",
-            headers={"Content-Type": "application/json; charset=UTF-8"},
-        )
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+        for attempt in range(3):
+            req = urllib.request.Request(
+                url,
+                data=body,
+                method="POST",
+                headers={"Content-Type": "application/json; charset=UTF-8"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as exc:
+                raw = exc.read().decode("utf-8", errors="replace")
+                try:
+                    payload = json.loads(raw)
+                except ValueError:
+                    raise KisSessionError(f"한투 토큰 발급 HTTP {exc.code}: {raw[:200]}") from exc
+                break
+            except OSError as exc:
+                last_err = str(exc)
+                if attempt == 2:
+                    raise KisSessionError(f"한투 토큰 발급 요청 실패: {exc}") from exc
+                time.sleep(1.0 * (attempt + 1))
+        else:
+            raise KisSessionError(last_err or "한투 토큰 발급 요청 실패")
     mark_token_issued()
     token = str(payload.get("access_token") or "").strip()
     if not token:
         raise KisSessionError(payload.get("msg") or payload.get("error_description") or "access_token 없음")
-    from kis.kis_session import parse_expires
-
     expires = parse_expires(
         str(payload.get("access_token_token_expired") or payload.get("expires_dt") or ""),
         payload.get("expires_in"),

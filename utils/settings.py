@@ -167,6 +167,65 @@ def get_buy_time_settings() -> tuple[int, str]:
     return sec, mode
 
 
+def get_buy_followup_guards() -> dict:
+    """미체결 추격 매수 가드 — buy_time + buy_followup 병합.
+
+    하위 호환: max_chase_pct / max_spread_ticks (buy_time) ↔ followup_* 키.
+    """
+    time_block = _merged_block("buy_time")
+    fu = _merged_block("buy_followup")
+    block = {**time_block, **fu}
+    try:
+        max_chase = float(
+            block.get("followup_max_chase_pct", block.get("max_chase_pct", 1.2))
+        )
+    except (TypeError, ValueError):
+        max_chase = 1.2
+    try:
+        max_spread = int(
+            block.get("followup_max_spread_ticks", block.get("max_spread_ticks", 3))
+        )
+    except (TypeError, ValueError):
+        max_spread = 3
+    try:
+        max_steps = max(1, int(block.get("max_followup_steps", 10)))
+    except (TypeError, ValueError):
+        max_steps = 10
+    try:
+        max_age = max(0.0, float(block.get("followup_max_age_sec", 300)))
+    except (TypeError, ValueError):
+        max_age = 300.0
+    try:
+        min_rr = max(0.0, float(block.get("followup_min_rr", 1.3)))
+    except (TypeError, ValueError):
+        min_rr = 1.3
+    try:
+        vwap_prem = max(0.0, float(block.get("followup_vwap_max_premium_pct", 2.5)))
+    except (TypeError, ValueError):
+        vwap_prem = 2.5
+    # entry_guard.min_rr 이 더 높으면 바닥으로 사용
+    try:
+        eg_rr = float(get_entry_guard().get("min_rr", 0) or 0)
+        if eg_rr > min_rr:
+            min_rr = eg_rr
+    except Exception:
+        pass
+    return {
+        "enabled": bool(block.get("enabled", True)),
+        "max_chase_pct": max_chase,
+        "followup_max_chase_pct": max_chase,
+        "max_spread_ticks": max(0, max_spread),
+        "followup_max_spread_ticks": max(0, max_spread),
+        "allow_market_fallback": bool(block.get("allow_market_fallback", True)),
+        "max_followup_steps": max_steps,
+        "followup_max_age_sec": max_age,
+        "followup_min_rr": min_rr,
+        "followup_vwap_max_premium_pct": vwap_prem,
+        "followup_check_vi": bool(block.get("followup_check_vi", True)),
+        "followup_fail_closed": bool(block.get("followup_fail_closed", True)),
+    }
+
+
 def set_buy_time_cancel(seconds_raw: str) -> tuple[int, str] | None:
     try:
         sec = int(seconds_raw.strip())
@@ -175,10 +234,14 @@ def set_buy_time_cancel(seconds_raw: str) -> tuple[int, str] | None:
     if sec < 0:
         return None
     settings = load_settings()
+    block = dict(settings.get("buy_time") or {})
     if sec == 0:
-        settings["buy_time"] = {"timeout_sec": 0, "mode": "off"}
+        block["timeout_sec"] = 0
+        block["mode"] = "off"
     else:
-        settings["buy_time"] = {"timeout_sec": sec, "mode": "cancel"}
+        block["timeout_sec"] = sec
+        block["mode"] = "cancel"
+    settings["buy_time"] = block
     save_settings(settings)
     return get_buy_time_settings()
 
@@ -234,10 +297,14 @@ def set_buy_time_market(seconds_raw: str) -> tuple[int, str] | None:
     if sec < 0:
         return None
     settings = load_settings()
+    block = dict(settings.get("buy_time") or {})
     if sec == 0:
-        settings["buy_time"] = {"timeout_sec": 0, "mode": "off"}
+        block["timeout_sec"] = 0
+        block["mode"] = "off"
     else:
-        settings["buy_time"] = {"timeout_sec": sec, "mode": "market"}
+        block["timeout_sec"] = sec
+        block["mode"] = "market"
+    settings["buy_time"] = block
     save_settings(settings)
     return get_buy_time_settings()
 
@@ -566,21 +633,53 @@ def get_auto_sell_settings() -> dict:
         "defer_invalidate_pct": max(0.0, float(merged.get("defer_invalidate_pct", 3.0))),
         "defer_up_invalidate_pct": max(
             0.0,
-            float(merged.get("defer_up_invalidate_pct", merged.get("defer_invalidate_pct", 3.0))),
+            float(
+                merged["defer_up_invalidate_pct"]
+                if "defer_up_invalidate_pct" in merged
+                else merged["defer_invalidate_up_pct"]
+                if "defer_invalidate_up_pct" in merged
+                else merged.get("defer_invalidate_pct", 2.5)
+            ),
         ),
-        "defer_down_escalate_pct": float(merged.get("defer_down_escalate_pct", -2.0)),
+        "defer_down_escalate_pct": float(
+            merged["defer_down_escalate_pct"]
+            if "defer_down_escalate_pct" in merged
+            else merged["defer_invalidate_down_pct"]
+            if "defer_invalidate_down_pct" in merged
+            else -2.0
+        ),
+        "defer_invalidate_up_pct": max(
+            0.0,
+            float(
+                merged["defer_invalidate_up_pct"]
+                if "defer_invalidate_up_pct" in merged
+                else merged["defer_up_invalidate_pct"]
+                if "defer_up_invalidate_pct" in merged
+                else merged.get("defer_invalidate_pct", 2.5)
+            ),
+        ),
+        "defer_invalidate_down_pct": float(
+            merged["defer_invalidate_down_pct"]
+            if "defer_invalidate_down_pct" in merged
+            else merged["defer_down_escalate_pct"]
+            if "defer_down_escalate_pct" in merged
+            else -2.0
+        ),
         "defer_respect_open_guard": bool(merged.get("defer_respect_open_guard", True)),
         "execute_freshness": bool(merged.get("execute_freshness", True)),
+        "execute_freshness_sec": max(0.0, float(merged.get("execute_freshness_sec", 180))),
         "execute_invalidate_pct": max(
-            0.0, float(merged.get("execute_invalidate_pct", merged.get("defer_invalidate_pct", 3.0)))
+            0.0, float(merged.get("execute_invalidate_pct", merged.get("defer_invalidate_pct", 2.5)))
         ),
         "execute_rediagnose": bool(merged.get("execute_rediagnose", False)),
+        "soft_exit_escalate_enabled": bool(merged.get("soft_exit_escalate_enabled", True)),
         "gemini_action": gemini_action,
         "sell_rank": sell_rank,
         "urgency_sort": bool(merged.get("urgency_sort", True)),
-        # A15
+        # A15 · P0 예산 우회
         "sell_budget_gate": bool(merged.get("sell_budget_gate", True)),
-        "sell_budget_pct": max(0.0, float(merged.get("sell_budget_pct", 40))),
+        "sell_budget_pct": max(0.0, float(merged.get("sell_budget_pct", 35))),
+        "sell_budget_emergency_bypass": bool(merged.get("sell_budget_emergency_bypass", True)),
         "sell_budget_exempt_max_tier": int(merged.get("sell_budget_exempt_max_tier", 0)),
         "sell_budget_partial_slice": bool(merged.get("sell_budget_partial_slice", True)),
         "sell_budget_min_slice_qty": max(1, int(merged.get("sell_budget_min_slice_qty", 1))),
@@ -716,6 +815,29 @@ def get_entry_guard() -> dict:
         block["rr_near_miss"] = max(0.0, float(block.get("rr_near_miss", 0.2)))
     except (TypeError, ValueError):
         block["rr_near_miss"] = 0.2
+    # 재무·시총·250일 위치 · 신용비율 가드
+    block["fundamental_guard_enabled"] = bool(block.get("fundamental_guard_enabled", True))
+    block["credit_guard_enabled"] = bool(block.get("credit_guard_enabled", True))
+    for key, default in (
+        ("fundamental_cache_sec", 3600),
+        ("min_market_cap_bil", 100.0),
+        ("hard_min_market_cap_bil", 30.0),
+        ("max_per", 80.0),
+        ("block_negative_roe_below", -10.0),
+        ("max_pbr", 10.0),
+        ("min_roe", 0.0),
+        ("pos_250d_high_max_pct", 98.0),
+        ("pos_250d_low_min_pct", 5.0),
+        ("max_credit_ratio_pct", 7.0),
+        ("hard_credit_ratio_pct", 10.0),
+    ):
+        try:
+            if key == "fundamental_cache_sec":
+                block[key] = max(0, int(block.get(key, default)))
+            else:
+                block[key] = float(block.get(key, default))
+        except (TypeError, ValueError):
+            block[key] = default
     return block
 
 
@@ -738,6 +860,27 @@ def get_safety_guard() -> dict:
         block["vi_fail_closed_surge_pct"] = float(block.get("vi_fail_closed_surge_pct", 10.0))
     except (TypeError, ValueError):
         block["vi_fail_closed_surge_pct"] = 10.0
+    return block
+
+
+def get_pick_filter() -> dict:
+    """장전/장후 추천 보유·섹터·이벤트·시황 필터 (trading/nextday_pick.py)."""
+    block = _merged_block("pick_filter")
+    block["exclude_held_in_pick"] = bool(block.get("exclude_held_in_pick", True))
+    block["respect_sector_cap"] = bool(block.get("respect_sector_cap", True))
+    block["event_calendar_enabled"] = bool(block.get("event_calendar_enabled", True))
+    try:
+        block["event_high_impact_top_n_cap"] = max(0, int(block.get("event_high_impact_top_n_cap", 2)))
+    except (TypeError, ValueError):
+        block["event_high_impact_top_n_cap"] = 2
+    try:
+        block["bear_regime_score_bonus"] = max(0, int(block.get("bear_regime_score_bonus", 10)))
+    except (TypeError, ValueError):
+        block["bear_regime_score_bonus"] = 10
+    try:
+        block["bear_regime_top_n_cap"] = max(0, int(block.get("bear_regime_top_n_cap", 2)))
+    except (TypeError, ValueError):
+        block["bear_regime_top_n_cap"] = 2
     return block
 
 
@@ -765,6 +908,19 @@ def get_portfolio_risk() -> dict:
     block["rebalance_sector_excess_enabled"] = bool(
         block.get("rebalance_sector_excess_enabled", True)
     )
+    block["include_external_accounts"] = bool(block.get("include_external_accounts", True))
+    scope = block.get("external_accounts_scope", ["한투", "삼증"])
+    if not isinstance(scope, list) or not scope:
+        scope = ["한투", "삼증"]
+    block["external_accounts_scope"] = [str(x).strip() for x in scope if str(x).strip()]
+    try:
+        block["external_cache_ttl_sec"] = max(0, int(block.get("external_cache_ttl_sec", 180)))
+    except (TypeError, ValueError):
+        block["external_cache_ttl_sec"] = 180
+    fail_mode = str(block.get("external_fail_mode") or "kiwoom_only").strip().lower()
+    if fail_mode not in ("kiwoom_only",):
+        fail_mode = "kiwoom_only"
+    block["external_fail_mode"] = fail_mode
     return block
 
 
@@ -869,8 +1025,29 @@ def get_event_driven() -> dict:
 
 
 def get_daily_briefing() -> dict:
-    """매일 오전 AI 시스템 점검 브리핑 (telegram/daily_reviewer.py) — 시각·주말 포함(weekends)·복기 기간·제안 이력 기간·Gemini 제한."""
-    return _merged_block("daily_briefing")
+    """매일 오전 AI 시스템 점검 브리핑 (telegram/daily_reviewer.py) — 시각·주말·auto_fix·복기 기간·Gemini 제한."""
+    defaults = {
+        "enabled": True,
+        "time": "10:45",
+        "weekends": True,
+        "auto_fix": True,
+        "review_days": 30,
+        "history_days": 14,
+        "changelog_days": 30,
+        "changelog_max_entries": 15,
+        "timeout_sec": 90,
+        "total_timeout_sec": 240,
+        "thinking_level": "medium",
+    }
+    file_defaults = load_json(DEFAULT_FILE).get("daily_briefing", {})
+    merged = {**defaults, **file_defaults, **_merged_block("daily_briefing")}
+    return {
+        **merged,
+        "enabled": bool(merged.get("enabled", True)),
+        "weekends": bool(merged.get("weekends", True)),
+        "auto_fix": bool(merged.get("auto_fix", True)),
+        "time": str(merged.get("time") or "10:45").strip(),
+    }
 
 
 def get_elevate_cycle() -> dict:
@@ -920,9 +1097,32 @@ def set_elevate_cycle(*, enabled: bool | None = None, interval_min: int | None =
 
 
 def get_kis() -> dict:
-    """한국투자증권 OpenAPI (kis/ 패키지) — Rate limit·토큰 캐시 경로 등."""
-    block = _merged_block("kis")
-    # settings.json 키 누락 시 default / 하드폴백
+    """한국투자증권 OpenAPI (kis/ 패키지) — Rate limit·토큰 캐시·자동 갱신 등."""
+    defaults = {
+        "enabled": False,
+        "default_mode": "paper",
+        "auto_renewal": True,
+        "renewal_mode": "last",
+        "real_rps": 15.0,
+        "paper_rps": 1.8,
+        "token_reissue_buffer_sec": 3600,
+        "min_token_issue_interval_sec": 65,
+        "enforce_entry_guard": True,
+        "enforce_portfolio_risk": True,
+        "guard_fail_closed": True,
+    }
+    file_defaults = load_json(DEFAULT_FILE).get("kis", {})
+    block = {**defaults, **file_defaults, **_merged_block("kis")}
+    renewal_mode = str(block.get("renewal_mode") or "last").strip().lower()
+    if renewal_mode not in ("last", "paper", "real"):
+        renewal_mode = "last"
+    default_mode = str(block.get("default_mode") or "paper").strip().lower()
+    if default_mode not in ("paper", "real"):
+        default_mode = "paper"
+    block["enabled"] = bool(block.get("enabled", False))
+    block["auto_renewal"] = bool(block.get("auto_renewal", True))
+    block["renewal_mode"] = renewal_mode
+    block["default_mode"] = default_mode
     block["enforce_entry_guard"] = bool(block.get("enforce_entry_guard", True))
     block["enforce_portfolio_risk"] = bool(block.get("enforce_portfolio_risk", True))
     block["guard_fail_closed"] = bool(block.get("guard_fail_closed", True))
@@ -1001,6 +1201,26 @@ def get_recm_perf_time() -> str:
     """장 마감 후 recm_log 5·10·20일 수익률 자동 갱신 시각 (HH:MM, 빈 값이면 끔)."""
     defaults = load_json(DEFAULT_FILE)
     return str(load_settings().get("recm_perf_time", defaults.get("recm_perf_time", ""))).strip()
+
+
+def get_recm_backtest_settings() -> dict:
+    """recm bt 세후 비용·가상 손절·표본 가드 (trading/recm_backtest.py)."""
+    block = _merged_block("recm_backtest")
+    block["apply_trade_costs"] = bool(block.get("apply_trade_costs", True))
+    block["include_slippage"] = bool(block.get("include_slippage", True))
+    try:
+        block["stop_loss_pct"] = float(block.get("stop_loss_pct", -5.0))
+    except (TypeError, ValueError):
+        block["stop_loss_pct"] = -5.0
+    try:
+        block["min_bucket_samples"] = max(1, int(block.get("min_bucket_samples", 5)))
+    except (TypeError, ValueError):
+        block["min_bucket_samples"] = 5
+    try:
+        block["min_ic_samples"] = max(1, int(block.get("min_ic_samples", 15)))
+    except (TypeError, ValueError):
+        block["min_ic_samples"] = 15
+    return block
 
 
 def normalize_hhmm(raw: str) -> str | None:
@@ -1295,13 +1515,21 @@ def set_recm_perf_time(time_str: str) -> str:
     return get_recm_perf_time()
 
 
-def set_daily_briefing(*, enabled: bool | None = None, time: str | None = None, weekends: bool | None = None) -> dict:
+def set_daily_briefing(
+    *,
+    enabled: bool | None = None,
+    time: str | None = None,
+    weekends: bool | None = None,
+    auto_fix: bool | None = None,
+) -> dict:
     settings = load_settings()
     block = {**get_daily_briefing()}
     if enabled is not None:
         block["enabled"] = enabled
     if weekends is not None:
         block["weekends"] = weekends
+    if auto_fix is not None:
+        block["auto_fix"] = auto_fix
     if time is not None:
         normalized = normalize_hhmm(time)
         if normalized is None:

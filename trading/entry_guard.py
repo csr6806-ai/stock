@@ -18,13 +18,16 @@
   장 초반      10:30 전 당일 신규 진입 3종목까지
   재진입       손실 매도 후 2영업일 동안 재매수 금지
   상한가       현재가 ≥ 상한가 × 97% 금지
+  재무/시총    ka10001 PER·PBR·ROE·시총(억원)·250일 고저 위치 (total_score 가중치와 독립)
+  신용비율     ka10013 잔고율(remn_rt) 과열 — 반대매매 급락 방어 (없으면 ka10001 crd_rt 보조)
 
 결과: pass(전부 통과) / block(자동 경로에서 **심각** 실패만) / warn(수동 매수 — 경고 후 y/n 확인).
-자동 경로(`auto_soften`): 거래량·체결강도·VWAP·RSI·MACD·완만 추격·손익비 근접 미달 등은 ½배정 통과.
+자동 경로(`auto_soften`): 거래량·체결강도·VWAP·RSI·MACD·완만 추격·손익비 근접 미달·재무 soft·신용 soft 등은 ½배정 통과.
 심각 차단: 시간·Panic·Bear 한도·호가 스프레드·장 초반 한도·실손실 재진입·상한가·
-계획 실현불가(목표가≤현재가·상한가 초과)·실질RR < rr_hard_min·당일 급등 chase_hard_pct 이상.
-조회는 됐지만 필드가 빈 항목(모의투자 체결강도·호가 등)은 '확인 불가'로 표시만 하고 통과시킨다.
-분봉·체결강도·호가 조회 실패는 자동 경로에서 fail-open.
+계획 실현불가(목표가≤현재가·상한가 초과)·실질RR < rr_hard_min·당일 급등 chase_hard_pct 이상·
+자본잠식(PBR<0)·심각 적자(ROE≤−10 & PER≤0)·초소형주·신용과열(≥hard_credit_ratio_pct).
+조회는 됐지만 필드가 빈 항목(모의투자 체결강도·호가·재무 미제공 등)은 '확인 불가'로 표시만 하고 통과시킨다.
+분봉·체결강도·호가·재무/신용 조회 실패는 자동 경로에서 fail-open.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from utils.formatters import to_float
 from utils.krx_tick import krx_tick_size
 from utils.settings import get_entry_guard
 
@@ -133,6 +137,9 @@ class GuardResult:
 SCORE_CACHE_SEC = 600  # 진입 필터에서 매긴 수동 매수 종합 점수를 주문 근거 기록·y 재전송에 재사용하는 시간
 _score_cache: dict[str, tuple[float, object]] = {}
 _score_lock = threading.Lock()
+_fund_cache: dict[str, tuple[float, dict]] = {}
+_credit_cache: dict[str, tuple[float, dict | None]] = {}
+_fund_lock = threading.Lock()
 
 
 def remember_score(code: str, item, *, now: float | None = None) -> None:
@@ -573,7 +580,7 @@ def analyze_rr_levels(
         target=t,
         min_rr=min_rr,
         cost_buffer_pct=cost_pct,
-        atr_pct=float(atr_pct) if atr_pct and atr_pct > 0 else None,
+        atr_pct=(lambda v: v if v is not None and v > 0 else None)(to_float(atr_pct, None)),
     )
     if p <= 0 or s <= 0 or t <= 0:
         report.feasible = False
@@ -839,6 +846,297 @@ def check_reentry(code: str, now: datetime, cfg: dict) -> GuardCheck:
     )
 
 
+def _parse_float(val) -> float | None:
+    """키움 문자열(콤마·부호·공백·N/A) → float. 비수치면 None (예외 없음)."""
+    if val is None:
+        return None
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return None
+        return None if f != f else f  # NaN
+    text = str(val).strip().replace(",", "").replace("%", "")
+    if not text or text.upper() in ("N/A", "NA", "-", "--", "NONE", "NULL"):
+        return None
+    text = text.lstrip("+")
+    try:
+        f = float(text)
+    except ValueError:
+        return None
+    return None if f != f else f
+
+
+def _extract_ka10001_fundamentals(body: dict) -> dict:
+    """ka10001 body → 재무/시총/250일 필드. mac 단위=억원. 가격 고저는 절댓값."""
+    body = body or {}
+    high = _parse_float(body.get("250hgst"))
+    low = _parse_float(body.get("250lwst"))
+    return {
+        "per": _parse_float(body.get("per")),
+        "pbr": _parse_float(body.get("pbr")),
+        "roe": _parse_float(body.get("roe")),
+        "eps": _parse_float(body.get("eps")),
+        "bps": _parse_float(body.get("bps")),
+        "mac": _parse_float(body.get("mac")),  # 억원
+        "high_250": abs(high) if high is not None else None,
+        "low_250": abs(low) if low is not None else None,
+        "crd_rt": _parse_float(body.get("crd_rt")),
+        "cur_prc": _parse_float(body.get("cur_prc")),
+    }
+
+
+def _extract_ka10013_credit(body: dict) -> dict | None:
+    """ka10013 → {credit_ratio, dt}. remn_rt(잔고율) 우선, 없으면 shr_rt."""
+    rows = (body or {}).get("crd_trde_trend") or []
+    if not isinstance(rows, list):
+        return None
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ratio = _parse_float(row.get("remn_rt"))
+        if ratio is None:
+            ratio = _parse_float(row.get("shr_rt"))
+        if ratio is None:
+            continue
+        return {"credit_ratio": ratio, "dt": str(row.get("dt") or ""), "source": "ka10013"}
+    return None
+
+
+def _cache_ttl_sec(cfg: dict) -> float:
+    try:
+        return max(0.0, float(cfg.get("fundamental_cache_sec", 3600)))
+    except (TypeError, ValueError):
+        return 3600.0
+
+
+def fetch_fundamentals_cached(host: str, code: str, *, cfg: dict | None = None) -> dict | None:
+    """ka10001 재무 추출 + TTL 캐시. 실패 시 None (fail-open)."""
+    cfg = cfg or get_entry_guard()
+    ttl = _cache_ttl_sec(cfg)
+    now = time.time()
+    with _fund_lock:
+        hit = _fund_cache.get(code)
+        if hit is not None and (now - hit[0]) <= ttl:
+            return dict(hit[1])
+    try:
+        from api.ka10001 import fn_ka10001
+
+        body = fn_ka10001(host, code)
+        fundamentals = _extract_ka10001_fundamentals(body if isinstance(body, dict) else {})
+    except Exception as exc:
+        print(f"[entry_guard] ka10001 재무 조회 실패({code}): {exc}", flush=True)
+        return None
+    with _fund_lock:
+        _fund_cache[code] = (now, fundamentals)
+    return dict(fundamentals)
+
+
+def fetch_credit_cached(host: str, code: str, *, cfg: dict | None = None) -> dict | None:
+    """ka10013 신용잔고율 + TTL 캐시. 실패/빈 응답 시 None."""
+    cfg = cfg or get_entry_guard()
+    ttl = _cache_ttl_sec(cfg)
+    now = time.time()
+    with _fund_lock:
+        hit = _credit_cache.get(code)
+        if hit is not None and (now - hit[0]) <= ttl:
+            return dict(hit[1]) if hit[1] is not None else None
+    info: dict | None = None
+    try:
+        from api.ka10013 import fn_ka10013
+
+        body = fn_ka10013(host, code)
+        info = _extract_ka10013_credit(body if isinstance(body, dict) else {})
+    except Exception as exc:
+        print(f"[entry_guard] ka10013 신용 조회 실패({code}): {exc}", flush=True)
+        info = None
+    with _fund_lock:
+        _credit_cache[code] = (now, info)
+    return dict(info) if info is not None else None
+
+
+def clear_fundamental_caches() -> None:
+    """단위 테스트용 캐시 초기화."""
+    with _fund_lock:
+        _fund_cache.clear()
+        _credit_cache.clear()
+
+
+def check_fundamentals(
+    fundamentals: dict | None,
+    price: int | float,
+    *,
+    cfg: dict | None = None,
+) -> GuardCheck:
+    """재무·시총·250일 위치 가드 (total_score 가중치와 독립)."""
+    cfg = cfg or get_entry_guard()
+    label = "재무/시총"
+    if not cfg.get("fundamental_guard_enabled", True):
+        return GuardCheck("fundamentals", label, True, "비활성")
+
+    if fundamentals is None:
+        return GuardCheck("fundamentals", label, None, "재무정보 미제공(통과)", hard=False)
+
+    per = fundamentals.get("per")
+    pbr = fundamentals.get("pbr")
+    roe = fundamentals.get("roe")
+    mac_bil = fundamentals.get("mac")
+    high_250 = fundamentals.get("high_250")
+    low_250 = fundamentals.get("low_250")
+    if all(v is None for v in (per, pbr, roe, mac_bil, high_250, low_250)):
+        return GuardCheck("fundamentals", label, None, "재무정보 미제공(통과)", hard=False)
+
+    try:
+        max_per = float(cfg.get("max_per", 80.0))
+        max_pbr = float(cfg.get("max_pbr", 10.0))
+        min_roe = float(cfg.get("min_roe", 0.0))
+        block_roe = float(cfg.get("block_negative_roe_below", -10.0))
+        min_mac = float(cfg.get("min_market_cap_bil", 100.0))
+        hard_mac = float(cfg.get("hard_min_market_cap_bil", 30.0))
+        high_cut = float(cfg.get("pos_250d_high_max_pct", 98.0))
+        low_cut = float(cfg.get("pos_250d_low_min_pct", 5.0))
+    except (TypeError, ValueError):
+        max_per, max_pbr, min_roe, block_roe = 80.0, 10.0, 0.0, -10.0
+        min_mac, hard_mac, high_cut, low_cut = 100.0, 30.0, 98.0, 5.0
+
+    hard_bits: list[str] = []
+    soft_bits: list[str] = []
+
+    if pbr is not None and pbr < 0:
+        hard_bits.append(f"자본잠식 위험 PBR {pbr:.2f}")
+    if (
+        roe is not None
+        and roe <= block_roe
+        and (per is None or per <= 0)
+    ):
+        hard_bits.append(f"심각한 적자 ROE {roe:.1f}%")
+    if mac_bil is not None and 0 < mac_bil < hard_mac:
+        hard_bits.append(f"초소형주 시총 {mac_bil:.0f}억 < {hard_mac:.0f}억")
+
+    if roe is not None and roe < min_roe and not (roe <= block_roe and (per is None or per <= 0)):
+        soft_bits.append(f"ROE {roe:.1f}% < {min_roe:g}%")
+    if per is not None and per > max_per:
+        soft_bits.append(f"PER {per:.1f} > {max_per:g}")
+    if pbr is not None and pbr > max_pbr:
+        soft_bits.append(f"PBR {pbr:.2f} > {max_pbr:g}")
+    if mac_bil is not None and hard_mac <= mac_bil < min_mac:
+        soft_bits.append(f"소형주 시총 {mac_bil:.0f}억 < {min_mac:.0f}억")
+
+    pos_pct = None
+    try:
+        px = abs(float(price or 0))
+    except (TypeError, ValueError):
+        px = 0.0
+    if (
+        high_250 is not None
+        and low_250 is not None
+        and high_250 > low_250 > 0
+        and px > 0
+    ):
+        pos_pct = (px - low_250) / (high_250 - low_250) * 100.0
+        if pos_pct <= low_cut:
+            soft_bits.append(f"52주 바닥권 {pos_pct:.1f}%")
+        elif pos_pct >= high_cut:
+            soft_bits.append(f"52주 고점권 {pos_pct:.1f}%")
+
+    if hard_bits:
+        return GuardCheck(
+            "fundamentals",
+            label,
+            False,
+            " · ".join(hard_bits),
+            hard=True,
+            severe=True,
+        )
+    if soft_bits:
+        return GuardCheck("fundamentals", label, False, " · ".join(soft_bits), hard=False)
+
+    parts = []
+    if per is not None:
+        parts.append(f"PER {per:.1f}")
+    if pbr is not None:
+        parts.append(f"PBR {pbr:.2f}")
+    if roe is not None:
+        parts.append(f"ROE {roe:.1f}%")
+    if mac_bil is not None:
+        parts.append(f"시총 {mac_bil:,.0f}억")
+    if pos_pct is not None:
+        parts.append(f"250일위치 {pos_pct:.1f}%")
+    detail = " / ".join(parts) if parts else "재무 기준 통과"
+    return GuardCheck("fundamentals", label, True, detail)
+
+
+def check_credit_ratio(credit_info: dict | None, *, cfg: dict | None = None) -> GuardCheck:
+    """신용잔고율 과열 가드 (ka10013 remn_rt / 보조 crd_rt)."""
+    cfg = cfg or get_entry_guard()
+    label = "신용비율"
+    if not cfg.get("credit_guard_enabled", True):
+        return GuardCheck("credit_ratio", label, True, "비활성")
+    if credit_info is None:
+        return GuardCheck("credit_ratio", label, None, "신용비율 미제공(통과)", hard=False)
+    ratio = credit_info.get("credit_ratio")
+    if ratio is None:
+        return GuardCheck("credit_ratio", label, None, "신용비율 미제공(통과)", hard=False)
+    try:
+        ratio_f = float(ratio)
+        soft_cut = float(cfg.get("max_credit_ratio_pct", 7.0))
+        hard_cut = float(cfg.get("hard_credit_ratio_pct", 10.0))
+    except (TypeError, ValueError):
+        return GuardCheck("credit_ratio", label, None, "신용비율 미제공(통과)", hard=False)
+
+    if ratio_f >= hard_cut:
+        return GuardCheck(
+            "credit_ratio",
+            label,
+            False,
+            f"신용과열 {ratio_f:.2f}% >= {hard_cut:.1f}%",
+            hard=True,
+            severe=True,
+        )
+    if ratio_f > soft_cut:
+        return GuardCheck(
+            "credit_ratio",
+            label,
+            False,
+            f"신용주의 {ratio_f:.2f}% > {soft_cut:.1f}%",
+            hard=False,
+        )
+    return GuardCheck("credit_ratio", label, True, f"신용비율 {ratio_f:.2f}%")
+
+
+def format_fundamental_guard_report(
+    result: GuardResult,
+    *,
+    verdict: str | None = None,
+) -> str:
+    """재무/신용 점검 텔레그램 요약 (이모지 없음)."""
+    from trading.report_format import SEP
+
+    fund = next((c for c in result.checks if c.key == "fundamentals"), None)
+    cred = next((c for c in result.checks if c.key == "credit_ratio"), None)
+    if fund is None and cred is None:
+        return ""
+    lines = [
+        SEP,
+        f"[1] 진입 가드 재무/신용 점검 ({result.name}({result.code}))",
+    ]
+    for chk in (fund, cred):
+        if chk is None:
+            continue
+        tag = chk.icon
+        extra = ""
+        if chk.soft or (chk.ok is True and chk.soft):
+            extra = " (비중 0.5배 감액)" if "½" in (chk.detail or "") or chk.soft else ""
+        if chk.ok is False and not chk.severe and "감액" not in (chk.detail or ""):
+            # soft failure before soften — still show scale hint
+            if not chk.hard:
+                extra = " (비중 0.5배 감액)"
+        lines.append(f"* {tag} {chk.label}: {chk.detail}{extra}")
+    lines.append(f"> 최종 판정: {verdict or result.verdict}")
+    lines.append(SEP)
+    return "\n".join(lines)
+
+
 def check_upper(price: int, upper: int, cfg: dict) -> GuardCheck:
     if upper <= 0:
         return GuardCheck("upper", "상한가", None, "상한가 미확인")
@@ -889,10 +1187,13 @@ def check_entry_from_snapshot(
     now: datetime | None = None,
     fail_closed: bool = False,
     fetch_errors: dict[str, str] | None = None,
+    fundamentals: dict | None = None,
+    credit_info: dict | None = None,
 ) -> GuardResult:
     """브로커 중립 진입 검증 — 이미 수집한 시세 스냅샷만으로 판정 (키움 TR 미호출).
 
     fail_closed=True 이고 일봉·호가 조회 실패/빈 응답이면 안전 차단.
+    fundamentals / credit_info 는 선택 — 미전달 시 해당 가드는 fail-open(N/A).
     """
     cfg = get_entry_guard()
     result = GuardResult(code, name or code, price, source)
@@ -952,6 +1253,8 @@ def check_entry_from_snapshot(
         ("early", "장 초반", lambda: check_early(today_codes, code, now, cfg)),
         ("reentry", "재진입", lambda: check_reentry(code, now, cfg)),
         ("upper", "상한가", lambda: check_upper(price, upper, cfg)),
+        ("fundamentals", "재무/시총", lambda: check_fundamentals(fundamentals, price, cfg=cfg)),
+        ("credit_ratio", "신용비율", lambda: check_credit_ratio(credit_info, cfg=cfg)),
     ]
     for key, label, fn in checks:
         if fn is None:
@@ -1004,6 +1307,17 @@ def check_entry(
     minutes = _safe(fetch_today_minutes, host, code)
     strength = _safe(fetch_trade_strength, host, code)
     book = _safe(fetch_order_book, host, code)
+    fundamentals = None
+    credit_info = None
+    if cfg.get("fundamental_guard_enabled", True) or cfg.get("credit_guard_enabled", True):
+        fundamentals = _safe(lambda: fetch_fundamentals_cached(host, code, cfg=cfg))
+        if cfg.get("credit_guard_enabled", True):
+            credit_info = _safe(lambda: fetch_credit_cached(host, code, cfg=cfg))
+            # ka10013 비었으면 ka10001 crd_rt 보조
+            if credit_info is None and isinstance(fundamentals, dict):
+                crd = fundamentals.get("crd_rt")
+                if crd is not None:
+                    credit_info = {"credit_ratio": float(crd), "source": "ka10001"}
     if markets is None:
         markets = _safe(get_market_status, host, default={}) or {}
     result = check_entry_from_snapshot(
@@ -1023,6 +1337,8 @@ def check_entry(
         markets=markets,
         now=now,
         fail_closed=False,
+        fundamentals=fundamentals if isinstance(fundamentals, dict) else None,
+        credit_info=credit_info if isinstance(credit_info, dict) else None,
     )
     if source == SOURCE_MANUAL and cfg.get("manual_score_check", True) and not result.disabled:
         try:
@@ -1034,7 +1350,7 @@ def check_entry(
     return result
 
 
-_AUTO_FAILOPEN_KEYS = frozenset({"volume", "strength", "book", "vwap"})
+_AUTO_FAILOPEN_KEYS = frozenset({"volume", "strength", "book", "vwap", "fundamentals", "credit_ratio"})
 
 
 def soften_auto_guard(result: GuardResult, cfg: dict | None = None) -> GuardResult:

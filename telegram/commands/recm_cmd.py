@@ -181,6 +181,12 @@ def start_locked(name: str, job: Callable[[], None]) -> str | None:
             job()
         except Exception as exc:
             print(f"[{name}] 오류: {exc}", flush=True)
+            try:
+                from utils.ops_events import record_ops_event
+
+                record_ops_event(name, str(exc), level="error")
+            except Exception:
+                pass
             send_message(f"[{name}] 실패: {exc}")
         finally:
             analysis_lock.release()

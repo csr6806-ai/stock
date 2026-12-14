@@ -1,4 +1,8 @@
-"""매수 후 time 설정에 따른 미체결 취소 / 호가 상향 재주문."""
+"""매수 후 time 설정에 따른 미체결 취소 / 호가 상향 재주문.
+
+mode=market 추격 시 최초 주문가(anchor) 대비 max_chase_pct·호가 스프레드 가드로
+급등 시장가 전환·슬리피지를 차단한다.
+"""
 
 from __future__ import annotations
 
@@ -8,8 +12,8 @@ from dataclasses import dataclass
 
 from utils.account import get_api_account_number
 from telegram.tel_send import send_message
-from utils.krx_tick import krx_tick_size
-from utils.settings import get_buy_time_settings
+from utils.krx_tick import align_krx_price, krx_tick_size
+from utils.settings import get_buy_followup_guards, get_buy_time_settings
 
 
 @dataclass
@@ -23,6 +27,314 @@ class BuyFollowupJob:
     qty_before: int
     oso_keys_before: frozenset[str]
     strategy: str = "telegram"
+    # 상향 정정 재검증용 주문 컨텍스트 (auto_buy 등록 시 전달)
+    orig_order_price: int = 0
+    signal_ts: float = 0.0
+    target_price: int = 0
+    stop_price: int = 0
+    entry_score: float = 0.0
+    plan_ref_price: int = 0
+
+
+@dataclass
+class ChaseGuardResult:
+    ok: bool
+    reason: str = ""
+    allow_market: bool = True
+    spread_ticks: int | None = None
+    drift_pct: float | None = None
+    cur: int = 0
+
+
+@dataclass
+class FollowupEvalResult:
+    action: str  # AMEND_PRICE | CANCEL_* | HOLD_*
+    detail: str = ""
+    chase_pct: float | None = None
+    effective_rr: float | None = None
+    age_sec: float = 0.0
+    spread_ticks: float | None = None
+    vwap_prem_pct: float | None = None
+
+
+@dataclass
+class FollowupSessionStats:
+    tracked: int = 0
+    amended: int = 0
+    cancelled_stale: int = 0
+    cancelled_rr: int = 0
+    cancelled_vwap: int = 0
+    cancelled_safety: int = 0
+    held_spread: int = 0
+    held_chase: int = 0
+    held_data: int = 0
+    chase_pct_sum: float = 0.0
+    rr_sum: float = 0.0
+    rr_n: int = 0
+    saved_slippage_krw: float = 0.0
+
+    def note_amend(self, chase_pct: float | None, rr: float | None) -> None:
+        self.amended += 1
+        if chase_pct is not None:
+            self.chase_pct_sum += chase_pct
+        if rr is not None:
+            self.rr_sum += rr
+            self.rr_n += 1
+
+    def note_action(self, action: str, *, blocked_notional: float = 0.0) -> None:
+        if action == "CANCEL_STALE":
+            self.cancelled_stale += 1
+        elif action == "CANCEL_LOW_RR":
+            self.cancelled_rr += 1
+        elif action == "CANCEL_VWAP":
+            self.cancelled_vwap += 1
+        elif action == "CANCEL_SAFETY":
+            self.cancelled_safety += 1
+        elif action == "HOLD_SPREAD":
+            self.held_spread += 1
+        elif action == "HOLD_MAX_CHASE":
+            self.held_chase += 1
+        elif action == "HOLD_DATA_MISSING":
+            self.held_data += 1
+        if action.startswith("CANCEL_") and blocked_notional > 0:
+            self.saved_slippage_krw += blocked_notional
+
+
+_session_stats = FollowupSessionStats()
+_stats_lock = threading.Lock()
+
+
+def reset_followup_session_stats() -> FollowupSessionStats:
+    global _session_stats
+    with _stats_lock:
+        _session_stats = FollowupSessionStats()
+        return _session_stats
+
+
+def get_followup_session_stats() -> FollowupSessionStats:
+    with _stats_lock:
+        return _session_stats
+
+
+def evaluate_followup_action(
+    *,
+    orig_order_price: float,
+    proposed_price: float,
+    signal_ts: float,
+    now_ts: float,
+    stop_price: float = 0,
+    target_price: float = 0,
+    vwap_price: float | None = None,
+    best_bid: float | None = None,
+    best_ask: float | None = None,
+    tick_size: float = 0,
+    vi_hard_blocked: bool | None = None,
+    cfg: dict | None = None,
+) -> FollowupEvalResult:
+    """상향 정정 직전 순수 판정 (테스트·실전 공용)."""
+    from trading.entry_guard import analyze_rr_levels, net_rr
+    from utils.trade_costs import roundtrip_cost_pct
+
+    cfg = cfg or get_buy_followup_guards()
+    if not bool(cfg.get("enabled", True)):
+        return FollowupEvalResult("AMEND_PRICE", "followup disabled")
+
+    fail_closed = bool(cfg.get("followup_fail_closed", True))
+    try:
+        max_age = float(cfg.get("followup_max_age_sec", 300))
+    except (TypeError, ValueError):
+        max_age = 300.0
+    try:
+        max_chase = float(cfg.get("followup_max_chase_pct", cfg.get("max_chase_pct", 1.2)))
+    except (TypeError, ValueError):
+        max_chase = 1.2
+    try:
+        max_spread = float(cfg.get("followup_max_spread_ticks", cfg.get("max_spread_ticks", 3)))
+    except (TypeError, ValueError):
+        max_spread = 3.0
+    try:
+        max_vwap = float(cfg.get("followup_vwap_max_premium_pct", 2.5))
+    except (TypeError, ValueError):
+        max_vwap = 2.5
+    try:
+        min_rr = float(cfg.get("followup_min_rr", 1.3))
+    except (TypeError, ValueError):
+        min_rr = 1.3
+
+    orig = float(orig_order_price or 0)
+    prop = float(proposed_price or 0)
+    tick = float(tick_size or 0)
+    age_sec = max(0.0, float(now_ts) - float(signal_ts or now_ts))
+
+    if orig <= 0 or prop <= 0 or tick <= 0:
+        print(
+            f"[time] followup data missing orig={orig} prop={prop} tick={tick}",
+            flush=True,
+        )
+        if fail_closed:
+            return FollowupEvalResult("HOLD_DATA_MISSING", "orig/proposed/tick 무효", age_sec=age_sec)
+        return FollowupEvalResult("AMEND_PRICE", "data missing · fail-open", age_sec=age_sec)
+
+    # 1) 신호 노후화
+    if max_age > 0 and age_sec > max_age:
+        return FollowupEvalResult(
+            "CANCEL_STALE",
+            f"신호 노후화 {age_sec:.0f}s > {max_age:g}s",
+            age_sec=age_sec,
+        )
+
+    # 2) VI / safety
+    if bool(cfg.get("followup_check_vi", True)):
+        if vi_hard_blocked is True:
+            return FollowupEvalResult("CANCEL_SAFETY", "VI/안전 가드 hard 차단", age_sec=age_sec)
+        if vi_hard_blocked is None and fail_closed:
+            return FollowupEvalResult(
+                "HOLD_DATA_MISSING",
+                "VI 조회 불가 · fail-closed",
+                age_sec=age_sec,
+            )
+
+    # 3) 추격폭
+    chase_pct = (prop - orig) / orig * 100.0
+    if chase_pct > max_chase:
+        if max_age > 0 and age_sec > max_age * 0.8:
+            return FollowupEvalResult(
+                "CANCEL_STALE",
+                f"추격상한+노후 근접 chase={chase_pct:+.2f}% age={age_sec:.0f}s",
+                chase_pct=chase_pct,
+                age_sec=age_sec,
+            )
+        return FollowupEvalResult(
+            "HOLD_MAX_CHASE",
+            f"추격 상한 초과 {chase_pct:+.2f}% > +{max_chase:g}%",
+            chase_pct=chase_pct,
+            age_sec=age_sec,
+        )
+
+    # 4) 스프레드 · VWAP
+    bid = float(best_bid) if best_bid is not None else 0.0
+    ask = float(best_ask) if best_ask is not None else 0.0
+    spread_ticks = None
+    quote_ok = bid > 0 and ask >= bid and tick > 0
+    if quote_ok:
+        spread_ticks = (ask - bid) / tick
+        if max_spread > 0 and spread_ticks > max_spread:
+            return FollowupEvalResult(
+                "HOLD_SPREAD",
+                f"스프레드 {spread_ticks:.1f}틱 > {max_spread:g}틱",
+                chase_pct=chase_pct,
+                age_sec=age_sec,
+                spread_ticks=spread_ticks,
+            )
+    elif fail_closed:
+        return FollowupEvalResult(
+            "HOLD_DATA_MISSING",
+            "호가 조회 불가 · fail-closed",
+            chase_pct=chase_pct,
+            age_sec=age_sec,
+        )
+
+    vwap_prem = None
+    vwap = float(vwap_price) if vwap_price is not None else 0.0
+    if vwap > 0:
+        vwap_prem = (prop - vwap) / vwap * 100.0
+        if vwap_prem > max_vwap:
+            return FollowupEvalResult(
+                "CANCEL_VWAP",
+                f"VWAP 프리미엄 {vwap_prem:+.2f}% > +{max_vwap:g}%",
+                chase_pct=chase_pct,
+                age_sec=age_sec,
+                spread_ticks=spread_ticks,
+                vwap_prem_pct=vwap_prem,
+            )
+    elif fail_closed:
+        return FollowupEvalResult(
+            "HOLD_DATA_MISSING",
+            "VWAP 조회 불가 · fail-closed",
+            chase_pct=chase_pct,
+            age_sec=age_sec,
+            spread_ticks=spread_ticks,
+        )
+
+    # 5) R:R at proposed price (entry_guard.analyze_rr_levels / net_rr + roundtrip_cost)
+    stop = float(stop_price or 0)
+    target = float(target_price or 0)
+    effective_rr = None
+    if target > 0 and prop >= target:
+        return FollowupEvalResult(
+            "CANCEL_LOW_RR",
+            f"제안가 {prop:,.0f} ≥ 목표가 {target:,.0f}",
+            chase_pct=chase_pct,
+            age_sec=age_sec,
+            spread_ticks=spread_ticks,
+            vwap_prem_pct=vwap_prem,
+        )
+    if stop > 0 and target > prop:
+        try:
+            cost_pct = float(roundtrip_cost_pct(include_slippage=True))
+        except Exception:
+            cost_pct = 0.3
+        report = analyze_rr_levels(
+            prop,
+            prop,
+            stop,
+            target,
+            cfg={"min_rr": min_rr, "rr_cost_buffer_pct": cost_pct},
+        )
+        effective_rr = float(report.net_rr)
+        if effective_rr < min_rr - 1e-9:
+            effective_rr = float(net_rr(prop, stop, target, cost_buffer_pct=cost_pct))
+        if effective_rr < min_rr - 1e-9:
+            return FollowupEvalResult(
+                "CANCEL_LOW_RR",
+                f"실질R:R {effective_rr:.2f} < 기준 {min_rr:g}",
+                chase_pct=chase_pct,
+                effective_rr=effective_rr,
+                age_sec=age_sec,
+                spread_ticks=spread_ticks,
+                vwap_prem_pct=vwap_prem,
+            )
+
+    return FollowupEvalResult(
+        "AMEND_PRICE",
+        "가드 통과",
+        chase_pct=chase_pct,
+        effective_rr=effective_rr,
+        age_sec=age_sec,
+        spread_ticks=spread_ticks,
+        vwap_prem_pct=vwap_prem,
+    )
+
+
+def format_followup_guard_summary(stats: FollowupSessionStats | None = None) -> str:
+    """미체결 추격정정 가드 텔레그램 요약 (이모지 없음)."""
+    from trading.report_format import SEP
+
+    s = stats or get_followup_session_stats()
+    cancelled = s.cancelled_stale + s.cancelled_rr + s.cancelled_vwap + s.cancelled_safety
+    held = s.held_spread + s.held_chase + s.held_data
+    avg_chase = (s.chase_pct_sum / s.amended) if s.amended else 0.0
+    avg_rr = (s.rr_sum / s.rr_n) if s.rr_n else 0.0
+    lines = [
+        SEP,
+        "[1] 미체결 추격정정 가드 요약",
+        f"* 전체 추적: {s.tracked}건 (정정체결 {s.amended} / 취소 {cancelled} / 대기 {held})",
+        f"- 정정실행: {s.amended}건 (평균 추격폭 {avg_chase:+.2f}%, 평균 R:R {avg_rr:.2f})",
+        (
+            f"- 가드취소: {cancelled}건 "
+            f"(R:R 미달 {s.cancelled_rr} / 신호노후화 {s.cancelled_stale}"
+            f" / VWAP {s.cancelled_vwap} / VI·안전 {s.cancelled_safety})"
+        ),
+        f"- 호가대기: {s.held_spread}건 (스프레드 초과로 추격 보류)"
+        + (f" · 추격상한대기 {s.held_chase}건" if s.held_chase else ""),
+        (
+            f"> 요약: 고점 추격 및 R:R 훼손 주문 {cancelled}건 사전 차단"
+            if cancelled
+            else "> 요약: 추격정정 가드 통과·대기 집계"
+        ),
+        SEP,
+    ]
+    return "\n".join(lines)
 
 
 def _norm_ord(no: str) -> str:
@@ -140,6 +452,35 @@ def _notify(text: str) -> None:
         print(f"[time] 텔레그램 전송 실패: {exc}", flush=True)
 
 
+def format_chase_abort_report(
+    *,
+    stk_nm: str,
+    stk_cd: str,
+    anchor_price: float,
+    cur: int,
+    drift_pct: float | None,
+    reason: str,
+    remain: int,
+    max_chase_pct: float,
+    max_spread_ticks: int,
+) -> str:
+    """미체결 추격 중단 텔레그램 요약 (이모지 없음)."""
+    from trading.report_format import SEP
+
+    drift = f"{drift_pct:+.2f}%" if drift_pct is not None else "N/A"
+    return "\n".join(
+        [
+            SEP,
+            f"[1] 미체결 추격 매수 중단 ({stk_nm}({stk_cd}))",
+            f"* 최초 주문가: {anchor_price:,.0f}원 / 현재가: {cur:,}원 ({drift})",
+            f"* 중단 사유: {reason}",
+            f"  - 미체결 잔량 {remain}주 취소 완료 (슬리피지 방어)",
+            f"> 참고: 추격 상한 +{max_chase_pct:.2f}% / 호가 스프레드 제한 {max_spread_ticks}틱",
+            SEP,
+        ]
+    )
+
+
 def _cancel(host: str, ord_no: str, stk_cd: str, row: dict | None) -> bool:
     from api.kt10000 import fn_kt10000_cancel_order
 
@@ -241,6 +582,266 @@ def _lost_order(label: str, old_no: str) -> None:
     _notify(f"{label} 기존 주문 #{old_no} 취소 후 재주문 실패 — 남은 주문 없음, 필요하면 다시 매수해 주세요")
 
 
+def _max_chase_price(anchor_price: float, max_chase_pct: float) -> float | None:
+    if max_chase_pct <= 0 or anchor_price <= 0:
+        return None
+    return anchor_price * (1.0 + max_chase_pct / 100.0)
+
+
+def _clamp_to_max_chase(next_price: int, max_chase_price: float) -> int:
+    """max_chase_price 이하 최고 유효 KRX 호가."""
+    cap = align_krx_price(int(max_chase_price))
+    if cap > max_chase_price:
+        # align 이 같거나 아래여야 함 — 내림 정렬이므로 보통 ok. 넘치면 1틱 하향
+        tick = max(krx_tick_size(cap), 1)
+        cap = max(1, cap - tick)
+    return min(int(next_price), cap) if next_price > 0 else cap
+
+
+def _live_spread_ticks(host: str, stk_cd: str) -> int | None:
+    """최우선 호가 스프레드(틱). 조회 실패·무효면 None (fail-open)."""
+    try:
+        from api.ka10004 import fetch_order_book
+
+        book = fetch_order_book(host, stk_cd)
+        ask, bid = int(book.best_ask), int(book.best_bid)
+        if ask <= 0 or bid <= 0:
+            return None
+        tick = max(krx_tick_size(bid), 1)
+        return int(round((ask - bid) / tick))
+    except Exception as exc:
+        print(f"[time] 호가 조회 실패({stk_cd}): {exc} — fail-open", flush=True)
+        return None
+
+
+def _check_chase_and_spread_guard(
+    host: str,
+    job: BuyFollowupJob,
+    anchor_price: float,
+    next_price: int,
+    cfg: dict,
+    *,
+    cur: int | None = None,
+) -> ChaseGuardResult:
+    """시장가 전환 직전 추격 상한·스프레드 가드. 실패해도 예외를 밖으로 던지지 않는다."""
+    max_chase_pct = float(cfg.get("max_chase_pct", 1.2) or 0.0)
+    max_spread = int(cfg.get("max_spread_ticks", 3) or 0)
+    allow_market = bool(cfg.get("allow_market_fallback", True))
+
+    price_now = int(cur) if cur is not None else _current_price(host, job.stk_cd)
+    if price_now is None or price_now <= 0:
+        return ChaseGuardResult(
+            ok=False,
+            reason="현재가 조회 실패 — 시장가 전환 보류",
+            allow_market=False,
+            cur=0,
+        )
+
+    drift_pct = None
+    if anchor_price > 0:
+        drift_pct = (price_now / anchor_price - 1.0) * 100.0
+        cap = _max_chase_price(anchor_price, max_chase_pct)
+        if cap is not None and price_now > cap:
+            return ChaseGuardResult(
+                ok=False,
+                reason=f"추격 상한 초과({drift_pct:+.2f}% > +{max_chase_pct:.2f}%)",
+                allow_market=False,
+                drift_pct=drift_pct,
+                cur=price_now,
+            )
+
+    if not allow_market:
+        return ChaseGuardResult(
+            ok=False,
+            reason="시장가 전환 비활성(allow_market_fallback=false)",
+            allow_market=False,
+            drift_pct=drift_pct,
+            cur=price_now,
+        )
+
+    spread_ticks: int | None = None
+    if max_spread > 0:
+        spread_ticks = _live_spread_ticks(host, job.stk_cd)
+        if spread_ticks is None:
+            print(
+                f"[time] 호가 스프레드 확인 불가({job.stk_cd}) — fail-open",
+                flush=True,
+            )
+        elif spread_ticks > max_spread:
+            return ChaseGuardResult(
+                ok=False,
+                reason=f"호가 스프레드 과대({spread_ticks}틱 > {max_spread}틱)",
+                allow_market=False,
+                spread_ticks=spread_ticks,
+                drift_pct=drift_pct,
+                cur=price_now,
+            )
+
+    return ChaseGuardResult(
+        ok=True,
+        allow_market=True,
+        spread_ticks=spread_ticks,
+        drift_pct=drift_pct,
+        cur=price_now,
+    )
+
+
+def _abort_chase(
+    job: BuyFollowupJob,
+    *,
+    host: str,
+    row: dict | None,
+    remain: int,
+    anchor_price: float,
+    cur: int,
+    drift_pct: float | None,
+    reason: str,
+    guards: dict,
+) -> None:
+    _cancel(host, job.ord_no, job.stk_cd, row)
+    _notify(
+        format_chase_abort_report(
+            stk_nm=job.stk_nm or job.stk_cd,
+            stk_cd=job.stk_cd,
+            anchor_price=anchor_price,
+            cur=cur,
+            drift_pct=drift_pct,
+            reason=reason,
+            remain=remain,
+            max_chase_pct=float(guards.get("max_chase_pct", 1.2) or 0.0),
+            max_spread_ticks=int(guards.get("max_spread_ticks", 3) or 0),
+        )
+    )
+
+
+def _fetch_followup_market(host: str, stk_cd: str) -> dict:
+    """상향 정정 재검증용 호가·VWAP·VI 스냅샷 (실패 시 None 필드)."""
+    from datetime import datetime
+
+    best_bid: float | None = None
+    best_ask: float | None = None
+    vwap_price: float | None = None
+    vi_hard_blocked: bool | None = None
+    change_pct: float | None = None
+
+    try:
+        from api.ka10004 import fetch_order_book
+
+        book = fetch_order_book(host, stk_cd)
+        bid, ask = int(book.best_bid), int(book.best_ask)
+        if bid > 0:
+            best_bid = float(bid)
+        if ask > 0:
+            best_ask = float(ask)
+    except Exception as exc:
+        print(f"[time] followup 호가 조회 실패({stk_cd}): {exc}", flush=True)
+
+    try:
+        import pandas as pd
+        from api.ka10080 import fetch_today_minutes
+        from utils.indicators import vwap
+
+        minutes = fetch_today_minutes(host, stk_cd)
+        if minutes:
+            value = vwap(pd.DataFrame(minutes))
+            if value and float(value) > 0:
+                vwap_price = float(value)
+    except Exception as exc:
+        print(f"[time] followup VWAP 조회 실패({stk_cd}): {exc}", flush=True)
+
+    try:
+        from api.ka10001 import fn_ka10001
+        from api.ka10054 import fetch_vi_events
+        from trading.safety_guard import check_vi
+        from utils.formatters import to_float
+        from utils.settings import get_safety_guard
+
+        events = fetch_vi_events(host, stk_cd)
+        info = fn_ka10001(host, stk_cd) or {}
+        if info.get("return_code") in (0, "0", None):
+            change_pct = to_float(info.get("flu_rt"), None)
+        chk = check_vi(events, datetime.now(), get_safety_guard(), change_pct=change_pct)
+        vi_hard_blocked = bool(chk.blocking)
+    except Exception as exc:
+        print(f"[time] followup VI 조회 실패({stk_cd}): {exc}", flush=True)
+        vi_hard_blocked = None
+
+    return {
+        "best_bid": best_bid,
+        "best_ask": best_ask,
+        "vwap_price": vwap_price,
+        "vi_hard_blocked": vi_hard_blocked,
+        "change_pct": change_pct,
+    }
+
+
+def _apply_followup_decision(
+    job: BuyFollowupJob,
+    *,
+    proposed_price: float,
+    remain: int,
+    row: dict | None,
+    guards: dict,
+    label: str,
+    cur: int = 0,
+) -> tuple[str, FollowupEvalResult | None]:
+    """evaluate_followup_action 결과를 실행.
+
+    Returns: (amend|hold|cancel, eval_result)
+    """
+    orig = float(job.orig_order_price or job.ord_uv or 0)
+    if orig <= 0:
+        orig = float(proposed_price)
+    signal_ts = float(job.signal_ts or 0) or time.time()
+    now_ts = time.time()
+    tick = float(krx_tick_size(int(proposed_price))) if proposed_price > 0 else 0.0
+    mkt = _fetch_followup_market(job.host, job.stk_cd)
+    ev = evaluate_followup_action(
+        orig_order_price=orig,
+        proposed_price=float(proposed_price),
+        signal_ts=signal_ts,
+        now_ts=now_ts,
+        stop_price=float(job.stop_price or 0),
+        target_price=float(job.target_price or 0),
+        vwap_price=mkt.get("vwap_price"),
+        best_bid=mkt.get("best_bid"),
+        best_ask=mkt.get("best_ask"),
+        tick_size=tick,
+        vi_hard_blocked=mkt.get("vi_hard_blocked"),
+        cfg=guards,
+    )
+    blocked_notional = max(0.0, (float(proposed_price) - orig) * float(remain))
+    if ev.action == "AMEND_PRICE":
+        return "amend", ev
+
+    with _stats_lock:
+        _session_stats.note_action(ev.action, blocked_notional=blocked_notional)
+
+    if ev.action.startswith("HOLD_"):
+        print(
+            f"[time] {label} 추격 보류 {ev.action}: {ev.detail}",
+            flush=True,
+        )
+        return "hold", ev
+
+    # CANCEL_*
+    drift = None
+    if orig > 0 and cur > 0:
+        drift = (cur / orig - 1.0) * 100.0
+    _abort_chase(
+        job,
+        host=job.host,
+        row=row,
+        remain=remain,
+        anchor_price=orig,
+        cur=cur or int(proposed_price),
+        drift_pct=drift,
+        reason=f"{ev.action}: {ev.detail}",
+        guards=guards,
+    )
+    return "cancel", ev
+
+
 def _run_job(job: BuyFollowupJob) -> None:
     from utils.order_session import current_session
 
@@ -248,10 +849,34 @@ def _run_job(job: BuyFollowupJob) -> None:
     if mode == "off" or sec <= 0:
         return
 
-    label = f"{job.stk_nm}({job.stk_cd})"
-    max_steps = 50
-    steps = 0
+    guards = get_buy_followup_guards()
+    if not bool(guards.get("enabled", True)):
+        return
 
+    label = f"{job.stk_nm}({job.stk_cd})"
+    max_steps = int(guards.get("max_followup_steps", 10) or 10)
+    max_chase_pct = float(guards.get("max_chase_pct", 1.2) or 0.0)
+
+    # 최초 주문가 앵커 — 이후 스텝 상향으로 덮어쓰지 않음
+    anchor_price = float(job.orig_order_price or 0)
+    if anchor_price <= 0:
+        anchor_price = float(job.ord_uv) if job.ord_uv and job.ord_uv > 0 else 0.0
+    if anchor_price <= 0:
+        cur0 = _current_price(job.host, job.stk_cd)
+        anchor_price = float(cur0) if cur0 > 0 else 0.0
+    if job.orig_order_price <= 0 and anchor_price > 0:
+        job.orig_order_price = int(anchor_price)
+    if job.signal_ts <= 0:
+        job.signal_ts = time.time()
+
+    if mode == "market" and anchor_price <= 0:
+        _notify(f"{label} #{job.ord_no} 앵커가 없어 추격 매수를 중단합니다 (취소만 가능)")
+        pending, remain, row = _is_still_pending(job.host, job)
+        if pending:
+            _cancel(job.host, job.ord_no, job.stk_cd, row)
+        return
+
+    steps = 0
     while steps < max_steps:
         time.sleep(sec)
 
@@ -260,6 +885,10 @@ def _run_job(job: BuyFollowupJob) -> None:
             return
         mode = mode_now
         sec = sec_now
+        guards = get_buy_followup_guards()
+        if not bool(guards.get("enabled", True)):
+            return
+        max_chase_pct = float(guards.get("max_chase_pct", 1.2) or 0.0)
 
         pending, remain, row = _is_still_pending(job.host, job)
         if not pending:
@@ -281,34 +910,182 @@ def _run_job(job: BuyFollowupJob) -> None:
             return
 
         if mode == "market":
-            _cancel(job.host, job.ord_no, job.stk_cd, row)
             base = job.ord_uv
             if row is not None:
                 pr = _parse_price(row.get("ord_pric", ""))
                 if pr > 0:
                     base = pr
+
+            cur = _current_price(job.host, job.stk_cd)
+            drift_pct = (
+                (cur / anchor_price - 1.0) * 100.0 if anchor_price > 0 and cur > 0 else None
+            )
+            cap = _max_chase_price(anchor_price, max_chase_pct)
+
+            # 현재가가 이미 추격 상한 초과 → 취소 후 중단 (시장가 전환 금지)
+            if cap is not None and cur > 0 and cur > cap:
+                age_sec = time.time() - float(job.signal_ts or time.time())
+                max_age = float(guards.get("followup_max_age_sec", 300) or 300)
+                action = (
+                    "CANCEL_STALE"
+                    if max_age > 0 and age_sec > max_age * 0.8
+                    else "HOLD_MAX_CHASE"
+                )
+                with _stats_lock:
+                    _session_stats.note_action(
+                        action,
+                        blocked_notional=max(0.0, (cur - anchor_price) * remain),
+                    )
+                _abort_chase(
+                    job,
+                    host=job.host,
+                    row=row,
+                    remain=remain,
+                    anchor_price=anchor_price,
+                    cur=cur,
+                    drift_pct=drift_pct,
+                    reason=f"추격 상한 초과({drift_pct:+.2f}% > +{max_chase_pct:.2f}%)",
+                    guards=guards,
+                )
+                return
+
+            # 앵커/지정가 없이 시장가 직행은 현재가 유효할 때만 + 가드 통과 시
             if base is None or base <= 0:
+                if cur <= 0:
+                    _notify(f"{label} 현재가 미확인 — 시장가 전환 보류, 추격 중단")
+                    _cancel(job.host, job.ord_no, job.stk_cd, row)
+                    return
+                decision, ev = _apply_followup_decision(
+                    job,
+                    proposed_price=float(cur),
+                    remain=remain,
+                    row=row,
+                    guards=guards,
+                    label=label,
+                    cur=cur,
+                )
+                if decision == "hold":
+                    continue
+                if decision == "cancel":
+                    return
+                guard = _check_chase_and_spread_guard(
+                    job.host, job, anchor_price, cur, guards, cur=cur
+                )
+                if not guard.ok:
+                    _abort_chase(
+                        job,
+                        host=job.host,
+                        row=row,
+                        remain=remain,
+                        anchor_price=anchor_price,
+                        cur=guard.cur or cur,
+                        drift_pct=guard.drift_pct if guard.drift_pct is not None else drift_pct,
+                        reason=guard.reason,
+                        guards=guards,
+                    )
+                    return
+                _cancel(job.host, job.ord_no, job.stk_cd, row)
                 new_no = _place_market(
                     job.host, job.stk_cd, remain, strategy=job.strategy,
                 )
                 if not new_no:
                     _lost_order(label, job.ord_no)
                     return
+                with _stats_lock:
+                    _session_stats.note_amend(
+                        ev.chase_pct if ev else None,
+                        ev.effective_rr if ev else None,
+                    )
                 job.ord_no = new_no
-                job.ord_uv = None
                 job.ord_qty = remain
+                job.ord_uv = None
                 _notify(f"{label} 시장가 재주문 #{new_no} ({remain}주)")
                 continue
 
-            cur = _current_price(job.host, job.stk_cd)
-            next_price = base + krx_tick_size(base)
+            next_price = int(base) + krx_tick_size(int(base))
+            if cap is not None and next_price > cap:
+                next_price = _clamp_to_max_chase(next_price, cap)
+                if next_price <= int(base):
+                    _abort_chase(
+                        job,
+                        host=job.host,
+                        row=row,
+                        remain=remain,
+                        anchor_price=anchor_price,
+                        cur=cur or 0,
+                        drift_pct=drift_pct,
+                        reason=f"추격 상한 도달 — 추가 호가 상향 불가 (상한 {cap:,.0f}원)",
+                        guards=guards,
+                    )
+                    return
+
+            # 상향 정정·시장가 전환 직전 entry/safety 재검증
+            decision, ev = _apply_followup_decision(
+                job,
+                proposed_price=float(next_price if next_price > 0 else cur),
+                remain=remain,
+                row=row,
+                guards=guards,
+                label=label,
+                cur=cur or 0,
+            )
+            if decision == "hold":
+                continue
+            if decision == "cancel":
+                return
+
+            # 현재가 도달 → 시장가 전환 전 가드
             if cur > 0 and next_price >= cur:
+                guard = _check_chase_and_spread_guard(
+                    job.host, job, anchor_price, next_price, guards, cur=cur
+                )
+                if not guard.ok:
+                    _abort_chase(
+                        job,
+                        host=job.host,
+                        row=row,
+                        remain=remain,
+                        anchor_price=anchor_price,
+                        cur=guard.cur or cur,
+                        drift_pct=guard.drift_pct if guard.drift_pct is not None else drift_pct,
+                        reason=guard.reason,
+                        guards=guards,
+                    )
+                    return
+                _cancel(job.host, job.ord_no, job.stk_cd, row)
+                if not bool(guards.get("allow_market_fallback", True)):
+                    lim = next_price
+                    if cap is not None:
+                        lim = _clamp_to_max_chase(lim, cap)
+                    new_no = _place_limit(
+                        job.host, job.stk_cd, remain, lim, strategy=job.strategy,
+                    )
+                    if not new_no:
+                        _lost_order(label, job.ord_no)
+                        return
+                    with _stats_lock:
+                        _session_stats.note_amend(
+                            ev.chase_pct if ev else None,
+                            ev.effective_rr if ev else None,
+                        )
+                    job.ord_no = new_no
+                    job.ord_uv = lim
+                    job.ord_qty = remain
+                    _notify(
+                        f"{label} 호가 {base:,}→{lim:,}원 재주문 #{new_no} ({remain}주) · 시장가 전환 비활성",
+                    )
+                    continue
                 new_no = _place_market(
                     job.host, job.stk_cd, remain, strategy=job.strategy,
                 )
                 if not new_no:
                     _lost_order(label, job.ord_no)
                     return
+                with _stats_lock:
+                    _session_stats.note_amend(
+                        ev.chase_pct if ev else None,
+                        ev.effective_rr if ev else None,
+                    )
                 job.ord_no = new_no
                 job.ord_uv = None
                 job.ord_qty = remain
@@ -317,6 +1094,7 @@ def _run_job(job: BuyFollowupJob) -> None:
                 )
                 continue
 
+            _cancel(job.host, job.ord_no, job.stk_cd, row)
             new_no = _place_limit(
                 job.host,
                 job.stk_cd,
@@ -327,8 +1105,13 @@ def _run_job(job: BuyFollowupJob) -> None:
             if not new_no:
                 _lost_order(label, job.ord_no)
                 return
+            with _stats_lock:
+                _session_stats.note_amend(
+                    ev.chase_pct if ev else None,
+                    ev.effective_rr if ev else None,
+                )
             job.ord_no = new_no
-            job.ord_uv = next_price
+            job.ord_uv = next_price  # 현재 주문가 (앵커는 로컬 유지)
             job.ord_qty = remain
             _notify(
                 f"{label} 호가 {base:,}→{next_price:,}원 재주문 #{new_no} ({remain}주)",
@@ -344,6 +1127,12 @@ def schedule_buy_followup(job: BuyFollowupJob) -> None:
         return
     if not job.ord_no or job.ord_no == "-":
         return
+    if job.signal_ts <= 0:
+        job.signal_ts = time.time()
+    if job.orig_order_price <= 0 and job.ord_uv and job.ord_uv > 0:
+        job.orig_order_price = int(job.ord_uv)
+    with _stats_lock:
+        _session_stats.tracked += 1
 
     thread = threading.Thread(
         target=_run_job,
@@ -352,4 +1141,3 @@ def schedule_buy_followup(job: BuyFollowupJob) -> None:
         daemon=True,
     )
     thread.start()
-

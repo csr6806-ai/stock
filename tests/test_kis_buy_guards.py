@@ -141,6 +141,7 @@ class SectorRiskTest(unittest.TestCase):
                 "equity_bull_pct": 90.0,
                 "bear_max_score": -10,
                 "bull_min_score": 10,
+                "include_external_accounts": False,
             },
             sector_of=lambda c: "반도체",
             market_of=lambda c: "0",

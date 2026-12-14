@@ -104,6 +104,9 @@ class HistoryTest(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(dr, "HISTORY_PATH", Path(tmp) / "h.jsonl"),
             mock.patch.object(dr, "generate_briefing", return_value=dr.Briefing(DATA, model="m")),
+            mock.patch.object(dr, "maybe_auto_fix_from_briefing", return_value=""),
+            mock.patch("utils.settings.get_daily_briefing", return_value={"auto_fix": False}),
+            mock.patch("utils.runtime_health.collect_runtime_health", return_value={"needs_fix": False, "severity": "ok", "summary": "ok"}),
             mock.patch("telegram.tel_send.send_message") as send,
         ):
             dr.run_daily_briefing()
