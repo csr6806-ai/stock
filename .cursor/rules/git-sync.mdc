@@ -1,0 +1,41 @@
+---
+description: 코드 변경 전 pull · 변경 후 push로 PC/Agent 소스 동기화
+alwaysApply: true
+---
+
+# Git 동기화 (변경 전 pull / 변경 후 push)
+
+PC Cursor Agent와 Cloud Agent가 서로 다른 작업본을 쓰므로, **코드·설정·문서 파일을 수정하는 모든 작업**에서 아래를 지킨다.
+
+## 변경 전 (필수)
+
+1. 작업 시작 직후, 파일 수정 전에 remote 최신을 반영한다.
+
+```powershell
+git pull
+```
+
+- 현재 브랜치가 remote를 추적 중이면 `git pull`이면 충분하다.
+- tracking이 없거나 실패하면 `git fetch` 후 현재 브랜치 기준으로 `git pull origin <branch>`를 시도한다.
+- pull 중 충돌이 나면 **코드를 더 고치지 말고** 충돌을 먼저 해소한 뒤 작업을 이어간다.
+
+## 변경 후 (필수)
+
+1. 테스트·검증이 끝나면 변경을 커밋한다.
+2. 이어서 remote에 push한다.
+
+```powershell
+git add -A
+git status
+git commit -m "변경 요약"
+git push -u origin HEAD
+```
+
+- push 실패(non-fast-forward 등) 시 **force push 하지 않는다.** `git pull --rebase`(또는 정책에 맞는 pull)로 맞춘 뒤 다시 push한다.
+- 시크릿(`config/config.py` 등)은 커밋하지 않는다.
+
+## 적용 / 제외
+
+- **적용**: 구현·수정·설정·규칙·문서 등 working tree를 바꾸는 요청
+- **제외**: 설명·조회·TR 질의처럼 파일을 바꾸지 않는 대화
+- 변경 이력(`utils.changelog add`) 기록 규칙은 `changelog.mdc`를 따르며, **changelog 기록 후** git commit·push 한다.
