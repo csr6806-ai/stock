@@ -284,6 +284,21 @@ def _loop() -> None:
             elevate_tick(now)
         except Exception as exc:
             print(f"[exit_scheduler] elevate tick: {exc}", flush=True)
+        # 장중: 방치된 매도 미체결을 주기적으로 추격(최유리·SOR 재주문)
+        try:
+            from utils.market_hours import is_market_open
+            from trading.sell_followup import reconcile_unfilled_sells
+
+            recon_key = f"{today} {hhmm} sell-reconcile"
+            if weekday and is_market_open() and recon_key not in _done:
+                _done.add(recon_key)
+                host = _logged_in_host()
+                if host:
+                    n = reconcile_unfilled_sells(host)
+                    if n:
+                        print(f"[exit_scheduler] 매도 미체결 추격 {n}건 시작", flush=True)
+        except Exception as exc:
+            print(f"[exit_scheduler] sell reconcile: {exc}", flush=True)
         if _stop_event.wait(timeout=max(60 - now.second, 1)):
             break
 

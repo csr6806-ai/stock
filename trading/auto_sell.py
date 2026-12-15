@@ -790,6 +790,21 @@ def _send_sell(host: str, ex: SellExecution) -> None:
         code, "sell", strategy=STRATEGY_TAG, qty=ex.qty, stk_nm=o.name,
         reason=f"매도 진단 {o.sell_type} · 위험 {o.score}점 · 승인 후 시장가",
     )
+    try:
+        from trading.sell_followup import SellFollowupJob, schedule_sell_followup
+
+        schedule_sell_followup(
+            SellFollowupJob(
+                host=host,
+                stk_cd=code,
+                stk_nm=o.name,
+                ord_no=str(ex.ord_no or ""),
+                ord_qty=ex.qty,
+                strategy=STRATEGY_TAG,
+            )
+        )
+    except Exception as exc:
+        print(f"[auto_sell] sell_followup 등록 실패: {exc}", flush=True)
     fractional.register_sell(
         code, o.name, ex.ord_no, ex.qty,
         to_step=MAX_STEP if not ex.remaining else o.step_to,

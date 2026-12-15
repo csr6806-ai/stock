@@ -3,7 +3,7 @@
 실전 (KRX + NXT)
   08:00~08:50  NXT 프리마켓        지정가만 → 시장가 요청은 NXT 현재가 ± MARKET_TICKS 지정가로 변환
   08:50~09:00  KRX 장 시작 동시호가  09:00 시가 일괄 체결 (재주문 무의미)
-  09:00~15:20  KRX 정규장
+  09:00~15:20  KRX 정규장 (실전 주문은 SOR=KRX+NXT 통합 유동성)
   15:20~15:30  KRX 장 마감 동시호가
   15:30~20:00  NXT 애프터마켓      지정가만 → 시장가 요청은 NXT 현재가 ± MARKET_TICKS 지정가로 변환
 모의투자 (주문 TR 이 KRX 만 지원 — kt10000 명세 Notes, NXT 프리·애프터마켓 불가)
@@ -108,8 +108,18 @@ def _quote(host: str, stk_cd: str, stex: str) -> tuple[int, int, int]:
     return num("cur_prc"), num("lst_pric"), num("upl_pric")
 
 
-def resolve_order_route(host: str, stk_cd: str, side: str, ord_uv: int | None) -> OrderRoute:
-    """side: 'buy' / 'sell'. ord_uv None = 시장가 요청."""
+def resolve_order_route(
+    host: str,
+    stk_cd: str,
+    side: str,
+    ord_uv: int | None,
+    *,
+    fill_priority: bool = False,
+) -> OrderRoute:
+    """side: 'buy' / 'sell'. ord_uv None = 시장가 요청.
+
+    fill_priority: 매도 미체결 재주문 등 — 정규장 실전은 SOR + 최유리지정가(6)로 체결을 우선한다.
+    """
     mock = is_mock()
     session = current_session(mock=mock)
     if session is None:
@@ -120,9 +130,14 @@ def resolve_order_route(host: str, stk_cd: str, side: str, ord_uv: int | None) -
         return OrderRoute(session.stex, session.trde_tp, "", note)
 
     if not session.limit_only:
+        # 정규장: 실전은 KRX+NXT 통합(SOR)로 유동성 편중 미체결을 줄인다 (모의는 KRX만)
+        stex = session.stex if mock or session.stex != "KRX" else "SOR"
         if ord_uv is None:
-            return OrderRoute(session.stex, "3", "")
-        return OrderRoute(session.stex, "0", str(ord_uv))
+            if fill_priority and side == "sell":
+                note = f"{session.name} 최유리지정가 (미체결 재주문 · {stex})"
+                return OrderRoute(stex, "6", "", note)
+            return OrderRoute(stex, "3", "")
+        return OrderRoute(stex, "0", str(ord_uv))
 
     if ord_uv is not None:
         return OrderRoute(session.stex, "0", str(ord_uv), f"{session.name} 지정가 {ord_uv:,}원")

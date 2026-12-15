@@ -323,6 +323,22 @@ def _execute_sell(
         _restore_after_sell_fail(stk_cd, backoff_sec)
         return False
 
+    try:
+        from trading.sell_followup import SellFollowupJob, schedule_sell_followup
+
+        schedule_sell_followup(
+            SellFollowupJob(
+                host=host,
+                stk_cd=stk_cd,
+                stk_nm=stk_nm,
+                ord_no=str(result.get("ord_no") or ""),
+                ord_qty=qty,
+                strategy="trst",
+            )
+        )
+    except Exception as exc:
+        print(f"[trst] sell_followup 등록 실패: {exc}", flush=True)
+
     _finalize_sold(stk_cd)
     try:
         from trading.auto_stop import remove_stop
