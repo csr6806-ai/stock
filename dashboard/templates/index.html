@@ -9,44 +9,64 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <style>
     :root {
-      --bg: #f1f5f9; --card: #ffffff; --text: #0f172a; --muted: #64748b;
-      --border: #e2e8f0; --up: #ef4444; --down: #2563eb; --accent: #0284c7;
-      --warn: #d97706; --ok: #059669; --crit: #dc2626;
-      --pad: 0.75rem; --gap: 1rem; --radius: 0.75rem;
+      --bg: #f4f6f8; --card: #ffffff; --text: #0b1220; --muted: #5b6b7c;
+      --border: #e6ebf0; --up: #e11d48; --down: #2563eb; --accent: #0e7490;
+      --warn: #c2410c; --ok: #0f766e; --crit: #be123c;
+      --pad: 0.75rem; --gap: 0.75rem; --radius: 0.75rem;
+      --elev: 0 1px 2px rgba(15,23,42,.04), 0 4px 12px rgba(15,23,42,.04);
+      --elev-2: 0 2px 4px rgba(15,23,42,.05), 0 10px 24px rgba(15,23,42,.06);
+      --font: "Pretendard", "Noto Sans KR", "Apple SD Gothic Neo", ui-sans-serif, system-ui, sans-serif;
+      --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
     }
     .dark {
-      --bg: #020617; --card: #0f172a; --text: #f1f5f9; --muted: #94a3b8;
-      --border: #1e293b; --up: #f87171; --down: #60a5fa; --accent: #38bdf8;
-      --warn: #fbbf24; --ok: #34d399; --crit: #f87171;
+      --bg: #070b12; --card: #0f1623; --text: #e8eef6; --muted: #93a4b8;
+      --border: #1c2736; --up: #fb7185; --down: #60a5fa; --accent: #22d3ee;
+      --warn: #fb923c; --ok: #2dd4bf; --crit: #fb7185;
+      --elev: 0 1px 2px rgba(0,0,0,.35), 0 6px 16px rgba(0,0,0,.28);
+      --elev-2: 0 2px 6px rgba(0,0,0,.4), 0 14px 28px rgba(0,0,0,.35);
     }
-    html.compact { --pad: 0.45rem; --gap: 0.55rem; --radius: 0.5rem; }
-    body { background: var(--bg); color: var(--text); }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); }
+    html.compact { --pad: 0.45rem; --gap: 0.5rem; --radius: 0.5rem; }
+    body { background: var(--bg); color: var(--text); font-family: var(--font); }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--elev); }
+    .card-quiet { box-shadow: none; }
     .pad { padding: var(--pad); }
     .stack { gap: var(--gap); }
-    .tabular { font-variant-numeric: tabular-nums; }
+    .tabular { font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+    .display { font-size: clamp(1.35rem, 2.2vw, 1.75rem); font-weight: 650; letter-spacing: -0.03em; line-height: 1.15; }
+    .label-xs { font-size: 0.6875rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
     .up { color: var(--up); }
     .down { color: var(--down); }
-    .mono-feed { white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.45; }
+    .mono-feed { white-space: pre-wrap; font-family: var(--mono); font-size: 12px; line-height: 1.45; }
     .flash { animation: flashBg .9s ease; }
-    @keyframes flashBg { from { background: color-mix(in srgb, var(--accent) 22%, transparent); } to { background: transparent; } }
-    .kpi-crit { animation: kpiPulse 1.4s ease-in-out infinite; border-color: var(--crit) !important; box-shadow: 0 0 0 1px color-mix(in srgb, var(--crit) 45%, transparent); }
-    @keyframes kpiPulse { 0%,100%{ background: var(--card);} 50%{ background: color-mix(in srgb, var(--crit) 14%, var(--card)); } }
+    @keyframes flashBg { from { background: color-mix(in srgb, var(--accent) 18%, transparent); } to { background: transparent; } }
+    .kpi-crit { animation: kpiPulse 1.4s ease-in-out infinite; border-color: color-mix(in srgb, var(--crit) 55%, var(--border)) !important; box-shadow: 0 0 0 1px color-mix(in srgb, var(--crit) 30%, transparent); }
+    @keyframes kpiPulse { 0%,100%{ background: var(--card);} 50%{ background: color-mix(in srgb, var(--crit) 10%, var(--card)); } }
     .pulse-dot { animation: pulseDot 1.6s ease-in-out infinite; }
     @keyframes pulseDot { 0%,100%{opacity:1} 50%{opacity:.35} }
     .skel { background: linear-gradient(90deg, var(--border), transparent, var(--border)); background-size: 200% 100%; animation: skel 1.2s linear infinite; border-radius: .5rem; min-height: 1rem; }
     @keyframes skel { to { background-position: -200% 0; } }
+    .reveal { opacity: 0; transform: translateY(8px); transition: opacity .45s ease, transform .45s ease; }
+    .reveal.in { opacity: 1; transform: none; }
     @media (prefers-reduced-motion: reduce) {
-      .flash, .pulse-dot, .skel, .kpi-crit { animation: none !important; }
+      .flash, .pulse-dot, .skel, .kpi-crit, .asof-pulse, .reveal { animation: none !important; transition: none !important; }
+      .reveal { opacity: 1; transform: none; }
     }
-    .range-track { position: relative; height: 10px; border-radius: 999px; background: color-mix(in srgb, var(--border) 80%, transparent); }
-    .range-fill { position: absolute; top: 0; bottom: 0; border-radius: 999px; background: color-mix(in srgb, var(--accent) 55%, transparent); }
-    .range-mark { position: absolute; top: -3px; width: 2px; height: 16px; background: var(--text); }
-    .tab-btn.active, .chip.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .range-track { position: relative; height: 8px; border-radius: 999px; background: color-mix(in srgb, var(--border) 80%, transparent); }
+    .range-fill { position: absolute; top: 0; bottom: 0; border-radius: 999px; background: color-mix(in srgb, var(--accent) 45%, transparent); }
+    .range-mark { position: absolute; top: -3px; width: 2px; height: 14px; background: var(--text); }
+    .tab-btn.active, .chip.on { background: color-mix(in srgb, var(--accent) 16%, var(--card)); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
+    .status-pill {
+      display: inline-flex; align-items: center; gap: .35rem;
+      font-size: 11px; font-weight: 600; padding: .25rem .55rem; border-radius: 999px;
+      border: 1px solid var(--border); background: color-mix(in srgb, var(--muted) 8%, var(--card));
+    }
+    .status-pill.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 30%, var(--border)); background: color-mix(in srgb, var(--ok) 12%, var(--card)); }
+    .status-pill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 30%, var(--border)); background: color-mix(in srgb, var(--warn) 12%, var(--card)); }
+    .status-pill.crit { color: var(--crit); border-color: color-mix(in srgb, var(--crit) 30%, var(--border)); background: color-mix(in srgb, var(--crit) 12%, var(--card)); }
     .toast {
-      position: fixed; bottom: 1rem; left: 50%; transform: translateX(-50%);
+      position: fixed; bottom: calc(4.5rem + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
       z-index: 50; padding: .6rem 1rem; border-radius: .75rem;
-      background: var(--card); border: 1px solid var(--border); box-shadow: 0 8px 24px rgba(0,0,0,.18);
+      background: var(--card); border: 1px solid var(--border); box-shadow: var(--elev-2);
       font-size: 12px; max-width: 90vw; display: none;
     }
     .toast.show { display: block; }
@@ -57,17 +77,62 @@
     details.section > summary::-webkit-details-marker { display: none; }
     .feed-muted { opacity: .42; }
     .spark { display:flex; align-items:flex-end; gap:2px; height:36px; }
-    .spark span { flex:1; min-width:2px; border-radius:2px 2px 0 0; background: color-mix(in srgb, var(--accent) 70%, transparent); }
-    .zebra tbody tr:nth-child(even) { background: color-mix(in srgb, var(--border) 35%, transparent); }
+    .spark span { flex:1; min-width:2px; border-radius:2px 2px 0 0; background: color-mix(in srgb, var(--accent) 65%, transparent); }
+    .zebra tbody tr:nth-child(even) { background: color-mix(in srgb, var(--border) 28%, transparent); }
     .filter-bar { position: sticky; top: 3.25rem; z-index: 15; }
     .asof-pulse { animation: asOfPulse .7s ease; }
     @keyframes asOfPulse { from { color: var(--accent); } to { color: var(--muted); } }
-    @media (prefers-reduced-motion: reduce) { .asof-pulse { animation: none !important; } }
     .star-btn { min-width: 1.5rem; }
     .star-btn.on { color: var(--warn); font-weight: 700; }
     .delta-up { color: var(--up); }
     .delta-down { color: var(--down); }
     .delta-flat { color: var(--muted); }
+    .hairline { border-color: color-mix(in srgb, var(--border) 85%, transparent); }
+    .kpi-bento {
+      display: grid; grid-template-columns: 1.2fr 1fr 1fr 1.1fr; gap: 1px;
+      background: var(--border); border: 1px solid var(--border); border-radius: var(--radius);
+      overflow: hidden; box-shadow: var(--elev);
+    }
+    .kpi-bento > div { background: var(--card); padding: var(--pad); }
+    .kpi-bento .spark-cell { grid-column: 1 / -1; }
+    @media (min-width: 1024px) {
+      .kpi-bento { grid-template-columns: 1fr 1fr 1fr 1.2fr 1.3fr; }
+      .kpi-bento .spark-cell { grid-column: auto; }
+    }
+    #connBanner {
+      display: none; position: sticky; top: 0; z-index: 30;
+      background: color-mix(in srgb, var(--warn) 16%, var(--card));
+      border-bottom: 1px solid color-mix(in srgb, var(--warn) 35%, var(--border));
+      color: var(--text); font-size: 12px; padding: .55rem .75rem; text-align: center;
+    }
+    #connBanner.show { display: block; }
+    .toc-desktop { display: none; }
+    @media (min-width: 768px) {
+      .toc-desktop { display: flex; }
+      .mobile-dock { display: none !important; }
+      .mobile-tabs-legacy { display: none !important; }
+    }
+    .mobile-dock {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+      display: grid; grid-template-columns: repeat(4, 1fr);
+      gap: 0; padding: .35rem .5rem calc(.35rem + env(safe-area-inset-bottom));
+      background: color-mix(in srgb, var(--card) 92%, transparent);
+      border-top: 1px solid var(--border); backdrop-filter: blur(10px);
+      box-shadow: var(--elev-2);
+    }
+    .mobile-dock button {
+      min-height: 44px; font-size: 11px; font-weight: 600;
+      border-radius: .65rem; color: var(--muted);
+    }
+    .mobile-dock button.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+    body.has-dock { padding-bottom: calc(4.25rem + env(safe-area-inset-bottom)); }
+    .empty-state { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:.5rem; padding:1.5rem .75rem; color: var(--muted); }
+    .empty-state svg { opacity: .55; }
+    .header-tools-desktop { display: none; }
+    @media (min-width: 768px) { .header-tools-desktop { display: flex; } .header-tools-mobile-hide { display: flex; } }
+    @media (max-width: 767px) {
+      .header-tools-mobile-hide { display: none !important; }
+    }
     @media print, (prefers-reduced-motion: no-preference) {
       body.exporting header,
       body.exporting .filter-bar,
@@ -85,17 +150,25 @@
     }
   </style>
 </head>
-<body class="min-h-full">
-  <header class="sticky top-0 z-20 card backdrop-blur bg-opacity-90 no-print">
+<body class="min-h-full has-dock">
+  <div id="connBanner" class="no-print">연결 끊김 · <button type="button" id="reconnectBtn" class="underline font-semibold">다시 연결</button></div>
+  <header class="sticky top-0 z-20 card backdrop-blur bg-opacity-90 no-print hairline">
     <div class="max-w-7xl mx-auto px-3 sm:px-4 py-2.5 flex flex-wrap items-center gap-2 justify-between">
       <div class="flex items-center gap-2 flex-wrap">
         <span class="font-semibold tracking-tight">ai-stock</span>
-        <span id="botBadge" class="text-xs px-2 py-1 rounded-full card">…</span>
-        <span id="deployPill" class="text-xs px-2 py-1 rounded-full card">배포</span>
-        <span id="memPill" class="text-xs px-2 py-1 rounded-full card tabular">MEM</span>
-        <span id="sessionPill" class="text-xs px-2 py-1 rounded-full card tabular" title="세션 남은 시간">세션</span>
+        <span id="marketPill" class="status-pill">장 …</span>
+        <span id="botBadge" class="status-pill">…</span>
+        <span id="deployPill" class="status-pill">배포</span>
+        <span id="memPill" class="status-pill tabular">MEM</span>
+        <span id="sessionPill" class="status-pill tabular" title="세션 남은 시간">세션</span>
       </div>
-      <div class="flex items-center gap-2 text-xs sm:text-sm flex-wrap">
+      <div class="flex items-center gap-2 text-xs sm:text-sm flex-wrap header-tools-desktop header-tools-mobile-hide">
+        <nav class="toc-desktop gap-1" aria-label="섹션 이동">
+          <a href="#panelFeed" class="text-[11px] px-2 py-1 rounded card">피드</a>
+          <a href="#panelPos" class="text-[11px] px-2 py-1 rounded card">포지션</a>
+          <a href="#analyticsCards" class="text-[11px] px-2 py-1 rounded card">분석</a>
+          <a href="#secGuards" class="text-[11px] px-2 py-1 rounded card">가드</a>
+        </nav>
         <span id="asOf" class="tabular" style="color:var(--muted)">-</span>
         <label class="inline-flex items-center gap-1 min-h-10 px-1">
           <input id="sseToggle" type="checkbox" checked class="rounded w-4 h-4" />
@@ -119,19 +192,21 @@
   </div>
 
   <main class="max-w-7xl mx-auto px-3 sm:px-4 py-4 flex flex-col stack">
-    <section class="grid grid-cols-2 lg:grid-cols-5 gap-3 sticky top-[6.5rem] z-10" id="kpiRow">
-      <div class="card pad shadow-sm"><div class="text-xs" style="color:var(--muted)">스탑 · 갭/이연</div><div id="kpiStops" class="text-2xl font-semibold tabular">-</div></div>
-      <div class="card pad shadow-sm"><div class="text-xs" style="color:var(--muted)">오늘 매수 / 매도</div><div id="kpiTrades" class="text-2xl font-semibold tabular">-</div></div>
-      <div id="kpiRiskCard" class="card pad shadow-sm"><div class="text-xs" style="color:var(--muted)">위험(치명/주의)</div><div id="kpiRisk" class="text-2xl font-semibold tabular">-</div></div>
-      <div class="card pad shadow-sm"><div class="text-xs" style="color:var(--muted)">승률 · MDD · 연속</div><div id="kpiStats" class="text-sm font-semibold tabular leading-snug">-</div></div>
-      <div class="card pad shadow-sm col-span-2 lg:col-span-1">
-        <div class="text-xs mb-1" style="color:var(--muted)">24h 이벤트</div>
-        <div id="sparkBars" class="spark" title="시간별 이벤트"></div>
-        <div id="sparkTotals" class="text-[10px] tabular mt-1" style="color:var(--muted)">-</div>
+    <section class="sticky top-[6.5rem] z-10 reveal" id="kpiRow">
+      <div class="kpi-bento">
+        <div><div class="label-xs">스탑 · 갭/이연</div><div id="kpiStops" class="display tabular mt-1">-</div></div>
+        <div><div class="label-xs">오늘 매수 / 매도</div><div id="kpiTrades" class="display tabular mt-1">-</div></div>
+        <div id="kpiRiskCard"><div class="label-xs">위험(치명/주의)</div><div id="kpiRisk" class="display tabular mt-1">-</div></div>
+        <div><div class="label-xs">승률 · MDD · 연속</div><div id="kpiStats" class="text-sm font-semibold tabular leading-snug mt-1">-</div></div>
+        <div class="spark-cell">
+          <div class="label-xs mb-1">24h 이벤트</div>
+          <div id="sparkBars" class="spark" title="시간별 이벤트"></div>
+          <div id="sparkTotals" class="text-[10px] tabular mt-1" style="color:var(--muted)">-</div>
+        </div>
       </div>
     </section>
 
-    <details class="section card pad" id="secSchedule" open>
+    <details class="section card pad reveal" id="secSchedule" open>
       <summary class="flex items-center justify-between mb-2">
         <h2 class="text-sm font-semibold">스케줄 · 배포 · 운영</h2>
         <span id="briefHint" class="text-xs truncate max-w-[50%]" style="color:var(--muted)">-</span>
@@ -154,7 +229,7 @@
       </div>
     </details>
 
-    <div class="flex gap-2 md:hidden no-print">
+    <div class="flex gap-2 md:hidden no-print mobile-tabs-legacy">
       <button type="button" data-tab="feed" class="tab-btn active flex-1 min-h-11 rounded-lg card text-sm">피드</button>
       <button type="button" data-tab="pos" class="tab-btn flex-1 min-h-11 rounded-lg card text-sm">포지션</button>
     </div>
@@ -272,6 +347,12 @@
       </div>
     </details>
   </main>
+  <nav class="mobile-dock no-print md:hidden" aria-label="모바일 이동">
+    <button type="button" data-dock="feed">피드</button>
+    <button type="button" data-dock="pos">포지션</button>
+    <button type="button" data-dock="analytics">분석</button>
+    <button type="button" data-dock="theme">테마</button>
+  </nav>
   <div id="toast" class="toast" role="status"></div>
 
   <script>
@@ -286,6 +367,8 @@
     let posCache = null, posSource = 'all', posRisk = 'all', posSort = 'risk', tickerFilter = '';
     let feedCache = [], strategyCache = [], strategySort = {key:'n', dir:-1};
     let analyticsCache = {}, compareAbort = null, lastAsOfText = '';
+    let marketHours = {start:'09:00', end:'15:30'};
+    let sseRetry = 0;
     const PIN_KEY = 'dash-pins-v1', VISIT_KEY = 'dash-last-visit';
     const DENSITY_KEY = 'dash-density', COLLAPSE_KEY = 'dash-collapse-v1';
     const MUTE_KEY = 'dash-mute-cats-v1', HARD_HIDE_KEY = 'dash-mute-hard', SOUND_KEY = 'dash-sound';
@@ -538,6 +621,86 @@
       if (sec < 86400) return Math.floor(sec/3600)+'시간 전';
       return Math.floor(sec/86400)+'일 전';
     }
+    function relTime(iso){
+      if (!iso) return '-';
+      const t = Date.parse(iso);
+      if (!t) return (iso||'').slice(11,19);
+      const sec = Math.max(0, Math.floor((Date.now()-t)/1000));
+      if (sec < 60) return sec+'초 전';
+      if (sec < 3600) return Math.floor(sec/60)+'분 전';
+      if (sec < 86400) return Math.floor(sec/3600)+'시간 전';
+      return Math.floor(sec/86400)+'일 전';
+    }
+    function emptyState(kind){
+      const label = kind==='pos' ? '포지션 없음' : '이벤트 없음';
+      return `<div class="empty-state"><svg width="56" height="40" viewBox="0 0 56 40" fill="none" aria-hidden="true">
+        <rect x="1" y="8" width="54" height="28" rx="6" stroke="currentColor" stroke-width="1.5"/>
+        <path d="M10 20h16M10 26h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        <circle cx="40" cy="22" r="5" stroke="currentColor" stroke-width="1.5"/>
+      </svg><div class="text-sm">${label}</div></div>`;
+    }
+    function parseHm(s){
+      const [h,m] = String(s||'09:00').split(':').map(Number);
+      return (h||0)*60+(m||0);
+    }
+    function refreshMarketClock(){
+      const now = new Date();
+      const kst = new Date(now.toLocaleString('en-US', {timeZone:'Asia/Seoul'}));
+      const day = kst.getDay();
+      const mins = kst.getHours()*60 + kst.getMinutes();
+      const start = parseHm(marketHours.start), end = parseHm(marketHours.end);
+      let status = '휴장', cls = 'status-pill';
+      if (day === 0 || day === 6) { status = '주말 휴장'; cls += ' warn'; }
+      else if (mins < start - 60) { status = '장전 대기'; cls += ' warn'; }
+      else if (mins < start) { status = '프리마켓'; cls += ' warn'; }
+      else if (mins <= end) { status = '장중'; cls += ' ok'; }
+      else if (mins <= end + 30) { status = '애프터'; cls += ' warn'; }
+      else { status = '장마감'; cls += ''; }
+      const hh = String(kst.getHours()).padStart(2,'0');
+      const mm = String(kst.getMinutes()).padStart(2,'0');
+      const ss = String(kst.getSeconds()).padStart(2,'0');
+      const el = document.getElementById('marketPill');
+      el.className = cls;
+      el.textContent = `${status} · ${hh}:${mm}:${ss}`;
+    }
+    setInterval(refreshMarketClock, 1000);
+    refreshMarketClock();
+
+    function setConnBanner(show, msg){
+      const b = document.getElementById('connBanner');
+      if (msg) b.innerHTML = msg + ' · <button type="button" id="reconnectBtn" class="underline font-semibold">다시 연결</button>';
+      b.classList.toggle('show', !!show);
+      document.getElementById('reconnectBtn')?.addEventListener('click', ()=>{ connectSSE(); setConnBanner(false); });
+    }
+    window.addEventListener('offline', ()=> setConnBanner(true, '오프라인'));
+    window.addEventListener('online', ()=> { setConnBanner(false); connectSSE(); });
+
+    function initReveal(){
+      const nodes = document.querySelectorAll('.reveal');
+      if (!('IntersectionObserver' in window)) { nodes.forEach(n=>n.classList.add('in')); return; }
+      const io = new IntersectionObserver((entries)=>{
+        entries.forEach(e=>{ if (e.isIntersecting){ e.target.classList.add('in'); io.unobserve(e.target); } });
+      }, {threshold: 0.08});
+      nodes.forEach(n=>io.observe(n));
+    }
+
+    document.querySelectorAll('[data-dock]').forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll('[data-dock]').forEach(b=>b.classList.remove('on'));
+        btn.classList.add('on');
+        const k = btn.dataset.dock;
+        if (k === 'theme') { toggleTheme(); return; }
+        if (k === 'feed') {
+          document.querySelector('[data-tab="feed"]')?.click();
+          document.getElementById('panelFeed')?.scrollIntoView({behavior:'smooth', block:'start'});
+        } else if (k === 'pos') {
+          document.querySelector('[data-tab="pos"]')?.click();
+          document.getElementById('panelPos')?.scrollIntoView({behavior:'smooth', block:'start'});
+        } else if (k === 'analytics') {
+          document.getElementById('analyticsCards')?.scrollIntoView({behavior:'smooth', block:'start'});
+        }
+      };
+    });
 
     async function jget(url){
       const r = await fetch(url, {credentials:'same-origin'});
@@ -614,9 +777,15 @@
           a.onclick=(e)=>{ e.preventDefault(); e.stopPropagation(); setTickerFilter(code); };
           return a;
         });
-        sum.innerHTML = `<span class="tabular" style="color:var(--muted)">${(ev.ts||'').slice(11,19)}</span>
-          <span class="text-xs px-1.5 py-0.5 rounded card">${ev.category||''}</span>
-          <span class="font-medium">${ev.title||''}</span>`;
+        const timeEl = document.createElement('span');
+        timeEl.className = 'tabular text-xs'; timeEl.style.color='var(--muted)';
+        timeEl.textContent = relTime(ev.ts);
+        timeEl.title = (ev.ts||'').replace('T',' ').slice(0,19);
+        const catEl = document.createElement('span');
+        catEl.className = 'status-pill'; catEl.textContent = ev.category||'';
+        const title = document.createElement('span');
+        title.className = 'font-medium'; title.textContent = ev.title||'';
+        sum.appendChild(timeEl); sum.appendChild(catEl); sum.appendChild(title);
         tickers.forEach(t=>sum.appendChild(t));
         sum.appendChild(pinBtn); sum.appendChild(copyBtn);
         const pre = document.createElement('div');
@@ -624,7 +793,7 @@
         pre.textContent = ev.body || '';
         card.appendChild(sum); card.appendChild(pre); box.appendChild(card);
       });
-      if (!box.children.length) box.innerHTML = '<p class="text-sm" style="color:var(--muted)">이벤트 없음</p>';
+      if (!box.children.length) box.innerHTML = emptyState('feed');
       if (feedCache[0] && feedCache[0].ts) lastEventTs = feedCache[0].ts;
       if (hadNew) beepSoft();
     }
@@ -774,6 +943,10 @@
           </div><div class="mt-2">${rangeBar(p)}</div>`;
         cards.appendChild(card);
       });
+      if (!list.length){
+        body.innerHTML = '';
+        cards.innerHTML = emptyState('pos');
+      }
       const w = document.getElementById('posWarn');
       if (data.data_warning){ w.textContent=data.data_warning; w.classList.remove('hidden'); }
       else w.classList.add('hidden');
@@ -815,22 +988,16 @@
       const active = (d.bot&&d.bot.active)||'unknown';
       const badge = document.getElementById('botBadge');
       const stopped = active !== 'active';
+      badge.className = 'status-pill ' + (stopped ? 'crit' : 'ok');
       badge.innerHTML = stopped
         ? 'STOPPED'
-        : '<span class="pulse-dot inline-block w-2 h-2 rounded-full mr-1" style="background:var(--ok)"></span>RUNNING';
-      badge.style.background = stopped
-        ? 'color-mix(in srgb, var(--crit) 35%, transparent)'
-        : 'color-mix(in srgb, var(--ok) 25%, transparent)';
-      badge.style.border = stopped ? '1px solid var(--crit)' : '';
-      badge.style.fontWeight = stopped ? '700' : '';
+        : '<span class="pulse-dot inline-block w-2 h-2 rounded-full" style="background:var(--ok)"></span>RUNNING';
       const m=d.memory||{};
       document.getElementById('memPill').textContent = `RAM ${m.mem_available_mb||0}/${m.mem_total_mb||0}MB`;
       const dep = document.getElementById('deployPill');
       const timerActive = (d.autodeploy_timer&&d.autodeploy_timer.active)||'';
+      dep.className = 'status-pill ' + (d.last_deploy_category==='ERROR' ? 'crit' : 'ok');
       dep.textContent = `배포 ${ageLabel(d.last_deploy_age_sec)} · timer ${timerActive||'-'}`;
-      dep.style.background = (d.last_deploy_category==='ERROR')
-        ? 'color-mix(in srgb, var(--crit) 25%, transparent)'
-        : 'color-mix(in srgb, var(--ok) 18%, transparent)';
       const asOfText = (d.as_of||'').replace('T',' ').slice(0,19);
       const asOfEl = document.getElementById('asOf');
       asOfEl.textContent = asOfText;
@@ -877,13 +1044,17 @@
 
     async function loadSchedule(){
       const d = await jget('/api/schedule');
+      const mh = (d.jobs||[]).find(j => j.id === 'market_hours');
+      if (mh && mh.times && mh.times[0] && String(mh.times[0]).includes('-')){
+        const [a,b] = String(mh.times[0]).split('-');
+        if (a && b) marketHours = {start:a.trim(), end:b.trim()};
+      }
+      refreshMarketClock();
       const box = document.getElementById('schedJobs'); box.innerHTML='';
-      const offBg = 'color-mix(in srgb, var(--muted) 35%, transparent)';
       (d.jobs||[]).forEach(j => {
         const el = document.createElement('div');
-        el.className='rounded-lg card px-2 py-2';
-        const bg = j.enabled ? cssVar('--ok') : offBg;
-        el.innerHTML = `<div class="font-medium">${j.label} <span class="text-[10px] px-1 rounded" style="background:${bg};color:#fff">${j.enabled?'ON':'OFF'}</span></div>
+        el.className='rounded-lg card card-quiet px-2 py-2';
+        el.innerHTML = `<div class="font-medium">${j.label} <span class="status-pill ${j.enabled?'ok':''}">${j.enabled?'ON':'OFF'}</span></div>
           <div class="text-xs tabular" style="color:var(--muted)">시각 ${(j.times||[]).join(', ')||'-'} · 최근 ${j.last_run?j.last_run.replace('T',' ').slice(0,16):'-'}</div>`;
         box.appendChild(el);
       });
@@ -1060,10 +1231,22 @@
 
     function connectSSE(){
       if (es){ es.close(); es=null; }
-      if (!document.getElementById('sseToggle').checked) return;
+      if (!navigator.onLine){ setConnBanner(true, '오프라인'); return; }
+      if (!document.getElementById('sseToggle').checked) { setConnBanner(false); return; }
       es = new EventSource('/api/events/stream');
-      es.addEventListener('events', ()=>{ loadEvents(false); loadOverview(); loadSchedule(); loadTickers(); });
-      es.onerror = ()=>{};
+      es.addEventListener('events', ()=>{
+        sseRetry = 0; setConnBanner(false);
+        loadEvents(false); loadOverview(); loadSchedule(); loadTickers();
+      });
+      es.onerror = ()=>{
+        sseRetry += 1;
+        setConnBanner(true, `SSE 재연결 대기 (${sseRetry})`);
+        try { es.close(); } catch(_){}
+        es = null;
+        if (document.getElementById('sseToggle').checked && navigator.onLine){
+          setTimeout(connectSSE, Math.min(15000, 1500 * sseRetry));
+        }
+      };
     }
     document.getElementById('sseToggle').onchange = connectSSE;
     document.getElementById('searchBox').onkeydown = (e)=>{ if(e.key==='Enter'){ tickerFilter=''; loadEvents(true); refreshActiveFilters(); } };
@@ -1072,9 +1255,11 @@
       await Promise.all([loadOverview(), loadEvents(true), loadPositions(), loadSchedule(), loadAnalytics(), loadTickers(), loadEventStats()]);
       renderWatchRow();
       refreshActiveFilters();
+      initReveal();
       connectSSE();
       setInterval(()=>{ loadOverview(); loadPositions(); if(!document.getElementById('sseToggle').checked) loadEvents(false); }, 15000);
       setInterval(loadEventStats, 60000);
+      setInterval(()=>{ if (feedCache.length) renderFeed(feedCache, false); }, 60000);
     }
     boot().catch(console.error);
   </script>
