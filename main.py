@@ -35,6 +35,13 @@ def supervise() -> int:
     env = {**os.environ, SUPERVISED_ENV: "1"}
     cmd = [sys.executable, os.path.abspath(__file__), *sys.argv[1:]]
     while True:
+        # 기동·재기동 직전 origin/main 을 ff-only 로 맞춤 (실패해도 로컬 코드로 계속).
+        try:
+            from utils.git_sync import print_startup_pull
+
+            print_startup_pull()
+        except Exception as exc:  # noqa: BLE001 — 감독 루프는 pull 실패로 중단하지 않음
+            print(f"[startup-pull] 예외 — 로컬 코드로 기동 계속 ({exc})", flush=True)
         code = subprocess.Popen(cmd, env=env).wait()
         if code != RESTART_EXIT_CODE:
             return code

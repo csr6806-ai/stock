@@ -1,5 +1,6 @@
 """GitHub 동기화 보안 검사 · 명령 (utils/git_sync.py · gitpush).  python -m unittest tests.test_git_sync"""
 
+import os
 import tempfile
 import unittest
 from datetime import datetime
@@ -99,6 +100,92 @@ class CommandTest(unittest.TestCase):
         self.assertIn("보안 검사에서 업로드를 중단", result.message)
         self.assertIn(("reset", "-q"), calls)
         self.assertNotIn("commit", [c[0] for c in calls])
+
+
+class StartupPullTest(unittest.TestCase):
+    def test_skip_env(self) -> None:
+        with mock.patch.dict(os.environ, {gs.SKIP_STARTUP_PULL_ENV: "1"}, clear=False):
+            result = gs.pull_latest_on_start()
+        self.assertTrue(result.ok)
+        self.assertFalse(result.updated)
+        self.assertIn("생략", result.message)
+
+    def test_already_up_to_date(self) -> None:
+        import subprocess
+
+        def fake_git(*args, **kw):
+            cmd = args[0]
+            if cmd == "rev-parse":
+                return subprocess.CompletedProcess([], 0, "abc1234\n", "")
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        with mock.patch.object(gs, "ROOT", Path(tempfile.mkdtemp())), \
+                mock.patch.object(gs, "git", side_effect=fake_git), \
+                mock.patch.dict(os.environ, {gs.SKIP_STARTUP_PULL_ENV: ""}, clear=False):
+            (gs.ROOT / ".git").mkdir()
+            result = gs.pull_latest_on_start()
+        self.assertTrue(result.ok)
+        self.assertFalse(result.updated)
+        self.assertIn("이미 최신", result.message)
+
+    def test_updates_when_remote_ahead(self) -> None:
+        import subprocess
+
+        heads = {"HEAD": "aaa1111", "origin/main": "bbb2222"}
+
+        def fake_git(*args, **kw):
+            cmd = args[0]
+            if cmd == "rev-parse":
+                target = args[-1]
+                if target == "HEAD":
+                    out = heads["HEAD"]
+                elif "origin/" in target:
+                    out = heads["origin/main"]
+                else:
+                    out = heads["HEAD"]
+                return subprocess.CompletedProcess([], 0, out + "\n", "")
+            if cmd == "fetch":
+                return subprocess.CompletedProcess([], 0, "", "")
+            if cmd == "pull":
+                heads["HEAD"] = heads["origin/main"]
+                return subprocess.CompletedProcess([], 0, "Updating aaa1111..bbb2222\n", "")
+            if cmd == "log":
+                return subprocess.CompletedProcess([], 0, "fix startup pull\n", "")
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        with mock.patch.object(gs, "ROOT", Path(tempfile.mkdtemp())), \
+                mock.patch.object(gs, "git", side_effect=fake_git), \
+                mock.patch.dict(os.environ, {gs.SKIP_STARTUP_PULL_ENV: ""}, clear=False):
+            (gs.ROOT / ".git").mkdir()
+            result = gs.pull_latest_on_start()
+        self.assertTrue(result.ok)
+        self.assertTrue(result.updated)
+        self.assertIn("aaa1111 → bbb2222", result.message)
+        self.assertIn("fix startup pull", result.message)
+
+    def test_pull_failure_does_not_raise(self) -> None:
+        import subprocess
+
+        def fake_git(*args, **kw):
+            cmd = args[0]
+            if cmd == "rev-parse":
+                target = args[-1]
+                out = "bbb2222" if "origin/" in str(target) else "aaa1111"
+                return subprocess.CompletedProcess([], 0, out + "\n", "")
+            if cmd == "fetch":
+                return subprocess.CompletedProcess([], 0, "", "")
+            if cmd == "pull":
+                return subprocess.CompletedProcess([], 1, "", "fatal: Not possible to fast-forward")
+            return subprocess.CompletedProcess([], 0, "aaa1111\n", "")
+
+        with mock.patch.object(gs, "ROOT", Path(tempfile.mkdtemp())), \
+                mock.patch.object(gs, "git", side_effect=fake_git), \
+                mock.patch.dict(os.environ, {gs.SKIP_STARTUP_PULL_ENV: ""}, clear=False):
+            (gs.ROOT / ".git").mkdir()
+            result = gs.pull_latest_on_start()
+        self.assertFalse(result.ok)
+        self.assertFalse(result.updated)
+        self.assertIn("로컬 코드로 기동 계속", result.message)
 
 
 if __name__ == "__main__":
