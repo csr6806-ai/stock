@@ -303,10 +303,29 @@ def _when(at: str) -> str:
         return at[:16]
 
 
-def summary_line(e: Entry) -> str:
-    """'#12 10/20 22:54 [수정] 점수 상·하한 제거 · 파일 9개 (+120/-30)'."""
+def _brief_body(e: Entry, max_len: int = 120) -> str:
+    """텔레그램 목록용 한 줄 변경 내용 (요약 → 없으면 첫 상세)."""
+    body = (e.summary or "").strip()
+    if not body and e.details:
+        body = str(e.details[0]).strip()
+    if not body:
+        return ""
+    if len(body) > max_len:
+        return body[: max_len - 1] + "…"
+    return body
+
+
+def summary_line(e: Entry, *, brief: bool = False, max_summary: int = 120) -> str:
+    """'#12 10/20 22:54 [수정] 점수 상·하한 제거 · 파일 9개 (+120/-30)'.
+
+    brief=True 이면 다음 줄에 요약(없으면 첫 상세)을 간략히 붙인다.
+    """
     files = f" · 파일 {len(e.files)}개 (+{e.added}/-{e.removed})" if e.files else ""
-    return f"#{e.id} {_when(e.at)} [{KIND_LABELS.get(e.kind, e.kind)}] {e.title}{files}"
+    head = f"#{e.id} {_when(e.at)} [{KIND_LABELS.get(e.kind, e.kind)}] {e.title}{files}"
+    if not brief:
+        return head
+    body = _brief_body(e, max_summary)
+    return f"{head}\n  {body}" if body else head
 
 
 def detail_lines(e: Entry, max_files: int = 40) -> list[str]:

@@ -50,7 +50,7 @@ def _list_text(count: int) -> str:
         return "기록된 변경 이력이 없습니다. (변경이력 scan 으로 기준 스냅샷 생성)"
     recent = list(reversed(entries[-count:]))
     lines = [f"[변경 이력] 최근 {len(recent)}건 / 전체 {len(entries)}건 (최신 순)"]
-    lines += [changelog.summary_line(e) for e in recent]
+    lines += [changelog.summary_line(e, brief=True) for e in recent]
     lines.append("> 상세: 변경이력 {번호} · 코드 diff: 변경이력 diff {번호}")
     return "\n".join(lines)
 
@@ -75,7 +75,11 @@ def _scan_job() -> None:
     except Exception as exc:
         send_message(f"[변경이력] 감지 실패: {exc}")
         return
-    send_message(changelog.summary_line(entry) if entry else "[변경이력] 마지막 기록 이후 소스 변경이 없습니다.")
+    send_message(
+        changelog.summary_line(entry, brief=True)
+        if entry
+        else "[변경이력] 마지막 기록 이후 소스 변경이 없습니다."
+    )
 
 
 def record_on_startup() -> None:
@@ -90,6 +94,10 @@ def record_on_startup() -> None:
         if entry is not None:
             print(f"[changelog] {changelog.summary_line(entry)}", flush=True)
             if entry.kind == changelog.KIND_AUTO:
-                send_message(f"[변경이력] 지난 실행 이후 소스 변경 감지\n{changelog.summary_line(entry)}\n> 상세: 변경이력 {entry.id}")
+                send_message(
+                    f"[변경이력] 지난 실행 이후 소스 변경 감지\n"
+                    f"{changelog.summary_line(entry, brief=True)}\n"
+                    f"> 상세: 변경이력 {entry.id}"
+                )
 
     threading.Thread(target=_job, name="changelog-startup", daemon=True).start()
