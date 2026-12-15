@@ -8,12 +8,14 @@
 from __future__ import annotations
 
 import html
-import threading
 from collections.abc import Callable
 
-from telegram.commands.analyze_cmd import analysis_lock
+from telegram.analysis_gate import set_notify, start_analysis
 from telegram.commands.news_flag import pop_news_flag
 from telegram.tel_send import send_html_blocks, send_message
+
+# recm/auto/sell 경로만 로드돼도 handoff 알림이 나가도록 연결
+set_notify(send_message)
 from trading import recm_sd, recm_total
 from trading.recm_backtest import run_backtest
 from trading.recm_guide import get_guide_sections
@@ -171,28 +173,13 @@ def handle_recmchart(cond_seq: str, args: list[str] | None = None) -> str:
     )
 
 
-def start_locked(name: str, job: Callable[[], None]) -> str | None:
-    """분석 락을 잡고 백그라운드 실행. 이미 다른 분석 중이면 안내 문자열."""
-    if not analysis_lock.acquire(blocking=False):
-        return "이미 분석이 진행 중입니다. 완료 후 다시 시도해 주세요."
+def start_locked(name: str, job: Callable[[], None], *, defer_if_busy: bool = False) -> str | None:
+    """분석 락을 잡고 백그라운드 실행.
 
-    def _run() -> None:
-        try:
-            job()
-        except Exception as exc:
-            print(f"[{name}] 오류: {exc}", flush=True)
-            try:
-                from utils.ops_events import record_ops_event
-
-                record_ops_event(name, str(exc), level="error")
-            except Exception:
-                pass
-            send_message(f"[{name}] 실패: {exc}")
-        finally:
-            analysis_lock.release()
-
-    threading.Thread(target=_run, name=name, daemon=True).start()
-    return None
+    이미 다른 분석 중이면 안내 문자열을 반환한다.
+    defer_if_busy=True(정기 스케줄)이면 대기열에 넣고, 현재 분석이 끝나는 즉시 이어서 실행한다.
+    """
+    return start_analysis(name, job, defer_if_busy=defer_if_busy)
 
 
 def handle_recmsd(args: list[str]) -> str:

@@ -58,11 +58,11 @@ def parse_amount(raw: str) -> int | None:
     return int(text) if text.isdigit() else None
 
 
-def handle_auto(command: str) -> str:
+def handle_auto(command: str, *, defer_if_busy: bool = False) -> str:
     parts, news = pop_news_flag(command.strip().lstrip("/").split())
     sub = parts[1].lower() if len(parts) > 1 else ""
     if sub == "buy":
-        return _handle_buy(parts[2:], news)
+        return _handle_buy(parts[2:], news, defer_if_busy=defer_if_busy)
     if sub in ("score", "min", "minscore", "min_score") and len(parts) <= 3:
         return _handle_score(parts[2] if len(parts) == 3 else None)
     if sub in ("trade", "confirm", "승인", "자동매매") and len(parts) <= 3:
@@ -136,7 +136,7 @@ def _handle_review() -> str:
     return "auto review 시작 — 보유 포지션 Gemini 점검 (주문 없음)"
 
 
-def _handle_buy(args: list[str], news: bool = False) -> str:
+def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = False) -> str:
     if len(args) < 1:
         return USAGE
     budget = parse_amount(args[0])
@@ -177,7 +177,7 @@ def _handle_buy(args: list[str], news: bool = False) -> str:
         send_message(format_report(result))
         offer_pending(result.panic_pending)
 
-    busy = start_locked("autobuy", _job)
+    busy = start_locked("autobuy", _job, defer_if_busy=defer_if_busy)
     if busy:
         return busy
     wu = warmup_status()

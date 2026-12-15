@@ -43,7 +43,13 @@ _DIVIDER = "===================="
 # ---------------------------------------------------------------------------
 
 
-def handle_auto_sell(query: str | None, news: bool = False, *, event_check: bool = False) -> str:
+def handle_auto_sell(
+    query: str | None,
+    news: bool = False,
+    *,
+    event_check: bool = False,
+    defer_if_busy: bool = False,
+) -> str:
     host = session.get_host_url()
     if not host or not session.get_token():
         return "로그인이 필요합니다."
@@ -66,7 +72,7 @@ def handle_auto_sell(query: str | None, news: bool = False, *, event_check: bool
         send_html_blocks(format_diagnosis(result))
         maybe_auto_execute_pending(host, result, label="Auto Sell")
 
-    busy = start_locked("autosell", _job)
+    busy = start_locked("autosell", _job, defer_if_busy=defer_if_busy)
     if busy:
         return busy
     from utils.settings import require_trade_confirm
