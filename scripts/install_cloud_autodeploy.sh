@@ -30,7 +30,8 @@ User=opc
 WorkingDirectory=/home/opc/ai-stock
 Environment=TZ=Asia/Seoul
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/home/opc/ai-stock/scripts/cloud_update.sh
+# bash wrapper: systemd 203/EXEC 방지 (+x 유실·home SELinux에서도 기동)
+ExecStart=/bin/bash /home/opc/ai-stock/scripts/cloud_update.sh
 Nice=10
 
 [Install]

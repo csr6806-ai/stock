@@ -166,6 +166,11 @@ fi
 
 log "pulling origin/${BRANCH} (${LOCAL} -> ${REMOTE})"
 git pull --ff-only origin "$BRANCH"
+# systemd direct-exec 및 수동 실행을 위해 스크립트 실행 비트 복구
+chmod +x "${ROOT}/scripts/"*.sh 2>/dev/null || true
+if command -v chcon >/dev/null 2>&1; then
+  chcon -R -t bin_t "${ROOT}/scripts/" 2>/dev/null || true
+fi
 NEW_COMMIT="$(git rev-parse HEAD)"
 
 CHANGED="$(git diff --name-only "$PREV_COMMIT" HEAD || true)"
