@@ -55,10 +55,30 @@
     .pos-card-ok { border-left: 3px solid var(--ok); }
     details.section > summary { list-style: none; cursor: pointer; }
     details.section > summary::-webkit-details-marker { display: none; }
+    .feed-muted { opacity: .42; }
+    .spark { display:flex; align-items:flex-end; gap:2px; height:36px; }
+    .spark span { flex:1; min-width:2px; border-radius:2px 2px 0 0; background: color-mix(in srgb, var(--accent) 70%, transparent); }
+    .zebra tbody tr:nth-child(even) { background: color-mix(in srgb, var(--border) 35%, transparent); }
+    .filter-bar { position: sticky; top: 3.25rem; z-index: 15; }
+    @media print, (prefers-reduced-motion: no-preference) {
+      body.exporting header,
+      body.exporting .filter-bar,
+      body.exporting #toast,
+      body.exporting [data-tab],
+      body.exporting #densityBtn,
+      body.exporting #themeBtn,
+      body.exporting #helpBtn,
+      body.exporting form[action="/logout"] { display: none !important; }
+    }
+    @media print {
+      header, .filter-bar, #toast, button, form { display: none !important; }
+      body { background: #fff; color: #000; }
+      .card { box-shadow: none; border-color: #ccc; }
+    }
   </style>
 </head>
 <body class="min-h-full">
-  <header class="sticky top-0 z-20 card backdrop-blur bg-opacity-90">
+  <header class="sticky top-0 z-20 card backdrop-blur bg-opacity-90 no-print">
     <div class="max-w-7xl mx-auto px-3 sm:px-4 py-2.5 flex flex-wrap items-center gap-2 justify-between">
       <div class="flex items-center gap-2 flex-wrap">
         <span class="font-semibold tracking-tight">ai-stock</span>
@@ -66,12 +86,17 @@
         <span id="deployPill" class="text-xs px-2 py-1 rounded-full card">배포</span>
         <span id="memPill" class="text-xs px-2 py-1 rounded-full card tabular">MEM</span>
       </div>
-      <div class="flex items-center gap-2 text-xs sm:text-sm">
+      <div class="flex items-center gap-2 text-xs sm:text-sm flex-wrap">
         <span id="asOf" class="tabular" style="color:var(--muted)">-</span>
         <label class="inline-flex items-center gap-1 min-h-10 px-1">
           <input id="sseToggle" type="checkbox" checked class="rounded w-4 h-4" />
           <span>SSE</span>
         </label>
+        <label class="inline-flex items-center gap-1 min-h-10 px-1" title="새 이벤트 소리(기본 끔)">
+          <input id="soundToggle" type="checkbox" class="rounded w-4 h-4" />
+          <span>소리</span>
+        </label>
+        <button id="exportBtn" type="button" class="min-h-10 px-3 rounded-lg card">내보내기</button>
         <button id="densityBtn" type="button" class="min-h-10 px-3 rounded-lg card" title="밀도">밀도</button>
         <button id="themeBtn" type="button" class="min-h-10 px-3 rounded-lg card" title="테마 (t)">테마</button>
         <button id="helpBtn" type="button" class="min-h-10 px-3 rounded-lg card" title="단축키 (?)">?</button>
@@ -80,12 +105,21 @@
     </div>
   </header>
 
+  <div class="filter-bar max-w-7xl mx-auto px-3 sm:px-4 pt-2 no-print">
+    <div id="activeFilters" class="card pad text-xs flex flex-wrap gap-1 items-center min-h-10" style="color:var(--muted)">필터 없음</div>
+  </div>
+
   <main class="max-w-7xl mx-auto px-3 sm:px-4 py-4 flex flex-col stack">
-    <section class="grid grid-cols-2 lg:grid-cols-4 gap-3 sticky top-[3.25rem] z-10" id="kpiRow">
+    <section class="grid grid-cols-2 lg:grid-cols-5 gap-3 sticky top-[6.5rem] z-10" id="kpiRow">
       <div class="card pad shadow-sm"><div class="text-xs" style="color:var(--muted)">스탑 · 갭/이연</div><div id="kpiStops" class="text-2xl font-semibold tabular">-</div></div>
       <div class="card pad shadow-sm"><div class="text-xs" style="color:var(--muted)">오늘 매수 / 매도</div><div id="kpiTrades" class="text-2xl font-semibold tabular">-</div></div>
       <div id="kpiRiskCard" class="card pad shadow-sm"><div class="text-xs" style="color:var(--muted)">위험(치명/주의)</div><div id="kpiRisk" class="text-2xl font-semibold tabular">-</div></div>
       <div class="card pad shadow-sm"><div class="text-xs" style="color:var(--muted)">승률 · MDD · 연속</div><div id="kpiStats" class="text-sm font-semibold tabular leading-snug">-</div></div>
+      <div class="card pad shadow-sm col-span-2 lg:col-span-1">
+        <div class="text-xs mb-1" style="color:var(--muted)">24h 이벤트</div>
+        <div id="sparkBars" class="spark" title="시간별 이벤트"></div>
+        <div id="sparkTotals" class="text-[10px] tabular mt-1" style="color:var(--muted)">-</div>
+      </div>
     </section>
 
     <details class="section card pad" id="secSchedule" open>
@@ -100,7 +134,18 @@
       </div>
     </details>
 
-    <div class="flex gap-2 md:hidden">
+    <details class="section card pad" id="secAging" open>
+      <summary class="flex items-center justify-between">
+        <h2 class="text-sm font-semibold">보유 에이징</h2>
+        <span id="agingSummary" class="text-xs tabular" style="color:var(--muted)">-</span>
+      </summary>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-3 mt-2">
+        <div id="agingBuckets" class="grid grid-cols-3 gap-2 text-sm"></div>
+        <div id="agingOldest" class="space-y-1 text-sm"></div>
+      </div>
+    </details>
+
+    <div class="flex gap-2 md:hidden no-print">
       <button type="button" data-tab="feed" class="tab-btn active flex-1 min-h-11 rounded-lg card text-sm">피드</button>
       <button type="button" data-tab="pos" class="tab-btn flex-1 min-h-11 rounded-lg card text-sm">포지션</button>
     </div>
@@ -111,6 +156,14 @@
           <div id="catPills" class="flex flex-wrap gap-1"></div>
           <input id="searchBox" placeholder="검색 (/)" class="ml-auto text-sm rounded-lg card px-3 py-2 w-36 min-h-10" />
           <button id="pinnedOnly" type="button" class="text-xs px-2 py-2 rounded-lg card min-h-10">핀만</button>
+        </div>
+        <div class="flex flex-wrap gap-2 items-center mb-2 text-xs">
+          <span style="color:var(--muted)">뮤트</span>
+          <div id="muteChips" class="flex flex-wrap gap-1"></div>
+          <label class="inline-flex items-center gap-1 min-h-9 ml-auto">
+            <input id="hardHideMuted" type="checkbox" class="rounded w-4 h-4" />
+            <span>뮤트 숨김</span>
+          </label>
         </div>
         <div id="tickerChips" class="flex flex-wrap gap-1 mb-2 text-xs"></div>
         <div id="feed" class="flex-1 overflow-y-auto space-y-2 max-h-[32rem]"><div class="skel h-16"></div><div class="skel h-16"></div></div>
@@ -147,6 +200,27 @@
       <div class="card pad col-span-2 lg:col-span-1"><div class="text-xs" style="color:var(--muted)">연속 승/패</div><div id="aStreak" class="text-xl font-semibold tabular">-</div></div>
     </section>
 
+    <details class="section card pad" id="secStrategy" open>
+      <summary class="flex items-center justify-between">
+        <h2 class="text-sm font-semibold">전략별 성과</h2>
+        <span class="text-xs" style="color:var(--muted)">by_strategy</span>
+      </summary>
+      <div class="overflow-x-auto mt-2">
+        <table class="w-full text-sm zebra tabular">
+          <thead style="color:var(--muted)">
+            <tr>
+              <th class="text-left py-2 pr-2"><button type="button" data-ssort="strategy" class="hover:underline">전략</button></th>
+              <th class="text-right py-2 pr-2"><button type="button" data-ssort="n" class="hover:underline">건수</button></th>
+              <th class="text-right py-2 pr-2"><button type="button" data-ssort="win_rate" class="hover:underline">승률</button></th>
+              <th class="text-right py-2"><button type="button" data-ssort="total_pnl" class="hover:underline">손익</button></th>
+            </tr>
+          </thead>
+          <tbody id="strategyBody"></tbody>
+        </table>
+        <p id="strategyEmpty" class="text-xs mt-2 hidden" style="color:var(--muted)">전략 데이터 없음</p>
+      </div>
+    </details>
+
     <details class="section card pad" id="secGuards" open>
       <summary class="flex items-center justify-between">
         <h2 class="text-sm font-semibold">가드 · 스킵 / 차단</h2>
@@ -177,11 +251,16 @@
       {id:'', label:'전체'}, {id:'BUY', label:'매수'}, {id:'SELL', label:'매도/손절'},
       {id:'SCHEDULE', label:'스케줄/추천'}, {id:'DEPLOY', label:'배포/오류'},
     ];
+    const MUTE_OPTS = ['DEPLOY','ERROR','SCHEDULE','BRIEFING','INFO'];
     let activeCat = '', analyticsDays = 30, pinnedOnly = false, lastEventTs = '', pnlChart, guardChart, es = null;
     let posCache = null, posSource = 'all', posRisk = 'all', posSort = 'risk', tickerFilter = '';
+    let feedCache = [], strategyCache = [], strategySort = {key:'n', dir:-1};
+    let eventStatsTimer = null;
     const PIN_KEY = 'dash-pins-v1', VISIT_KEY = 'dash-last-visit';
     const DENSITY_KEY = 'dash-density', COLLAPSE_KEY = 'dash-collapse-v1';
+    const MUTE_KEY = 'dash-mute-cats-v1', HARD_HIDE_KEY = 'dash-mute-hard', SOUND_KEY = 'dash-sound';
     const pins = new Set(JSON.parse(localStorage.getItem(PIN_KEY) || '[]'));
+    const mutedCats = new Set(JSON.parse(localStorage.getItem(MUTE_KEY) || '["DEPLOY"]'));
     const lastVisit = localStorage.getItem(VISIT_KEY) || '';
     localStorage.setItem(VISIT_KEY, new Date().toISOString());
 
@@ -203,12 +282,19 @@
       localStorage.setItem(DENSITY_KEY, localStorage.getItem(DENSITY_KEY)==='compact'?'comfortable':'compact');
       applyDensity();
     };
+    document.getElementById('soundToggle').checked = localStorage.getItem(SOUND_KEY) === '1';
+    document.getElementById('soundToggle').onchange = (e)=> localStorage.setItem(SOUND_KEY, e.target.checked ? '1' : '0');
+    document.getElementById('hardHideMuted').checked = localStorage.getItem(HARD_HIDE_KEY) === '1';
+    document.getElementById('hardHideMuted').onchange = (e)=>{
+      localStorage.setItem(HARD_HIDE_KEY, e.target.checked ? '1' : '0');
+      renderFeed(feedCache, false); refreshActiveFilters();
+    };
     applyTheme(); applyDensity();
 
     function restoreCollapse(){
       let st = {};
       try { st = JSON.parse(localStorage.getItem(COLLAPSE_KEY) || '{}'); } catch(_){}
-      [['secSchedule','schedule'],['secGuards','guards'],['secCharts','charts']].forEach(([id,key])=>{
+      [['secSchedule','schedule'],['secGuards','guards'],['secCharts','charts'],['secAging','aging'],['secStrategy','strategy']].forEach(([id,key])=>{
         const el = document.getElementById(id);
         if (!el) return;
         if (st[key] === false) el.open = false;
@@ -228,14 +314,26 @@
       t.textContent = msg; t.classList.add('show');
       clearTimeout(toast._tm); toast._tm = setTimeout(()=>t.classList.remove('show'), 2800);
     }
-    document.getElementById('helpBtn').onclick = () => toast('단축키: / 검색 · t 테마 · ? 도움말 · Esc 검색 해제');
+    document.getElementById('helpBtn').onclick = () => toast('단축키: / 검색 · t 테마 · e 내보내기 · ? 도움말');
+
+    function beepSoft(){
+      if (localStorage.getItem(SOUND_KEY) !== '1') return;
+      try {
+        const ctx = new (window.AudioContext||window.webkitAudioContext)();
+        const o = ctx.createOscillator(); const g = ctx.createGain();
+        o.frequency.value = 880; g.gain.value = 0.03;
+        o.connect(g); g.connect(ctx.destination); o.start();
+        setTimeout(()=>{ o.stop(); ctx.close(); }, 120);
+      } catch(_){}
+    }
 
     document.addEventListener('keydown', (e) => {
       const tag = (e.target && e.target.tagName || '').toLowerCase();
       const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable);
-      if (e.key === '?' && !typing) { e.preventDefault(); toast('단축키: / 검색 · t 테마 · ? 도움말'); return; }
+      if (e.key === '?' && !typing) { e.preventDefault(); toast('단축키: / 검색 · t 테마 · e 내보내기 · ? 도움말'); return; }
       if (e.key === '/' && !typing) { e.preventDefault(); document.getElementById('searchBox').focus(); return; }
       if ((e.key === 't' || e.key === 'T') && !typing && !e.metaKey && !e.ctrlKey) { e.preventDefault(); toggleTheme(); return; }
+      if ((e.key === 'e' || e.key === 'E') && !typing && !e.metaKey && !e.ctrlKey) { e.preventDefault(); exportFeed(); return; }
       if (e.key === 'Escape' && document.activeElement === document.getElementById('searchBox')) {
         document.getElementById('searchBox').blur();
       }
@@ -246,7 +344,7 @@
       const b = document.createElement('button');
       b.textContent = c.label; b.dataset.cat = c.id;
       b.className = 'text-xs px-3 py-2 rounded-full card min-h-10';
-      b.onclick = () => { activeCat = c.id; refreshPills(); loadEvents(true); };
+      b.onclick = () => { activeCat = c.id; refreshPills(); loadEvents(true); refreshActiveFilters(); };
       pills.appendChild(b);
     });
     function refreshPills(){
@@ -258,13 +356,29 @@
     }
     refreshPills();
 
+    function renderMuteChips(){
+      const box = document.getElementById('muteChips'); box.innerHTML='';
+      MUTE_OPTS.forEach(cat => {
+        const b = document.createElement('button');
+        b.type='button'; b.textContent = cat;
+        b.className = 'chip text-[10px] px-2 py-1 rounded card' + (mutedCats.has(cat)?' on':'');
+        b.onclick = () => {
+          if (mutedCats.has(cat)) mutedCats.delete(cat); else mutedCats.add(cat);
+          localStorage.setItem(MUTE_KEY, JSON.stringify([...mutedCats]));
+          renderMuteChips(); renderFeed(feedCache, false); refreshActiveFilters();
+        };
+        box.appendChild(b);
+      });
+    }
+    renderMuteChips();
+
     function makeChips(box, items, getActive, setActive, redraw){
       box.innerHTML = '';
       items.forEach(({id, label}) => {
         const b = document.createElement('button');
         b.type='button'; b.textContent = label; b.className='chip text-[10px] px-2 py-1 rounded card min-h-9';
         if (getActive() === id) b.classList.add('on');
-        b.onclick = () => { setActive(id); makeChips(box, items, getActive, setActive, redraw); redraw(); };
+        b.onclick = () => { setActive(id); makeChips(box, items, getActive, setActive, redraw); redraw(); refreshActiveFilters(); };
         box.appendChild(b);
       });
     }
@@ -274,7 +388,7 @@
     makeChips(document.getElementById('posRiskChips'),
       [{id:'all',label:'위험ALL'},{id:'critical',label:'치명'},{id:'warn',label:'주의'},{id:'ok',label:'양호'}],
       ()=>posRisk, v=>{posRisk=v;}, ()=>renderPositions(posCache||{positions:[]}));
-    document.getElementById('posSort').onchange = (e)=>{ posSort = e.target.value; renderPositions(posCache||{positions:[]}); };
+    document.getElementById('posSort').onchange = (e)=>{ posSort = e.target.value; renderPositions(posCache||{positions:[]}); refreshActiveFilters(); };
 
     document.querySelectorAll('[data-tab]').forEach(btn => {
       btn.onclick = () => {
@@ -292,15 +406,52 @@
       pinnedOnly = !pinnedOnly;
       e.currentTarget.style.background = pinnedOnly ? cssVar('--accent') : '';
       e.currentTarget.style.color = pinnedOnly ? '#fff' : '';
-      loadEvents(true);
+      loadEvents(true); refreshActiveFilters();
     };
+
+    function refreshActiveFilters(){
+      const bits = [];
+      if (activeCat) bits.push('분류:'+activeCat);
+      if (tickerFilter) bits.push('종목:'+tickerFilter);
+      if (pinnedOnly) bits.push('핀만');
+      if (posSource !== 'all') bits.push('소스:'+posSource);
+      if (posRisk !== 'all') bits.push('위험:'+posRisk);
+      if (mutedCats.size) bits.push('뮤트:'+[...mutedCats].join(','));
+      if (document.getElementById('hardHideMuted').checked) bits.push('뮤트숨김');
+      const q = document.getElementById('searchBox').value.trim();
+      if (q && q !== tickerFilter) bits.push('검색:'+q);
+      const box = document.getElementById('activeFilters');
+      if (!bits.length){ box.textContent = '활성 필터 없음'; return; }
+      box.innerHTML = '';
+      bits.forEach(t => {
+        const s = document.createElement('span');
+        s.className = 'chip on text-[10px] px-2 py-1 rounded';
+        s.textContent = t; box.appendChild(s);
+      });
+      const clear = document.createElement('button');
+      clear.type='button'; clear.textContent='필터 초기화'; clear.className='text-[10px] px-2 py-1 rounded card ml-auto';
+      clear.onclick = () => {
+        activeCat=''; tickerFilter=''; pinnedOnly=false; posSource='all'; posRisk='all';
+        document.getElementById('searchBox').value='';
+        document.getElementById('pinnedOnly').style.background='';
+        document.getElementById('pinnedOnly').style.color='';
+        refreshPills();
+        makeChips(document.getElementById('posSourceChips'),
+          [{id:'all',label:'전체'},{id:'auto_stop',label:'스탑'},{id:'deferred_sell',label:'이연'},{id:'external',label:'외부'}],
+          ()=>posSource, v=>{posSource=v;}, ()=>renderPositions(posCache||{positions:[]}));
+        makeChips(document.getElementById('posRiskChips'),
+          [{id:'all',label:'위험ALL'},{id:'critical',label:'치명'},{id:'warn',label:'주의'},{id:'ok',label:'양호'}],
+          ()=>posRisk, v=>{posRisk=v;}, ()=>renderPositions(posCache||{positions:[]}));
+        loadEvents(true); renderPositions(posCache||{positions:[]}); loadTickers(); refreshActiveFilters();
+      };
+      box.appendChild(clear);
+    }
 
     function pnlClass(v){ if (v==null || Number.isNaN(v)) return ''; return v>0?'up':(v<0?'down':''); }
     function fmtPct(v){ return v==null?'-':Number(v).toFixed(2)+'%'; }
     function fmtWin(v){
       if (v==null) return '-';
       const n = Number(v);
-      // trip_stats already returns 0–100
       return (n <= 1 ? n*100 : n).toFixed(1)+'%';
     }
     function eventId(ev){ return (ev.ts||'')+'|'+(ev.title||''); }
@@ -321,7 +472,7 @@
     function setTickerFilter(code){
       tickerFilter = code || '';
       document.getElementById('searchBox').value = tickerFilter;
-      loadEvents(true); loadTickers();
+      loadEvents(true); loadTickers(); refreshActiveFilters();
     }
 
     function renderTickerChips(rows){
@@ -343,15 +494,21 @@
     }
 
     function renderFeed(events, flashNew){
+      feedCache = events || [];
       const box = document.getElementById('feed');
       box.innerHTML = '';
-      let list = events || [];
+      const hard = document.getElementById('hardHideMuted').checked;
+      let list = feedCache.slice();
       if (pinnedOnly) list = list.filter(ev => pins.has(eventId(ev)));
+      let hadNew = false;
       list.forEach(ev => {
+        const cat = (ev.category||'').toUpperCase();
+        const isMuted = mutedCats.has(cat) || (cat==='STOP' && mutedCats.has('SELL'));
+        if (hard && isMuted) return;
         const id = eventId(ev);
         const card = document.createElement('details');
-        card.className = 'rounded-lg card p-2';
-        if (flashNew && ev.ts && ev.ts > lastEventTs) card.classList.add('flash');
+        card.className = 'rounded-lg card p-2' + (isMuted ? ' feed-muted' : '');
+        if (flashNew && ev.ts && ev.ts > lastEventTs) { card.classList.add('flash'); hadNew = true; }
         if (lastVisit && ev.ts && ev.ts > lastVisit) card.style.borderColor = cssVar('--accent');
         const sum = document.createElement('summary');
         sum.className = 'cursor-pointer text-sm flex flex-wrap gap-2 items-center';
@@ -360,7 +517,7 @@
         pinBtn.className='text-[10px] px-2 py-1 rounded card';
         pinBtn.onclick = (e)=>{ e.preventDefault(); e.stopPropagation();
           if(pins.has(id)) pins.delete(id); else { if(pins.size>50){ const first=[...pins][0]; if(first) pins.delete(first);} pins.add(id); }
-          localStorage.setItem(PIN_KEY, JSON.stringify([...pins])); renderFeed(events,false);
+          localStorage.setItem(PIN_KEY, JSON.stringify([...pins])); renderFeed(feedCache,false);
         };
         const copyBtn = document.createElement('button');
         copyBtn.type='button'; copyBtn.textContent='복사'; copyBtn.className='text-[10px] px-2 py-1 rounded card';
@@ -383,9 +540,35 @@
         pre.textContent = ev.body || '';
         card.appendChild(sum); card.appendChild(pre); box.appendChild(card);
       });
-      if (!list.length) box.innerHTML = '<p class="text-sm" style="color:var(--muted)">이벤트 없음</p>';
-      if (events && events[0] && events[0].ts) lastEventTs = events[0].ts;
+      if (!box.children.length) box.innerHTML = '<p class="text-sm" style="color:var(--muted)">이벤트 없음</p>';
+      if (feedCache[0] && feedCache[0].ts) lastEventTs = feedCache[0].ts;
+      if (hadNew) beepSoft();
     }
+
+    function exportFeed(){
+      const hard = document.getElementById('hardHideMuted').checked;
+      let list = feedCache.slice();
+      if (pinnedOnly) list = list.filter(ev => pins.has(eventId(ev)));
+      list = list.filter(ev => {
+        const cat = (ev.category||'').toUpperCase();
+        const isMuted = mutedCats.has(cat);
+        return !(hard && isMuted);
+      });
+      const payload = list.map(ev => ({
+        ts: ev.ts, category: ev.category, title: ev.title,
+        tickers: ev.tickers||[], body: (ev.body||'').slice(0,4000),
+      }));
+      const stamp = new Date().toISOString().slice(0,19).replace(/[:T]/g,'-');
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {type:'application/json'});
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `dashboard-events-${stamp}.json`;
+      document.body.classList.add('exporting');
+      a.click();
+      setTimeout(()=>{ document.body.classList.remove('exporting'); URL.revokeObjectURL(a.href); }, 500);
+      toast(`이벤트 ${payload.length}건 내보내기 완료`);
+    }
+    document.getElementById('exportBtn').onclick = exportFeed;
 
     function rangeBar(p){
       const hard=Number(p.hard_stop||0), entry=Number(p.entry_price||0), mark=Number(p.mark_price||p.last_price||0), tp=Number(p.tp1||0);
@@ -427,9 +610,33 @@
       return {badge, badgeColor};
     }
 
+    function renderAging(positions){
+      const auto = (positions||[]).filter(p => p.source === 'auto_stop');
+      const b0 = auto.filter(p => (p.holding_days??0) <= 3).length;
+      const b1 = auto.filter(p => (p.holding_days??0) >= 4 && (p.holding_days??0) <= 10).length;
+      const b2 = auto.filter(p => (p.holding_days??0) >= 11).length;
+      document.getElementById('agingSummary').textContent = `0–3:${b0} · 4–10:${b1} · 11+:${b2}`;
+      const box = document.getElementById('agingBuckets');
+      box.innerHTML = [
+        ['0–3일', b0], ['4–10일', b1], ['11일+', b2]
+      ].map(([lab,n]) => `<div class="card pad text-center"><div class="text-xs" style="color:var(--muted)">${lab}</div><div class="text-xl font-semibold tabular">${n}</div></div>`).join('');
+      const oldest = auto.slice().sort((a,b)=>(Number(b.holding_days)||0)-(Number(a.holding_days)||0)).slice(0,6);
+      const oldBox = document.getElementById('agingOldest');
+      oldBox.innerHTML = '<div class="text-xs font-semibold mb-1">오래된 스탑</div>';
+      if (!oldest.length){ oldBox.innerHTML += '<div class="text-xs" style="color:var(--muted)">없음</div>'; return; }
+      oldest.forEach(p => {
+        const el = document.createElement('div');
+        el.className = 'text-xs rounded card px-2 py-1 flex justify-between gap-2';
+        el.innerHTML = `<span>${p.name||''} <span style="color:var(--muted)">${p.code||''}</span></span>
+          <span class="tabular ${pnlClass(p.pnl_pct)}">${p.holding_days??'-'}일 · ${fmtPct(p.pnl_pct)}</span>`;
+        oldBox.appendChild(el);
+      });
+    }
+
     function renderPositions(data){
       posCache = data;
       const list = filterPositions(data.positions||[]);
+      renderAging(data.positions||[]);
       const body = document.getElementById('posBody'); body.innerHTML='';
       const cards = document.getElementById('posCards'); cards.innerHTML='';
       list.forEach(p => {
@@ -465,6 +672,37 @@
       else w.classList.add('hidden');
     }
 
+    function renderStrategyTable(){
+      const body = document.getElementById('strategyBody');
+      const empty = document.getElementById('strategyEmpty');
+      const rows = strategyCache.slice().sort((a,b)=>{
+        const k = strategySort.key;
+        const av = a[k], bv = b[k];
+        if (typeof av === 'string' || typeof bv === 'string') return strategySort.dir * String(av||'').localeCompare(String(bv||''));
+        return strategySort.dir * ((Number(av)||0)-(Number(bv)||0));
+      });
+      body.innerHTML = '';
+      if (!rows.length){ empty.classList.remove('hidden'); return; }
+      empty.classList.add('hidden');
+      rows.forEach(r => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td class="py-2 pr-2">${r.strategy||'-'}</td>
+          <td class="py-2 pr-2 text-right">${r.n??0}</td>
+          <td class="py-2 pr-2 text-right">${fmtWin(r.win_rate)}</td>
+          <td class="py-2 text-right ${pnlClass(r.total_pnl)}">${r.total_pnl==null?'-':Number(r.total_pnl).toLocaleString()}</td>`;
+        body.appendChild(tr);
+      });
+    }
+    document.querySelectorAll('[data-ssort]').forEach(btn => {
+      btn.onclick = (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const key = btn.dataset.ssort;
+        if (strategySort.key === key) strategySort.dir *= -1;
+        else { strategySort.key = key; strategySort.dir = key==='strategy' ? 1 : -1; }
+        renderStrategyTable();
+      };
+    });
+
     async function loadOverview(){
       const d = await jget('/api/overview');
       const active = (d.bot&&d.bot.active)||'unknown';
@@ -490,21 +728,19 @@
       document.getElementById('kpiStops').textContent = `${d.active_stop_count??0} · ${d.gap_waiting||0}/${d.deferred_count||0}`;
       document.getElementById('kpiTrades').textContent = `${d.buys_today||0} / ${d.sells_today||0}`;
       document.getElementById('kpiRisk').textContent = `${d.risk_critical||0} / ${d.risk_warn||0}`;
-      const riskCard = document.getElementById('kpiRiskCard');
-      riskCard.classList.toggle('kpi-crit', Number(d.risk_critical||0) > 0);
+      document.getElementById('kpiRiskCard').classList.toggle('kpi-crit', Number(d.risk_critical||0) > 0);
       document.getElementById('briefHint').textContent = d.latest_briefing || '-';
 
       const ops = document.getElementById('opsStrip');
       ops.innerHTML = '<div class="text-xs font-semibold mb-1">운영 헬스</div>';
-      const rows = [
+      [
         `봇 ${(d.bot&&d.bot.active)||'-'}`,
         `대시보드 ${(d.dashboard_service&&d.dashboard_service.active)||'-'}`,
         `자동배포 timer ${(d.autodeploy_timer&&d.autodeploy_timer.active)||'-'}`,
         `자동배포 service ${(d.autodeploy_service&&d.autodeploy_service.active)||'-'}`,
         `갭대기 ${d.gap_waiting||0} · 이연 ${d.deferred_count||0} · 외부 ${d.external_count||0}`,
         `최근 배포 ${d.last_deploy_category||'-'} · ${ageLabel(d.last_deploy_age_sec)}`,
-      ];
-      rows.forEach(t => {
+      ].forEach(t => {
         const el=document.createElement('div'); el.className='text-xs rounded card px-2 py-1'; el.textContent=t; ops.appendChild(el);
       });
     }
@@ -552,6 +788,29 @@
       renderTickerChips(d.tickers||[]);
     }
 
+    function renderSpark(d){
+      const box = document.getElementById('sparkBars'); box.innerHTML='';
+      const buckets = d.buckets || [];
+      const max = Math.max(1, ...buckets.map(b => b.total||0));
+      buckets.slice(-24).forEach(b => {
+        const s = document.createElement('span');
+        const h = Math.max(2, Math.round(((b.total||0)/max)*36));
+        s.style.height = h+'px';
+        s.title = `${(b.hour||'').slice(11,16)} · ${b.total||0}`;
+        if ((b.ERROR||0) > 0) s.style.background = cssVar('--crit');
+        else if ((b.STOP||0) > 0) s.style.background = cssVar('--warn');
+        box.appendChild(s);
+      });
+      const t = d.totals || {};
+      document.getElementById('sparkTotals').textContent =
+        `B${t.BUY||0} S${t.SELL||0} T${t.STOP||0} E${t.ERROR||0}`;
+    }
+
+    async function loadEventStats(){
+      const d = await jget('/api/event_stats?hours=24');
+      renderSpark(d);
+    }
+
     function renderGuardBoard(skips){
       const box = document.getElementById('guardBoard'); box.innerHTML='';
       if (!(skips||[]).length){
@@ -580,6 +839,8 @@
       document.getElementById('kpiStats').textContent =
         `${fmtWin(d.win_rate)} · MDD ${d.max_drawdown_pct==null?'-':Number(d.max_drawdown_pct).toFixed(0)+'%'} · W${d.win_streak||0}/L${d.loss_streak||0}`;
       renderGuardBoard(d.guard_skips||[]);
+      strategyCache = d.by_strategy || [];
+      renderStrategyTable();
 
       const labels=(d.daily_pnl||[]).map(x=>x.date.slice(5));
       const cum=(d.daily_pnl||[]).map(x=>x.cum_pnl);
@@ -647,12 +908,14 @@
       es.onerror = ()=>{};
     }
     document.getElementById('sseToggle').onchange = connectSSE;
-    document.getElementById('searchBox').onkeydown = (e)=>{ if(e.key==='Enter'){ tickerFilter=''; loadEvents(true);} };
+    document.getElementById('searchBox').onkeydown = (e)=>{ if(e.key==='Enter'){ tickerFilter=''; loadEvents(true); refreshActiveFilters(); } };
 
     async function boot(){
-      await Promise.all([loadOverview(), loadEvents(true), loadPositions(), loadSchedule(), loadAnalytics(), loadTickers()]);
+      await Promise.all([loadOverview(), loadEvents(true), loadPositions(), loadSchedule(), loadAnalytics(), loadTickers(), loadEventStats()]);
+      refreshActiveFilters();
       connectSSE();
       setInterval(()=>{ loadOverview(); loadPositions(); if(!document.getElementById('sseToggle').checked) loadEvents(false); }, 15000);
+      setInterval(loadEventStats, 60000);
     }
     boot().catch(console.error);
   </script>
