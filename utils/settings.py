@@ -167,6 +167,29 @@ def get_buy_time_settings() -> tuple[int, str]:
     return sec, mode
 
 
+def get_sell_followup_settings() -> dict:
+    """시장가 매도 미체결 감시·재주문 (trading/sell_followup.py)."""
+    block = _merged_block("sell_followup")
+    try:
+        timeout = max(5.0, float(block.get("timeout_sec", 20)))
+    except (TypeError, ValueError):
+        timeout = 20.0
+    try:
+        max_steps = max(1, int(block.get("max_steps", 5)))
+    except (TypeError, ValueError):
+        max_steps = 5
+    try:
+        reconcile_age = max(0.0, float(block.get("reconcile_min_age_sec", 30)))
+    except (TypeError, ValueError):
+        reconcile_age = 30.0
+    return {
+        "enabled": bool(block.get("enabled", True)),
+        "timeout_sec": timeout,
+        "max_steps": max_steps,
+        "reconcile_min_age_sec": reconcile_age,
+    }
+
+
 def get_buy_followup_guards() -> dict:
     """미체결 추격 매수 가드 — buy_time + buy_followup 병합.
 

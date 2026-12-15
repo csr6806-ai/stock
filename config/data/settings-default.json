@@ -40,6 +40,12 @@
     "followup_check_vi": true,
     "followup_fail_closed": true
   },
+  "sell_followup": {
+    "enabled": true,
+    "timeout_sec": 20,
+    "max_steps": 5,
+    "reconcile_min_age_sec": 30
+  },
   "sell_cooldown_hours": 0,
   "trade_costs": {
     "buy_fee_pct": 0.015,

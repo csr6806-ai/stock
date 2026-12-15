@@ -481,6 +481,21 @@ def _sell(host: str, entry: StopEntry, qty: int, price: int, held_qty: int, reas
     from trading.fractional_manager import MAX_STEP, manager as fractional
 
     ord_no = str(result.get("ord_no") or "-")
+    try:
+        from trading.sell_followup import SellFollowupJob, schedule_sell_followup
+
+        schedule_sell_followup(
+            SellFollowupJob(
+                host=host,
+                stk_cd=entry.stk_cd,
+                stk_nm=entry.stk_nm,
+                ord_no=ord_no,
+                ord_qty=qty,
+                strategy=STRATEGY_TAG,
+            )
+        )
+    except Exception as exc:
+        print(f"[auto_stop] sell_followup 등록 실패: {exc}", flush=True)
     if full:
         fractional.register_sell(
             entry.stk_cd, entry.stk_nm, ord_no, qty,
