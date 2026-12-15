@@ -11,6 +11,7 @@ PIP="${ROOT}/.venv-py311/bin/pip"
 SERVICE="ai-stock"
 BRANCH="main"
 FORCE=0
+NOTIFY_LOG="${ROOT}/logs/deploy_notify.log"
 
 for arg in "$@"; do
   case "$arg" in
@@ -20,11 +21,30 @@ done
 
 log() { echo "[cloud_update] $*"; }
 
+log_notify() {
+  # Always visible in journalctl; also append file when possible
+  local msg="$1"
+  log "notify: ${msg}"
+  mkdir -p "$(dirname "$NOTIFY_LOG")" 2>/dev/null || true
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$msg" >>"$NOTIFY_LOG" 2>/dev/null || true
+}
+
+service_active() {
+  sudo systemctl is-active --quiet "$SERVICE"
+}
+
+service_status_detail() {
+  # e.g. active / inactive / failed
+  sudo systemctl is-active "$SERVICE" 2>/dev/null || echo "unknown"
+}
+
 # Telegram via utils.cloud_deploy_notify — never fail the deploy on notify errors.
+# stderr is kept so journalctl shows import/send failures.
 notify_py() {
   local kind="$1"
   shift || true
   if [[ ! -x "$PYTHON" ]]; then
+    log_notify "FAIL python missing (${PYTHON}) — telegram skipped kind=${kind}"
     return 0
   fi
   (
@@ -39,9 +59,13 @@ notify_py() {
     export DEPLOY_NOTIFY_PIP="${DEPLOY_NOTIFY_PIP:-0}"
     export DEPLOY_NOTIFY_PYTEST="${DEPLOY_NOTIFY_PYTEST:-0}"
     export DEPLOY_NOTIFY_SERVICE="$SERVICE"
-    "$PYTHON" - <<'PY' 2>/dev/null || true
+    export DEPLOY_NOTIFY_RESTART_OK="${DEPLOY_NOTIFY_RESTART_OK:-1}"
+    export DEPLOY_NOTIFY_RESTART_DETAIL="${DEPLOY_NOTIFY_RESTART_DETAIL:-}"
+    if "$PYTHON" - <<'PY'
 import os
+import sys
 from utils.cloud_deploy_notify import (
+    append_notify_log,
     format_deploy_rollback,
     format_deploy_success,
     send_deploy_message,
@@ -50,46 +74,73 @@ from utils.cloud_deploy_notify import (
 kind = os.environ.get("DEPLOY_NOTIFY_KIND", "")
 subjects = [s for s in os.environ.get("DEPLOY_NOTIFY_SUBJECTS", "").split("\n") if s.strip()]
 paths = [p for p in os.environ.get("DEPLOY_NOTIFY_PATHS", "").split("\n") if p.strip()]
-if kind == "success":
-    text = format_deploy_success(
-        short=os.environ.get("DEPLOY_NOTIFY_SHORT", ""),
-        prev_short=os.environ.get("DEPLOY_NOTIFY_PREV", ""),
-        subjects=subjects,
-        paths=paths,
-        service=os.environ.get("DEPLOY_NOTIFY_SERVICE", "ai-stock"),
-        pip_ran=os.environ.get("DEPLOY_NOTIFY_PIP", "0") == "1",
-        tests_ran=os.environ.get("DEPLOY_NOTIFY_PYTEST", "0") == "1",
-    )
-elif kind == "rollback":
-    text = format_deploy_rollback(
-        reason=os.environ.get("DEPLOY_NOTIFY_REASON", "unknown"),
-        restored=os.environ.get("DEPLOY_NOTIFY_PREV", ""),
-        attempted_short=os.environ.get("DEPLOY_NOTIFY_ATTEMPTED", ""),
-        subjects=subjects,
-    )
-else:
-    raise SystemExit(0)
-send_deploy_message(text)
+restart_ok = os.environ.get("DEPLOY_NOTIFY_RESTART_OK", "1") == "1"
+restart_detail = os.environ.get("DEPLOY_NOTIFY_RESTART_DETAIL", "")
+service = os.environ.get("DEPLOY_NOTIFY_SERVICE", "ai-stock")
+try:
+    if kind == "success":
+        text = format_deploy_success(
+            short=os.environ.get("DEPLOY_NOTIFY_SHORT", ""),
+            prev_short=os.environ.get("DEPLOY_NOTIFY_PREV", ""),
+            subjects=subjects,
+            paths=paths,
+            service=service,
+            pip_ran=os.environ.get("DEPLOY_NOTIFY_PIP", "0") == "1",
+            tests_ran=os.environ.get("DEPLOY_NOTIFY_PYTEST", "0") == "1",
+            restart_ok=restart_ok,
+            restart_detail=restart_detail,
+        )
+    elif kind == "rollback":
+        text = format_deploy_rollback(
+            reason=os.environ.get("DEPLOY_NOTIFY_REASON", "unknown"),
+            restored=os.environ.get("DEPLOY_NOTIFY_PREV", ""),
+            attempted_short=os.environ.get("DEPLOY_NOTIFY_ATTEMPTED", ""),
+            subjects=subjects,
+            service=service,
+            restart_ok=restart_ok,
+            restart_detail=restart_detail,
+        )
+    else:
+        append_notify_log(f"FAIL unknown kind={kind!r}")
+        raise SystemExit(0)
+    ok = send_deploy_message(text)
+    raise SystemExit(0 if ok else 1)
+except Exception as exc:
+    append_notify_log(f"FAIL notify_py exception: {exc}")
+    raise SystemExit(1)
 PY
+    then
+      log_notify "OK telegram kind=${kind}"
+    else
+      log_notify "FAIL telegram kind=${kind} (see logs/deploy_notify.log)"
+    fi
   )
 }
 
 rollback() {
   local prev="$1"
   local reason="$2"
-  local attempted
+  local attempted restart_detail restart_ok
   attempted="$(git rev-parse --short HEAD 2>/dev/null || echo "")"
   log "[FAIL] ${reason} — rolling back to ${prev}"
   cd "$ROOT"
   git reset --hard "$prev" || true
   sudo systemctl restart "$SERVICE" || true
   sleep 3
+  restart_detail="$(service_status_detail)"
+  if service_active; then
+    restart_ok=1
+  else
+    restart_ok=0
+  fi
   DEPLOY_NOTIFY_PREV="$prev"
   DEPLOY_NOTIFY_REASON="$reason"
   DEPLOY_NOTIFY_ATTEMPTED="$attempted"
   DEPLOY_NOTIFY_SUBJECTS="${DEPLOY_NOTIFY_SUBJECTS:-}"
+  DEPLOY_NOTIFY_RESTART_OK="$restart_ok"
+  DEPLOY_NOTIFY_RESTART_DETAIL="롤백 후 ${restart_detail}"
   notify_py rollback
-  log "[FAIL] Rolled back to ${prev}"
+  log "[FAIL] Rolled back to ${prev} (restart=${restart_detail})"
   exit 1
 }
 
@@ -169,13 +220,18 @@ if ! sudo systemctl restart "$SERVICE"; then
   rollback "$PREV_COMMIT" "systemctl restart failed"
 fi
 sleep 5
-if ! sudo systemctl is-active --quiet "$SERVICE"; then
+RESTART_DETAIL="$(service_status_detail)"
+if ! service_active; then
+  DEPLOY_NOTIFY_RESTART_OK=0
+  DEPLOY_NOTIFY_RESTART_DETAIL="$RESTART_DETAIL"
   rollback "$PREV_COMMIT" "service not active after restart"
 fi
 
 SHORT="$(git rev-parse --short HEAD)"
-log "[OK] deployed ${SHORT} (was ${PREV_COMMIT:0:7})"
+log "[OK] deployed ${SHORT} (was ${PREV_COMMIT:0:7}) restart=${RESTART_DETAIL}"
 DEPLOY_NOTIFY_SHORT="$SHORT"
 DEPLOY_NOTIFY_PREV="${PREV_COMMIT:0:7}"
+DEPLOY_NOTIFY_RESTART_OK=1
+DEPLOY_NOTIFY_RESTART_DETAIL="active · systemctl restart 완료"
 notify_py success
 exit 0
