@@ -20,24 +20,56 @@ done
 
 log() { echo "[cloud_update] $*"; }
 
-notify() {
-  # Optional Telegram notice (emoji-free). Never fail the deploy on notify errors.
-  local msg="$1"
+# Telegram via utils.cloud_deploy_notify — never fail the deploy on notify errors.
+notify_py() {
+  local kind="$1"
+  shift || true
   if [[ ! -x "$PYTHON" ]]; then
     return 0
   fi
   (
     cd "$ROOT" || exit 0
-    DEPLOY_NOTIFY_MSG="$msg" "$PYTHON" - <<'PY' 2>/dev/null || true
+    export DEPLOY_NOTIFY_KIND="$kind"
+    export DEPLOY_NOTIFY_SHORT="${DEPLOY_NOTIFY_SHORT:-}"
+    export DEPLOY_NOTIFY_PREV="${DEPLOY_NOTIFY_PREV:-}"
+    export DEPLOY_NOTIFY_REASON="${DEPLOY_NOTIFY_REASON:-}"
+    export DEPLOY_NOTIFY_ATTEMPTED="${DEPLOY_NOTIFY_ATTEMPTED:-}"
+    export DEPLOY_NOTIFY_SUBJECTS="${DEPLOY_NOTIFY_SUBJECTS:-}"
+    export DEPLOY_NOTIFY_PATHS="${DEPLOY_NOTIFY_PATHS:-}"
+    export DEPLOY_NOTIFY_PIP="${DEPLOY_NOTIFY_PIP:-0}"
+    export DEPLOY_NOTIFY_PYTEST="${DEPLOY_NOTIFY_PYTEST:-0}"
+    export DEPLOY_NOTIFY_SERVICE="$SERVICE"
+    "$PYTHON" - <<'PY' 2>/dev/null || true
 import os
-msg = os.environ.get("DEPLOY_NOTIFY_MSG", "")
-if not msg:
+from utils.cloud_deploy_notify import (
+    format_deploy_rollback,
+    format_deploy_success,
+    send_deploy_message,
+)
+
+kind = os.environ.get("DEPLOY_NOTIFY_KIND", "")
+subjects = [s for s in os.environ.get("DEPLOY_NOTIFY_SUBJECTS", "").split("\n") if s.strip()]
+paths = [p for p in os.environ.get("DEPLOY_NOTIFY_PATHS", "").split("\n") if p.strip()]
+if kind == "success":
+    text = format_deploy_success(
+        short=os.environ.get("DEPLOY_NOTIFY_SHORT", ""),
+        prev_short=os.environ.get("DEPLOY_NOTIFY_PREV", ""),
+        subjects=subjects,
+        paths=paths,
+        service=os.environ.get("DEPLOY_NOTIFY_SERVICE", "ai-stock"),
+        pip_ran=os.environ.get("DEPLOY_NOTIFY_PIP", "0") == "1",
+        tests_ran=os.environ.get("DEPLOY_NOTIFY_PYTEST", "0") == "1",
+    )
+elif kind == "rollback":
+    text = format_deploy_rollback(
+        reason=os.environ.get("DEPLOY_NOTIFY_REASON", "unknown"),
+        restored=os.environ.get("DEPLOY_NOTIFY_PREV", ""),
+        attempted_short=os.environ.get("DEPLOY_NOTIFY_ATTEMPTED", ""),
+        subjects=subjects,
+    )
+else:
     raise SystemExit(0)
-try:
-    from telegram.tel_send import send_message
-    send_message(msg)
-except Exception:
-    pass
+send_deploy_message(text)
 PY
   )
 }
@@ -45,17 +77,18 @@ PY
 rollback() {
   local prev="$1"
   local reason="$2"
+  local attempted
+  attempted="$(git rev-parse --short HEAD 2>/dev/null || echo "")"
   log "[FAIL] ${reason} — rolling back to ${prev}"
   cd "$ROOT"
   git reset --hard "$prev" || true
   sudo systemctl restart "$SERVICE" || true
   sleep 3
-  notify "$(printf '%s\n%s\n%s\n%s\n%s' \
-    '====================' \
-    '[1] 클라우드 배포 롤백' \
-    "* 사유: ${reason}" \
-    "* 복원 커밋: ${prev}" \
-    '====================')"
+  DEPLOY_NOTIFY_PREV="$prev"
+  DEPLOY_NOTIFY_REASON="$reason"
+  DEPLOY_NOTIFY_ATTEMPTED="$attempted"
+  DEPLOY_NOTIFY_SUBJECTS="${DEPLOY_NOTIFY_SUBJECTS:-}"
+  notify_py rollback
   log "[FAIL] Rolled back to ${prev}"
   exit 1
 }
@@ -76,7 +109,7 @@ git fetch origin "$BRANCH"
 LOCAL="$(git rev-parse HEAD)"
 REMOTE="$(git rev-parse "origin/${BRANCH}")"
 if [[ "$LOCAL" == "$REMOTE" && "$FORCE" -eq 0 ]]; then
-  log "already up-to-date (${LOCAL})"
+  log "already up-to-date (${LOCAL}) — no Telegram (skip spam)"
   exit 0
 fi
 
@@ -85,7 +118,13 @@ git pull --ff-only origin "$BRANCH"
 NEW_COMMIT="$(git rev-parse HEAD)"
 
 CHANGED="$(git diff --name-only "$PREV_COMMIT" HEAD || true)"
+SUBJECTS="$(git log --format='%s' "${PREV_COMMIT}..HEAD" || true)"
 log "changed files:"$'\n'"${CHANGED}"
+
+DEPLOY_NOTIFY_SUBJECTS="$SUBJECTS"
+DEPLOY_NOTIFY_PATHS="$CHANGED"
+DEPLOY_NOTIFY_PIP=0
+DEPLOY_NOTIFY_PYTEST=0
 
 # Never touch protected runtime paths explicitly
 while IFS= read -r f; do
@@ -102,6 +141,7 @@ if echo "$CHANGED" | grep -qx 'requirements.txt'; then
   if ! "$PIP" install -r requirements.txt; then
     rollback "$PREV_COMMIT" "pip install failed"
   fi
+  DEPLOY_NOTIFY_PIP=1
 fi
 
 # Pre-restart validation: py_compile changed .py files
@@ -119,6 +159,7 @@ if "$PYTHON" -c 'import pytest' 2>/dev/null; then
   if ! "$PYTHON" -m pytest -q; then
     rollback "$PREV_COMMIT" "pytest failed"
   fi
+  DEPLOY_NOTIFY_PYTEST=1
 else
   log "pytest not installed — skip"
 fi
@@ -134,10 +175,7 @@ fi
 
 SHORT="$(git rev-parse --short HEAD)"
 log "[OK] deployed ${SHORT} (was ${PREV_COMMIT:0:7})"
-notify "$(printf '%s\n%s\n%s\n%s\n%s' \
-  '====================' \
-  '[1] 클라우드 배포 완료' \
-  "* 커밋: ${SHORT}" \
-  "* 이전: ${PREV_COMMIT:0:7}" \
-  '====================')"
+DEPLOY_NOTIFY_SHORT="$SHORT"
+DEPLOY_NOTIFY_PREV="${PREV_COMMIT:0:7}"
+notify_py success
 exit 0
