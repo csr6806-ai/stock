@@ -165,6 +165,8 @@ if [[ "$LOCAL" == "$REMOTE" && "$FORCE" -eq 0 ]]; then
 fi
 
 log "pulling origin/${BRANCH} (${LOCAL} -> ${REMOTE})"
+# scripts/ 로컬 dirt(특히 chmod +x 모드만 변경)가 ff-only pull 을 막지 않게 폐기
+git checkout -- scripts/ 2>/dev/null || true
 git pull --ff-only origin "$BRANCH"
 # systemd direct-exec 및 수동 실행을 위해 스크립트 실행 비트 복구
 chmod +x "${ROOT}/scripts/"*.sh 2>/dev/null || true
