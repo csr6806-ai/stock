@@ -53,6 +53,8 @@ class CloudDeployScriptsTest(unittest.TestCase):
     def test_cloud_update_restores_script_exec_bit(self) -> None:
         text = CLOUD_SH.read_text(encoding="utf-8")
         self.assertIn('chmod +x "${ROOT}/scripts/"*.sh', text)
+        # mode-only local dirt must not block ff-only pull
+        self.assertIn("git checkout -- scripts/", text)
 
     def test_deploy_ps1(self) -> None:
         text = DEPLOY_PS1.read_text(encoding="utf-8")
