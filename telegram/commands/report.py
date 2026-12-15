@@ -14,7 +14,7 @@ from api.ka10075 import fn_ka10075
 from api.kt00001 import fn_kt00001
 from api.kt00004 import fn_kt00004
 from utils import session
-from utils.formatters import abs_int, to_float
+from utils.formatters import abs_int, format_won_clear, to_float
 from utils.kt00004_fields import (
     holding_pl_amt,
     holding_pl_rt,
@@ -73,6 +73,8 @@ def _format_unsettled_section(host_url: str) -> list[str]:
         lines.append("* (없음)")
         return lines
 
+    from utils.stock_lookup import is_trading_halted
+
     for idx, item in enumerate(rows, 1):
         stk_nm = (item.get("stk_nm") or "").strip()
         stk_cd = (item.get("stk_cd") or "").strip()
@@ -86,7 +88,13 @@ def _format_unsettled_section(host_url: str) -> list[str]:
         tm = _format_time_hms(item.get("tm", ""))
         side = io_tp or trde or "-"
         price = f"{ord_pric}원" if ord_pric not in ("0", "-") else (trde or "시장가")
-        lines.append(f"{idx}. {label}")
+        halt = ""
+        try:
+            if stk_cd and is_trading_halted(stk_cd, host=host_url):
+                halt = " · 거래정지(재주문 중단 대상)"
+        except Exception:
+            halt = ""
+        lines.append(f"{idx}. {label}{halt}")
         lines.append(f" - {side} | 미체결 {oso_qty}주 / 주문 {ord_qty}주 @ {price} | {tm} (#{ord_no})")
 
     return lines
@@ -176,51 +184,65 @@ def _asset_composition_lines(
     ord_alow: str = "",
     pymn_alow: str = "",
 ) -> list[str]:
-    """주식·현금 잔고를 한눈에 보이도록 자산 구성 블록을 만든다."""
-    cash_now = abs_int(cash_entr)
-    cash = abs_int(cash_d2) if cash_d2 else cash_now
+    """주식·현금 잔고를 한눈에 보이도록 자산 구성 블록을 만든다.
+
+    총자산 본문은 당일 예수금(D+0)+주식평가로 표기한다.
+    D+2는 결제 반영 추정이라 당일 체감 총액보다 커 보일 수 있어 참고 줄로 분리한다.
+    """
+    cash_d0 = abs_int(cash_entr)
+    cash_settle = abs_int(cash_d2) if cash_d2 else 0
     stocks = abs_int(stock_eval)
     if stocks <= 0 and holdings:
-        stocks = sum(_holding_value(item) for item in holdings)
-        stocks = int(round(stocks))
+        stocks = int(round(sum(_holding_value(item) for item in holdings)))
     purchase_i = abs_int(purchase)
     aset_i = abs_int(aset_api)
-    # 전체 = 주식평가 + 현금잔고(D+2 우선). API 예탁자산이 더 크면 참고용으로만 표시
-    total = stocks + cash
-    if total <= 0 and aset_i > 0:
-        total = aset_i
+    ord_i = abs_int(ord_alow) if ord_alow else 0
+
+    # 당일기준(체감) = 주식 + 예수금(D+0). D+2 합산은 참고만.
+    total_day = stocks + cash_d0
+    total_d2 = stocks + cash_settle if cash_settle else total_day
+    if total_day <= 0 and aset_i > 0:
+        total_day = aset_i
 
     lines: list[str] = []
-    if total > 0:
-        stock_pct = stocks / total * 100
-        cash_pct = cash / total * 100
+    if total_day > 0:
+        stock_pct = (stocks / total_day * 100) if total_day else 0.0
+        cash_pct = (cash_d0 / total_day * 100) if total_day else 0.0
         lines.append(
-            f"* 자산 구성: 전체 {total:,}원 = 주식 {stocks:,}원 ({stock_pct:.1f}%)"
-            f" + 현금잔고 {cash:,}원 ({cash_pct:.1f}%)"
+            f"* 총자산(당일기준): {format_won_clear(total_day)}"
+            f" = 주식 {format_won_clear(stocks)} ({stock_pct:.1f}%)"
+            f" + 예수금(D+0) {format_won_clear(cash_d0)} ({cash_pct:.1f}%)"
         )
-        lines.append(
-            f"* 현금잔고: D+2 {cash:,}원"
-            + (f" · 예수금(D+0) {cash_now:,}원" if cash_now and cash_now != cash else "")
-            + (f" · 주문가능 {_format_number(ord_alow)}원" if ord_alow else "")
-        )
+        if cash_settle and cash_settle != cash_d0:
+            lines.append(
+                f"* D+2추정예수금: {format_won_clear(cash_settle)}"
+                f" · D+2합산참고 {format_won_clear(total_d2)}"
+                f" (결제반영·당일기준과 다를 수 있음)"
+            )
+        elif cash_settle:
+            lines.append(f"* D+2추정예수금: {format_won_clear(cash_settle)}")
+        if ord_i:
+            lines.append(f"* 주문가능: {format_won_clear(ord_i)}")
     else:
-        # 폴백: 개별 필드만
         for label, raw in (
-            ("예수금", cash_entr),
+            ("예수금(D+0)", cash_entr),
             ("D+2추정예수금", cash_d2),
             ("유가잔고평가액", stock_eval),
         ):
             if raw:
-                lines.append(f"* {label}: {_format_number(raw)}원")
+                lines.append(f"* {label}: {format_won_clear(raw)}")
 
     if purchase_i > 0:
-        lines.append(f"* 총매입금액: {purchase_i:,}원 (주식 평가 {stocks:,}원)")
-    elif stocks > 0 and total <= 0:
-        lines.append(f"* 유가잔고평가액: {stocks:,}원")
-    if aset_i > 0 and total > 0 and aset_i != total:
-        lines.append(f"* 예탁자산평가액(API): {aset_i:,}원")
+        lines.append(
+            f"* 총매입금액: {format_won_clear(purchase_i)}"
+            f" (주식 평가 {format_won_clear(stocks)})"
+        )
+    elif stocks > 0 and total_day <= 0:
+        lines.append(f"* 유가잔고평가액: {format_won_clear(stocks)}")
+    if aset_i > 0 and aset_i not in (total_day, total_d2):
+        lines.append(f"* 예탁자산평가액(API): {format_won_clear(aset_i)}")
     if pymn_alow:
-        lines.append(f"* 출금가능금액: {_format_number(pymn_alow)}원")
+        lines.append(f"* 출금가능금액: {format_won_clear(pymn_alow)}")
     return lines
 
 
@@ -260,11 +282,13 @@ def _holding_value(item: dict) -> float:
 
 
 def _cash_balance(result: dict, deposit: dict | None) -> int:
-    """D+2 추정예수금 우선, 없으면 예수금."""
+    """비중·당일기준 총자산용 현금 — 예수금(D+0) 우선, 없으면 D+2."""
     src = deposit or {}
-    d2 = pick_field(result, "d2_entra", "d2entra") or pick_field(src, "d2_entra", "d2entra", "entr_d2")
     entr = pick_field(src, "entr") or pick_field(result, "entr", "dbst_bal")
-    return abs_int(d2) if d2 else abs_int(entr)
+    if entr:
+        return abs_int(entr)
+    d2 = pick_field(result, "d2_entra", "d2entra") or pick_field(src, "d2_entra", "d2entra", "entr_d2")
+    return abs_int(d2)
 
 
 def build_report_message(

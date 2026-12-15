@@ -227,6 +227,13 @@ def lookup_stock_meta(stk_cd: str, *, host: str | None = None) -> dict:
     return dict(_meta_by_code.get(code) or {})
 
 
+def is_trading_halted(stk_cd: str, *, host: str | None = None) -> bool:
+    """감리구분이 거래정지이면 True. 메타 없으면 False(보수적 차단 아님)."""
+    meta = lookup_stock_meta(stk_cd, host=host)
+    audit = str(meta.get("audit") or "")
+    return audit == "거래정지" or "거래정지" in audit
+
+
 def format_stock_label(stk_cd: str, *, host: str | None = None) -> str:
     """'종목명(코드)' — 이름을 못 찾으면 코드만."""
     code = normalize_stk_cd(stk_cd) or str(stk_cd).strip()

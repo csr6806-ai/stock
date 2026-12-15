@@ -70,3 +70,16 @@ def normalize_stk_cd(raw) -> str:
     if value.isdigit():
         return value.zfill(6)
     return value[-6:] if len(value) > 6 else value
+
+
+def format_won_clear(raw) -> str:
+    """원 금액을 쉼표 + 억/만원 병기로 명확히. 예: 100000536 → '100,000,536원 (1.00억)'."""
+    try:
+        n = int(abs_int(raw))
+    except Exception:
+        n = 0
+    if abs(n) >= 100_000_000:
+        return f"{n:,}원 ({n / 100_000_000:.2f}억)"
+    if abs(n) >= 10_000:
+        return f"{n:,}원 ({n / 10_000:,.0f}만원)"
+    return f"{n:,}원"
