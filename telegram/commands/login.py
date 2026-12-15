@@ -110,14 +110,6 @@ def handle_login(mode: str) -> str:
     mismatch = config_vs_token_account_message(mode=mode)
     if mismatch:
         login_msg += f"\n\n{mismatch}"
-    from telegram.commands.report import fetch_account_report_text
-
-    report = fetch_account_report_text()
-    if report:
-        return f"{login_msg}\n\n{report}"
-    return (
-        f"{login_msg}\n\n"
-        "(로그인 직후 잔고 조회에 실패했습니다. 잠시 후 r 명령으로 확인해 주세요.)"
-    )
+    return login_msg
 
 
