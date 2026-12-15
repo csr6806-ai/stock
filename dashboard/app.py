@@ -111,7 +111,14 @@ def index(request: Request) -> Response:
     user = _require_user(request)
     if not isinstance(user, str):
         return user
-    return templates.TemplateResponse(request, "index.html", {"username": user})
+    return templates.TemplateResponse(
+        request,
+        "index.html",
+        {
+            "username": user,
+            "session_max_age": auth.SESSION_MAX_AGE,
+        },
+    )
 
 
 @app.get("/api/overview")

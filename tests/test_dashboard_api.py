@@ -289,7 +289,9 @@ class DashboardUpgradeLoadersTest(unittest.TestCase):
         stats = loader.load_event_stats(hours=24)
         self.assertIn("buckets", stats)
         self.assertIn("totals", stats)
+        self.assertIn("error_titles", stats)
         self.assertEqual(len(stats["buckets"]), 24)
+        self.assertIsInstance(stats["error_titles"], list)
         # cache hit
         stats2 = loader.load_event_stats(hours=24)
         self.assertTrue(stats2.get("cached") or stats2.get("buckets") is not None)

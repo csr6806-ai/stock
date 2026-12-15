@@ -60,6 +60,14 @@
     .spark span { flex:1; min-width:2px; border-radius:2px 2px 0 0; background: color-mix(in srgb, var(--accent) 70%, transparent); }
     .zebra tbody tr:nth-child(even) { background: color-mix(in srgb, var(--border) 35%, transparent); }
     .filter-bar { position: sticky; top: 3.25rem; z-index: 15; }
+    .asof-pulse { animation: asOfPulse .7s ease; }
+    @keyframes asOfPulse { from { color: var(--accent); } to { color: var(--muted); } }
+    @media (prefers-reduced-motion: reduce) { .asof-pulse { animation: none !important; } }
+    .star-btn { min-width: 1.5rem; }
+    .star-btn.on { color: var(--warn); font-weight: 700; }
+    .delta-up { color: var(--up); }
+    .delta-down { color: var(--down); }
+    .delta-flat { color: var(--muted); }
     @media print, (prefers-reduced-motion: no-preference) {
       body.exporting header,
       body.exporting .filter-bar,
@@ -85,6 +93,7 @@
         <span id="botBadge" class="text-xs px-2 py-1 rounded-full card">…</span>
         <span id="deployPill" class="text-xs px-2 py-1 rounded-full card">배포</span>
         <span id="memPill" class="text-xs px-2 py-1 rounded-full card tabular">MEM</span>
+        <span id="sessionPill" class="text-xs px-2 py-1 rounded-full card tabular" title="세션 남은 시간">세션</span>
       </div>
       <div class="flex items-center gap-2 text-xs sm:text-sm flex-wrap">
         <span id="asOf" class="tabular" style="color:var(--muted)">-</span>
@@ -165,6 +174,7 @@
             <span>뮤트 숨김</span>
           </label>
         </div>
+        <div id="watchRow" class="flex flex-wrap gap-1 mb-2 text-xs items-center"></div>
         <div id="tickerChips" class="flex flex-wrap gap-1 mb-2 text-xs"></div>
         <div id="feed" class="flex-1 overflow-y-auto space-y-2 max-h-[32rem]"><div class="skel h-16"></div><div class="skel h-16"></div></div>
       </div>
@@ -178,6 +188,7 @@
             <option value="pnl">PnL%</option>
             <option value="holding">보유일</option>
           </select>
+          <button id="posCsvBtn" type="button" class="text-xs px-2 py-2 rounded-lg card min-h-10 no-print">CSV</button>
         </div>
         <table class="w-full text-sm hidden md:table" id="posTable">
           <thead style="color:var(--muted)"><tr>
@@ -194,10 +205,19 @@
 
     <section class="grid grid-cols-2 lg:grid-cols-5 gap-3" id="analyticsCards">
       <div class="card pad"><div class="text-xs" style="color:var(--muted)">청산 건수</div><div id="aN" class="text-xl font-semibold tabular">-</div></div>
-      <div class="card pad"><div class="text-xs" style="color:var(--muted)">승률</div><div id="aWin" class="text-xl font-semibold tabular">-</div></div>
-      <div class="card pad"><div class="text-xs" style="color:var(--muted)">기대값%</div><div id="aExp" class="text-xl font-semibold tabular">-</div></div>
-      <div class="card pad"><div class="text-xs" style="color:var(--muted)">MDD</div><div id="aMdd" class="text-xl font-semibold tabular">-</div></div>
-      <div class="card pad col-span-2 lg:col-span-1"><div class="text-xs" style="color:var(--muted)">연속 승/패</div><div id="aStreak" class="text-xl font-semibold tabular">-</div></div>
+      <div class="card pad"><div class="text-xs" style="color:var(--muted)">승률</div><div id="aWin" class="text-xl font-semibold tabular">-</div><div id="dWin" class="text-[10px] tabular delta-flat">-</div></div>
+      <div class="card pad"><div class="text-xs" style="color:var(--muted)">기대값%</div><div id="aExp" class="text-xl font-semibold tabular">-</div><div id="dExp" class="text-[10px] tabular delta-flat">-</div></div>
+      <div class="card pad"><div class="text-xs" style="color:var(--muted)">MDD</div><div id="aMdd" class="text-xl font-semibold tabular">-</div><div id="dMdd" class="text-[10px] tabular delta-flat">-</div></div>
+      <div class="card pad col-span-2 lg:col-span-1">
+        <div class="flex items-center justify-between gap-1">
+          <div class="text-xs" style="color:var(--muted)">연속 승/패</div>
+          <label class="text-[10px] inline-flex items-center gap-1 no-print">
+            <input id="compareToggle" type="checkbox" class="rounded w-3.5 h-3.5" />
+            <span>7↔30</span>
+          </label>
+        </div>
+        <div id="aStreak" class="text-xl font-semibold tabular">-</div>
+      </div>
     </section>
 
     <details class="section card pad" id="secStrategy" open>
@@ -229,6 +249,14 @@
       <div id="guardBoard" class="mt-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-sm"></div>
     </details>
 
+    <details class="section card pad" id="secErrors" open>
+      <summary class="flex items-center justify-between">
+        <h2 class="text-sm font-semibold">오류 클러스터 (24h)</h2>
+        <span class="text-xs" style="color:var(--muted)">ERROR titles</span>
+      </summary>
+      <div id="errorBoard" class="mt-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-sm"></div>
+    </details>
+
     <details class="section card pad" id="secCharts" open>
       <summary class="flex items-center justify-between mb-2">
         <h2 class="text-sm font-semibold">차트</h2>
@@ -252,17 +280,22 @@
       {id:'SCHEDULE', label:'스케줄/추천'}, {id:'DEPLOY', label:'배포/오류'},
     ];
     const MUTE_OPTS = ['DEPLOY','ERROR','SCHEDULE','BRIEFING','INFO'];
+    const SESSION_MAX_AGE = {{ session_max_age | default(43200) }};
+    const DASH_USER = {{ username | tojson }};
     let activeCat = '', analyticsDays = 30, pinnedOnly = false, lastEventTs = '', pnlChart, guardChart, es = null;
     let posCache = null, posSource = 'all', posRisk = 'all', posSort = 'risk', tickerFilter = '';
     let feedCache = [], strategyCache = [], strategySort = {key:'n', dir:-1};
-    let eventStatsTimer = null;
+    let analyticsCache = {}, compareAbort = null, lastAsOfText = '';
     const PIN_KEY = 'dash-pins-v1', VISIT_KEY = 'dash-last-visit';
     const DENSITY_KEY = 'dash-density', COLLAPSE_KEY = 'dash-collapse-v1';
     const MUTE_KEY = 'dash-mute-cats-v1', HARD_HIDE_KEY = 'dash-mute-hard', SOUND_KEY = 'dash-sound';
+    const WATCH_KEY = 'dash-watch-v1', LOGIN_KEY = 'dash-login-at';
     const pins = new Set(JSON.parse(localStorage.getItem(PIN_KEY) || '[]'));
     const mutedCats = new Set(JSON.parse(localStorage.getItem(MUTE_KEY) || '["DEPLOY"]'));
+    const watchSet = new Set(JSON.parse(localStorage.getItem(WATCH_KEY) || '[]'));
     const lastVisit = localStorage.getItem(VISIT_KEY) || '';
     localStorage.setItem(VISIT_KEY, new Date().toISOString());
+    if (!localStorage.getItem(LOGIN_KEY)) localStorage.setItem(LOGIN_KEY, new Date().toISOString());
 
     function cssVar(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
     function applyTheme(){ document.documentElement.classList.toggle('dark', localStorage.getItem('dash-theme')==='dark'); }
@@ -294,7 +327,7 @@
     function restoreCollapse(){
       let st = {};
       try { st = JSON.parse(localStorage.getItem(COLLAPSE_KEY) || '{}'); } catch(_){}
-      [['secSchedule','schedule'],['secGuards','guards'],['secCharts','charts'],['secAging','aging'],['secStrategy','strategy']].forEach(([id,key])=>{
+      [['secSchedule','schedule'],['secGuards','guards'],['secCharts','charts'],['secAging','aging'],['secStrategy','strategy'],['secErrors','errors']].forEach(([id,key])=>{
         const el = document.getElementById(id);
         if (!el) return;
         if (st[key] === false) el.open = false;
@@ -315,6 +348,48 @@
       clearTimeout(toast._tm); toast._tm = setTimeout(()=>t.classList.remove('show'), 2800);
     }
     document.getElementById('helpBtn').onclick = () => toast('단축키: / 검색 · t 테마 · e 내보내기 · ? 도움말');
+
+    function saveWatch(){ localStorage.setItem(WATCH_KEY, JSON.stringify([...watchSet].slice(0,20))); }
+    function toggleWatch(code){
+      if (!code) return;
+      if (watchSet.has(code)) watchSet.delete(code);
+      else {
+        if (watchSet.size >= 20) { const first=[...watchSet][0]; if(first) watchSet.delete(first); }
+        watchSet.add(code);
+      }
+      saveWatch(); renderWatchRow(); loadTickers(); refreshActiveFilters();
+    }
+    function renderWatchRow(){
+      const box = document.getElementById('watchRow'); if (!box) return;
+      box.innerHTML = '<span style="color:var(--muted)">관심</span>';
+      if (!watchSet.size){
+        const empty = document.createElement('span');
+        empty.style.color = 'var(--muted)'; empty.textContent = '없음 · 종목칩 ★로 추가';
+        box.appendChild(empty); return;
+      }
+      [...watchSet].forEach(code => {
+        const b = document.createElement('button');
+        b.type='button'; b.className='chip text-[10px] px-2 py-1 rounded card tabular' + (tickerFilter===code?' on':'');
+        b.textContent = '★ '+code;
+        b.onclick = ()=> setTickerFilter(code);
+        const x = document.createElement('button');
+        x.type='button'; x.className='star-btn on text-[10px] px-1'; x.textContent='×';
+        x.onclick = (e)=>{ e.stopPropagation(); toggleWatch(code); };
+        b.appendChild(x); box.appendChild(b);
+      });
+    }
+
+    function refreshSessionPill(){
+      const loginAt = Date.parse(localStorage.getItem(LOGIN_KEY) || '') || Date.now();
+      const remain = Math.max(0, SESSION_MAX_AGE*1000 - (Date.now() - loginAt));
+      const h = Math.floor(remain/3600000), m = Math.floor((remain%3600000)/60000);
+      const el = document.getElementById('sessionPill');
+      el.textContent = `세션 ${h}:${String(m).padStart(2,'0')} · ${DASH_USER||''}`;
+      if (remain < 30*60*1000) el.style.border = '1px solid var(--warn)';
+      else el.style.border = '';
+    }
+    setInterval(refreshSessionPill, 30000);
+    refreshSessionPill();
 
     function beepSoft(){
       if (localStorage.getItem(SOUND_KEY) !== '1') return;
@@ -413,6 +488,7 @@
       const bits = [];
       if (activeCat) bits.push('분류:'+activeCat);
       if (tickerFilter) bits.push('종목:'+tickerFilter);
+      if (watchSet.size) bits.push('관심:'+watchSet.size);
       if (pinnedOnly) bits.push('핀만');
       if (posSource !== 'all') bits.push('소스:'+posSource);
       if (posRisk !== 'all') bits.push('위험:'+posRisk);
@@ -483,14 +559,22 @@
       clear.onclick = ()=>setTickerFilter('');
       box.appendChild(clear);
       (rows||[]).slice(0,12).forEach(t => {
+        const wrap = document.createElement('span');
+        wrap.className = 'inline-flex items-center gap-0.5';
+        const star = document.createElement('button');
+        star.type='button'; star.className='star-btn text-[11px] px-1 rounded card' + (watchSet.has(t.code)?' on':'');
+        star.textContent = watchSet.has(t.code) ? '★' : '☆';
+        star.title = '관심 토글';
+        star.onclick = (e)=>{ e.stopPropagation(); toggleWatch(t.code); };
         const b = document.createElement('button');
         b.type='button';
         b.className='chip text-[10px] px-2 py-1 rounded card tabular';
         if (tickerFilter === t.code) b.classList.add('on');
         b.textContent = `${t.code} ·${t.total} (B${t.BUY}/S${t.SELL}/T${t.STOP})`;
         b.onclick = ()=>setTickerFilter(t.code);
-        box.appendChild(b);
+        wrap.appendChild(star); wrap.appendChild(b); box.appendChild(wrap);
       });
+      renderWatchRow();
     }
 
     function renderFeed(events, flashNew){
@@ -569,6 +653,29 @@
       toast(`이벤트 ${payload.length}건 내보내기 완료`);
     }
     document.getElementById('exportBtn').onclick = exportFeed;
+
+    function exportPositionsCsv(){
+      const list = filterPositions((posCache&&posCache.positions)||[]);
+      const header = ['code','name','source','status','pnl_pct','risk_level','holding_days','entry_price','hard_stop','tp1','mark_price'];
+      const lines = [header.join(',')];
+      list.forEach(p => {
+        lines.push(header.map(k => {
+          const v = p[k];
+          const s = v==null ? '' : String(v);
+          return /[",\n]/.test(s) ? '"'+s.replace(/"/g,'""')+'"' : s;
+        }).join(','));
+      });
+      const stamp = new Date().toISOString().slice(0,19).replace(/[:T]/g,'-');
+      const blob = new Blob([lines.join('\n')], {type:'text/csv;charset=utf-8'});
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `dashboard-positions-${stamp}.csv`;
+      document.body.classList.add('exporting');
+      a.click();
+      setTimeout(()=>{ document.body.classList.remove('exporting'); URL.revokeObjectURL(a.href); }, 500);
+      toast(`포지션 ${list.length}건 CSV 내보내기`);
+    }
+    document.getElementById('posCsvBtn').onclick = exportPositionsCsv;
 
     function rangeBar(p){
       const hard=Number(p.hard_stop||0), entry=Number(p.entry_price||0), mark=Number(p.mark_price||p.last_price||0), tp=Number(p.tp1||0);
@@ -724,7 +831,13 @@
       dep.style.background = (d.last_deploy_category==='ERROR')
         ? 'color-mix(in srgb, var(--crit) 25%, transparent)'
         : 'color-mix(in srgb, var(--ok) 18%, transparent)';
-      document.getElementById('asOf').textContent = (d.as_of||'').replace('T',' ').slice(0,19);
+      const asOfText = (d.as_of||'').replace('T',' ').slice(0,19);
+      const asOfEl = document.getElementById('asOf');
+      asOfEl.textContent = asOfText;
+      if (asOfText && asOfText !== lastAsOfText){
+        asOfEl.classList.remove('asof-pulse'); void asOfEl.offsetWidth; asOfEl.classList.add('asof-pulse');
+        lastAsOfText = asOfText;
+      }
       document.getElementById('kpiStops').textContent = `${d.active_stop_count??0} · ${d.gap_waiting||0}/${d.deferred_count||0}`;
       document.getElementById('kpiTrades').textContent = `${d.buys_today||0} / ${d.sells_today||0}`;
       document.getElementById('kpiRisk').textContent = `${d.risk_critical||0} / ${d.risk_warn||0}`;
@@ -806,10 +919,54 @@
         `B${t.BUY||0} S${t.SELL||0} T${t.STOP||0} E${t.ERROR||0}`;
     }
 
+    function renderErrorBoard(titles){
+      const box = document.getElementById('errorBoard'); if (!box) return;
+      box.innerHTML = '';
+      if (!(titles||[]).length){
+        box.innerHTML = '<p class="text-xs" style="color:var(--muted)">최근 24시간 ERROR 없음</p>';
+        return;
+      }
+      titles.slice(0,8).forEach(g => {
+        const el = document.createElement('div');
+        el.className = 'card pad';
+        el.innerHTML = `<div class="font-medium text-sm truncate" title="${g.title||''}">${g.title||''}</div>
+          <div class="text-xs tabular mt-1" style="color:var(--muted)">${g.count||0}건</div>`;
+        box.appendChild(el);
+      });
+    }
+
     async function loadEventStats(){
       const d = await jget('/api/event_stats?hours=24');
       renderSpark(d);
+      renderErrorBoard(d.error_titles||[]);
     }
+
+    function normWin(v){ if (v==null) return null; const n=Number(v); return n<=1?n*100:n; }
+    function setDelta(elId, cur, base, higherBetter){
+      const el = document.getElementById(elId); if (!el) return;
+      if (cur==null || base==null){ el.textContent='7↔30 -'; el.className='text-[10px] tabular delta-flat'; return; }
+      const diff = Number(cur) - Number(base);
+      const good = higherBetter ? diff > 0 : diff < 0;
+      const bad = higherBetter ? diff < 0 : diff > 0;
+      el.textContent = `Δ7 ${diff>0?'+':''}${diff.toFixed(1)}`;
+      el.className = 'text-[10px] tabular ' + (good?'delta-up':bad?'delta-down':'delta-flat');
+    }
+
+    async function loadCompare(){
+      if (!document.getElementById('compareToggle').checked){
+        ['dWin','dExp','dMdd'].forEach(id=>{ const el=document.getElementById(id); if(el){ el.textContent='-'; el.className='text-[10px] tabular delta-flat'; }});
+        return;
+      }
+      try {
+        if (!analyticsCache[7]) analyticsCache[7] = await jget('/api/analytics?days=7');
+        if (!analyticsCache[30]) analyticsCache[30] = await jget('/api/analytics?days=30');
+        const a7 = analyticsCache[7], a30 = analyticsCache[30];
+        setDelta('dWin', normWin(a7.win_rate), normWin(a30.win_rate), true);
+        setDelta('dExp', a7.expectancy, a30.expectancy, true);
+        setDelta('dMdd', a7.max_drawdown_pct, a30.max_drawdown_pct, false);
+      } catch(e){ toast('비교 로드 실패'); }
+    }
+    document.getElementById('compareToggle').onchange = ()=>{ clearTimeout(loadCompare._t); loadCompare._t=setTimeout(loadCompare, 200); };
 
     function renderGuardBoard(skips){
       const box = document.getElementById('guardBoard'); box.innerHTML='';
@@ -829,6 +986,7 @@
     let analyticsTimer=null;
     async function loadAnalytics(){
       const d = await jget('/api/analytics?days='+analyticsDays);
+      analyticsCache[analyticsDays] = d;
       document.getElementById('aN').textContent = d.n_trips ?? 0;
       document.getElementById('aWin').textContent = fmtWin(d.win_rate);
       document.getElementById('aExp').textContent = d.expectancy==null?'-':Number(d.expectancy).toFixed(2)+'%';
@@ -912,6 +1070,7 @@
 
     async function boot(){
       await Promise.all([loadOverview(), loadEvents(true), loadPositions(), loadSchedule(), loadAnalytics(), loadTickers(), loadEventStats()]);
+      renderWatchRow();
       refreshActiveFilters();
       connectSSE();
       setInterval(()=>{ loadOverview(); loadPositions(); if(!document.getElementById('sseToggle').checked) loadEvents(false); }, 15000);

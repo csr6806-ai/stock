@@ -805,6 +805,7 @@ def load_event_stats(*, hours: int = 24) -> dict:
                 }
             )
         cutoff_iso = start.isoformat(timespec="seconds")
+        error_counts: dict[str, int] = {}
         for ev in load_dashboard_events(limit=800):
             ts = str(ev.get("ts") or "")
             if not ts or ts < cutoff_iso[:19]:
@@ -828,7 +829,14 @@ def load_event_stats(*, hours: int = 24) -> dict:
             key = cat if cat in ("BUY", "SELL", "STOP", "ERROR") else "OTHER"
             buckets[idx][key] += 1
             buckets[idx]["total"] += 1
+            if cat == "ERROR":
+                title = str(ev.get("title") or "ERROR")[:80]
+                error_counts[title] = error_counts.get(title, 0) + 1
 
+        error_titles = [
+            {"title": k, "count": v}
+            for k, v in sorted(error_counts.items(), key=lambda x: -x[1])[:8]
+        ]
         payload = {
             "hours": hours,
             "buckets": buckets,
@@ -836,6 +844,7 @@ def load_event_stats(*, hours: int = 24) -> dict:
                 k: sum(b[k] for b in buckets)
                 for k in ("BUY", "SELL", "STOP", "ERROR", "OTHER", "total")
             },
+            "error_titles": error_titles,
             "as_of": now.isoformat(timespec="seconds"),
             "data_warning": "",
             "cached": False,
@@ -849,6 +858,7 @@ def load_event_stats(*, hours: int = 24) -> dict:
                 "hours": hours,
                 "buckets": [],
                 "totals": {"BUY": 0, "SELL": 0, "STOP": 0, "ERROR": 0, "OTHER": 0, "total": 0},
+                "error_titles": [],
                 "as_of": datetime.now(_KST).isoformat(timespec="seconds"),
                 "data_warning": f"event_stats:{type(exc).__name__}",
             }
