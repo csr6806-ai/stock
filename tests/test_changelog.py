@@ -65,6 +65,9 @@ class RecordTest(_Project):
         self.assertEqual([e.kind for e in entries], [cl.KIND_HISTORY, cl.KIND_BASELINE, cl.KIND_MANUAL])
         self.assertEqual(cl.summary_line(entries[0]), "#1 10/14 10:00 [과거 작업] 영웅문 관심그룹 조회")
         self.assertTrue(cl.summary_line(entries[2]).endswith("[수정] A 변경 · 파일 1개 (+1/-1)"))
+        brief = cl.summary_line(entries[0], brief=True)
+        self.assertIn("watch groups", brief)
+        self.assertTrue(brief.startswith("#1 10/14 10:00"))
         detail = "\n".join(cl.detail_lines(entries[2]))
         self.assertIn(" - [수정] trading/a.py (+1/-1)", detail)
         self.assertIn("> 코드 diff: 변경이력 diff 3", detail)
@@ -94,10 +97,11 @@ class CommandTest(_Project):
         with mock.patch.object(cl, "BASE_DIR", self.base), mock.patch.object(cl, "ROOT", self.root):
             self.record()
             (self.root / "trading" / "a.py").write_text("A = 5\n", encoding="utf-8")
-            self.record("A 수정", kind=cl.KIND_MANUAL)
+            self.record("A 수정", summary="A 값을 5로 맞춤", details=["테스트용"], kind=cl.KIND_MANUAL)
             listing = changelog_cmd.handle_changelog("변경이력")
             self.assertIn("[변경 이력] 최근 2건 / 전체 2건", listing)
             self.assertLess(listing.index("#2"), listing.index("#1"))  # 최신 순
+            self.assertIn("A 값을 5로 맞춤", listing)
             self.assertIn("[변경 이력 #2] A 수정", changelog_cmd.handle_changelog("/changelog 2"))
             with mock.patch.object(changelog_cmd, "send_document") as send:
                 reply = changelog_cmd.handle_changelog("변경이력 diff 2")
