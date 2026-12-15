@@ -36,6 +36,7 @@ def record_ops_event(
         with _lock:
             with EVENTS_PATH.open("a", encoding="utf-8") as f:
                 f.write(line)
+        record_dashboard_from_ops(row["source"], row["message"], level=row["level"])
     except OSError:
         pass
 
@@ -73,3 +74,19 @@ def load_ops_events(*, days: int = 7, max_items: int = 40) -> list[dict]:
             }
         )
     return out[-max_items:]
+
+
+def record_dashboard_from_ops(source: str, message: str, *, level: str = "error") -> None:
+    """ops 이벤트를 대시보드 JSONL에도 미러 (실패 무시)."""
+    try:
+        from utils.dashboard_events import record_dashboard_event
+
+        cat = "ERROR" if str(level).lower() in ("error", "critical", "fail") else "INFO"
+        record_dashboard_event(
+            message,
+            category=cat,
+            title=f"ops:{source}",
+            source=f"ops:{source}",
+        )
+    except Exception:
+        pass

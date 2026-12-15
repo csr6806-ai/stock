@@ -45,3 +45,9 @@ kis_real_acnt_prdt_cd = "01"
 kis_paper_cano = ""
 kis_paper_acnt_prdt_cd = "01"
 kis_hts_id = ""
+
+# --- Public web dashboard (optional; prefer /etc/ai-stock-dashboard.env on Oracle) ---
+# Generate: python -c "from dashboard.auth import hash_password; print(hash_password('YOUR_PASSWORD'))"
+dashboard_username = ""
+dashboard_password_hash = ""  # pbkdf2_sha256$...
+dashboard_secret_key = ""     # openssl rand -hex 32

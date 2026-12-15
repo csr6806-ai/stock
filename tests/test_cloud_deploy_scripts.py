@@ -55,6 +55,8 @@ class CloudDeployScriptsTest(unittest.TestCase):
         self.assertIn('chmod +x "${ROOT}/scripts/"*.sh', text)
         # mode-only local dirt must not block ff-only pull
         self.assertIn("git checkout -- scripts/", text)
+        self.assertIn("ai-stock-dashboard", text)
+        self.assertIn("dashboard/", text)
 
     def test_deploy_ps1(self) -> None:
         text = DEPLOY_PS1.read_text(encoding="utf-8")

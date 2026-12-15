@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="ko" class="h-full">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ai-stock 대시보드</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>tailwind.config = { darkMode: 'class' };</script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    .tabular { font-variant-numeric: tabular-nums; }
+    .up { color: #ef4444; }
+    .down { color: #2563eb; }
+    .mono-feed { white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.45; }
+  </style>
+</head>
+<body class="min-h-full bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+  <header class="sticky top-0 z-20 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur">
+    <div class="max-w-7xl mx-auto px-3 sm:px-4 py-2.5 flex flex-wrap items-center gap-2 justify-between">
+      <div class="flex items-center gap-2">
+        <span class="font-semibold tracking-tight">ai-stock</span>
+        <span id="botBadge" class="text-xs px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800">…</span>
+        <span id="memPill" class="text-xs px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 tabular">MEM</span>
+      </div>
+      <div class="flex items-center gap-2 text-xs sm:text-sm">
+        <span id="asOf" class="text-slate-500 tabular">-</span>
+        <label class="inline-flex items-center gap-1 cursor-pointer">
+          <input id="sseToggle" type="checkbox" checked class="rounded" />
+          <span>SSE</span>
+        </label>
+        <button id="themeBtn" type="button" class="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700">테마</button>
+        <form method="post" action="/logout"><button class="px-2 py-1 rounded-lg bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900">로그아웃</button></form>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-3 sm:px-4 py-4 space-y-4">
+    <section class="grid grid-cols-2 lg:grid-cols-4 gap-3" id="kpiRow">
+      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+        <div class="text-xs text-slate-500">스탑 감시</div>
+        <div id="kpiStops" class="text-2xl font-semibold tabular">0</div>
+      </div>
+      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+        <div class="text-xs text-slate-500">오늘 매수 / 매도</div>
+        <div id="kpiTrades" class="text-2xl font-semibold tabular">0 / 0</div>
+      </div>
+      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+        <div class="text-xs text-slate-500">가드 차단·스킵</div>
+        <div id="kpiGuards" class="text-2xl font-semibold tabular">0</div>
+      </div>
+      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+        <div class="text-xs text-slate-500">최근 브리핑</div>
+        <div id="kpiBrief" class="text-sm font-medium truncate">-</div>
+      </div>
+    </section>
+
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-col min-h-[28rem]">
+        <div class="flex flex-wrap gap-2 items-center mb-2">
+          <div id="catPills" class="flex flex-wrap gap-1"></div>
+          <input id="searchBox" placeholder="검색" class="ml-auto text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1 w-36" />
+        </div>
+        <div id="feed" class="flex-1 overflow-y-auto space-y-2 max-h-[32rem]"></div>
+      </div>
+      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 overflow-x-auto">
+        <h2 class="text-sm font-semibold mb-2">감시 포지션 · 손절/익절</h2>
+        <table class="w-full text-sm">
+          <thead class="text-left text-slate-500">
+            <tr>
+              <th class="py-1 pr-2">종목</th>
+              <th class="py-1 pr-2">PnL%</th>
+              <th class="py-1">구간</th>
+            </tr>
+          </thead>
+          <tbody id="posBody" class="tabular"></tbody>
+        </table>
+        <p id="posWarn" class="text-xs text-amber-600 mt-2 hidden"></p>
+      </div>
+    </section>
+
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+        <h2 class="text-sm font-semibold mb-2">일별·누적 손익</h2>
+        <canvas id="pnlChart" height="140"></canvas>
+      </div>
+      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+        <h2 class="text-sm font-semibold mb-2">청산·가드 사유</h2>
+        <canvas id="guardChart" height="140"></canvas>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const CATS = [
+      {id:'', label:'전체'},
+      {id:'BUY', label:'매수'},
+      {id:'SELL', label:'매도/손절'},
+      {id:'SCHEDULE', label:'스케줄/추천'},
+      {id:'DEPLOY', label:'배포/오류'},
+    ];
+    let activeCat = '';
+    let pnlChart, guardChart;
+    let es = null;
+
+    function applyTheme() {
+      const dark = localStorage.getItem('dash-theme') === 'dark';
+      document.documentElement.classList.toggle('dark', dark);
+    }
+    document.getElementById('themeBtn').onclick = () => {
+      const next = localStorage.getItem('dash-theme') === 'dark' ? 'light' : 'dark';
+      localStorage.setItem('dash-theme', next);
+      applyTheme();
+    };
+    applyTheme();
+
+    const pills = document.getElementById('catPills');
+    CATS.forEach(c => {
+      const b = document.createElement('button');
+      b.textContent = c.label;
+      b.className = 'text-xs px-2 py-1 rounded-full border border-slate-300 dark:border-slate-700';
+      b.dataset.cat = c.id;
+      b.onclick = () => { activeCat = c.id; refreshPills(); loadEvents(); };
+      pills.appendChild(b);
+    });
+    function refreshPills() {
+      [...pills.children].forEach(b => {
+        const on = b.dataset.cat === activeCat;
+        b.className = 'text-xs px-2 py-1 rounded-full border ' + (on
+          ? 'bg-sky-600 text-white border-sky-600'
+          : 'border-slate-300 dark:border-slate-700');
+      });
+    }
+    refreshPills();
+
+    function pnlClass(v) {
+      if (v == null || Number.isNaN(v)) return '';
+      return v > 0 ? 'up' : (v < 0 ? 'down' : '');
+    }
+
+    async function jget(url) {
+      const r = await fetch(url, {credentials:'same-origin'});
+      if (r.status === 401) { location.href = '/login'; throw new Error('401'); }
+      if (r.status === 429) throw new Error('429');
+      return r.json();
+    }
+
+    function renderFeed(events) {
+      const box = document.getElementById('feed');
+      box.innerHTML = '';
+      (events || []).forEach(ev => {
+        const card = document.createElement('details');
+        card.className = 'rounded-lg border border-slate-200 dark:border-slate-800 p-2';
+        const sum = document.createElement('summary');
+        sum.className = 'cursor-pointer text-sm';
+        sum.innerHTML = `<span class="text-slate-500 tabular">${(ev.ts||'').slice(11,19)}</span>
+          <span class="ml-2 text-xs px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800">${ev.category||''}</span>
+          <span class="ml-2 font-medium">${ev.title||''}</span>`;
+        const pre = document.createElement('div');
+        pre.className = 'mono-feed mt-2 text-slate-700 dark:text-slate-300';
+        pre.textContent = ev.body || '';
+        card.appendChild(sum); card.appendChild(pre); box.appendChild(card);
+      });
+      if (!(events||[]).length) box.innerHTML = '<p class="text-sm text-slate-500">이벤트 없음</p>';
+    }
+
+    function renderPositions(data) {
+      const body = document.getElementById('posBody');
+      body.innerHTML = '';
+      (data.positions||[]).forEach(p => {
+        const tr = document.createElement('tr');
+        tr.className = 'border-t border-slate-100 dark:border-slate-800';
+        const hard = Number(p.hard_stop||0), entry = Number(p.entry_price||0), last = Number(p.last_price||0);
+        const tp = Number(p.tp1||0) || Number(p.trail_floor||0) || entry;
+        const lo = Math.min(hard||entry, entry, last||entry);
+        const hi = Math.max(tp||entry, entry, last||entry) || 1;
+        const pct = Math.max(0, Math.min(100, ((last-lo)/(hi-lo||1))*100));
+        tr.innerHTML = `<td class="py-2 pr-2 align-top">
+            <div class="font-medium">${p.name||''} <span class="text-slate-500">${p.code||''}</span></div>
+            <div class="text-xs text-slate-500">${p.source||''} · ${p.status||''}</div>
+          </td>
+          <td class="py-2 pr-2 align-top ${pnlClass(p.pnl_pct)}">${p.pnl_pct==null?'-':p.pnl_pct.toFixed(2)+'%'}</td>
+          <td class="py-2 align-top min-w-[9rem]">
+            <div class="h-2 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden"><div style="width:${pct}%" class="h-full bg-sky-500"></div></div>
+            <div class="text-[10px] text-slate-500 mt-1">H${hard||'-'} · E${entry||'-'} · L${last||'-'} · TP${p.tp1||'-'}</div>
+          </td>`;
+        body.appendChild(tr);
+      });
+      const w = document.getElementById('posWarn');
+      if (data.data_warning) { w.textContent = data.data_warning; w.classList.remove('hidden'); }
+      else w.classList.add('hidden');
+    }
+
+    async function loadOverview() {
+      const d = await jget('/api/overview');
+      const active = (d.bot&&d.bot.active)||'unknown';
+      const badge = document.getElementById('botBadge');
+      badge.textContent = active === 'active' ? 'RUNNING' : 'STOPPED';
+      badge.className = 'text-xs px-2 py-0.5 rounded-full ' + (active==='active'
+        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+        : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300');
+      const m = d.memory||{};
+      document.getElementById('memPill').textContent = `RAM ${m.mem_available_mb||0}/${m.mem_total_mb||0}MB`;
+      document.getElementById('asOf').textContent = (d.as_of||'').replace('T',' ').slice(0,19);
+      document.getElementById('kpiStops').textContent = d.active_stop_count ?? 0;
+      document.getElementById('kpiTrades').textContent = `${d.buys_today||0} / ${d.sells_today||0}`;
+      document.getElementById('kpiGuards').textContent = d.guard_blocks_today ?? 0;
+      document.getElementById('kpiBrief').textContent = d.latest_briefing || '-';
+    }
+
+    async function loadEvents() {
+      const q = document.getElementById('searchBox').value.trim();
+      const u = new URL('/api/events', location.origin);
+      if (activeCat) u.searchParams.set('category', activeCat);
+      if (q) u.searchParams.set('q', q);
+      u.searchParams.set('limit', '80');
+      const d = await jget(u);
+      renderFeed(d.events||[]);
+    }
+
+    async function loadPositions() {
+      renderPositions(await jget('/api/positions'));
+    }
+
+    async function loadAnalytics() {
+      const d = await jget('/api/analytics?days=30');
+      const labels = (d.daily_pnl||[]).map(x=>x.date.slice(5));
+      const cum = (d.daily_pnl||[]).map(x=>x.cum_pnl);
+      const day = (d.daily_pnl||[]).map(x=>x.pnl);
+      if (pnlChart) pnlChart.destroy();
+      pnlChart = new Chart(document.getElementById('pnlChart'), {
+        type: 'line',
+        data: { labels, datasets: [
+          {label:'누적', data:cum, borderColor:'#0ea5e9', tension:.25, yAxisID:'y'},
+          {label:'일별', data:day, borderColor:'#94a3b8', tension:.25, yAxisID:'y1', borderDash:[4,4]},
+        ]},
+        options: {responsive:true, plugins:{legend:{labels:{boxWidth:10}}}, scales:{
+          y:{position:'left'}, y1:{position:'right', grid:{drawOnChartArea:false}}
+        }}
+      });
+      const reasons = d.guard_reasons||[];
+      if (guardChart) guardChart.destroy();
+      guardChart = new Chart(document.getElementById('guardChart'), {
+        type: 'bar',
+        data: { labels: reasons.map(r=> (r.reason||'').slice(0,18)), datasets:[{
+          label:'건수', data: reasons.map(r=>r.count), backgroundColor:'#64748b'
+        }]},
+        options: {indexAxis:'y', plugins:{legend:{display:false}}}
+      });
+    }
+
+    function connectSSE() {
+      if (es) { es.close(); es = null; }
+      if (!document.getElementById('sseToggle').checked) return;
+      es = new EventSource('/api/events/stream');
+      es.addEventListener('events', () => { loadEvents(); loadOverview(); });
+      es.onerror = () => {};
+    }
+    document.getElementById('sseToggle').onchange = connectSSE;
+    document.getElementById('searchBox').onkeydown = (e) => { if (e.key==='Enter') loadEvents(); };
+
+    async function boot() {
+      await Promise.all([loadOverview(), loadEvents(), loadPositions(), loadAnalytics()]);
+      connectSSE();
+      setInterval(() => { loadOverview(); if (!document.getElementById('sseToggle').checked) loadEvents(); }, 15000);
+    }
+    boot().catch(console.error);
+  </script>
+</body>
+</html>

@@ -234,6 +234,25 @@ if ! service_active; then
   rollback "$PREV_COMMIT" "service not active after restart"
 fi
 
+# Dashboard: validate + restart only when dashboard/ (or its deps) changed
+DASH_SERVICE="ai-stock-dashboard"
+if echo "$CHANGED" | grep -E '^(dashboard/|utils/dashboard_events\.py|requirements\.txt)' >/dev/null 2>&1; then
+  log "dashboard paths changed — validate + restart ${DASH_SERVICE} (if installed)"
+  if [[ -d "${ROOT}/dashboard" ]]; then
+    mapfile -t DASH_PY < <(echo "$CHANGED" | grep -E '^dashboard/.*\.py$' || true)
+    if [[ ${#DASH_PY[@]} -gt 0 ]]; then
+      "$PYTHON" -m py_compile "${DASH_PY[@]}" || rollback "$PREV_COMMIT" "dashboard py_compile failed"
+    fi
+    if systemctl list-unit-files "${DASH_SERVICE}.service" 2>/dev/null | grep -q "${DASH_SERVICE}.service"; then
+      sudo systemctl restart "${DASH_SERVICE}.service" || log "[WARN] ${DASH_SERVICE} restart failed (non-fatal)"
+      sleep 2
+      systemctl is-active --quiet "${DASH_SERVICE}.service" && log "${DASH_SERVICE} active" || log "[WARN] ${DASH_SERVICE} not active"
+    else
+      log "${DASH_SERVICE}.service not installed — skip"
+    fi
+  fi
+fi
+
 SHORT="$(git rev-parse --short HEAD)"
 log "[OK] deployed ${SHORT} (was ${PREV_COMMIT:0:7}) restart=${RESTART_DETAIL}"
 DEPLOY_NOTIFY_SHORT="$SHORT"
