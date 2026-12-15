@@ -304,10 +304,18 @@ def _when(at: str) -> str:
 
 
 def _brief_body(e: Entry, max_len: int = 120) -> str:
-    """텔레그램 목록용 한 줄 변경 내용 (요약 → 없으면 첫 상세)."""
+    """텔레그램 목록용 한 줄 변경 내용 (요약 → 없으면 첫 상세 → 없으면 파일 요약)."""
     body = (e.summary or "").strip()
     if not body and e.details:
         body = str(e.details[0]).strip()
+    if not body and e.files:
+        parts = [
+            f"{f.path} (+{f.added}/-{f.removed})"
+            for f in e.files[:3]
+        ]
+        body = ", ".join(parts)
+        if len(e.files) > 3:
+            body += f" 외 {len(e.files) - 3}개"
     if not body:
         return ""
     if len(body) > max_len:
@@ -318,7 +326,7 @@ def _brief_body(e: Entry, max_len: int = 120) -> str:
 def summary_line(e: Entry, *, brief: bool = False, max_summary: int = 120) -> str:
     """'#12 10/20 22:54 [수정] 점수 상·하한 제거 · 파일 9개 (+120/-30)'.
 
-    brief=True 이면 다음 줄에 요약(없으면 첫 상세)을 간략히 붙인다.
+    brief=True 이면 다음 줄에 요약(없으면 첫 상세·파일)을 간략히 붙인다.
     """
     files = f" · 파일 {len(e.files)}개 (+{e.added}/-{e.removed})" if e.files else ""
     head = f"#{e.id} {_when(e.at)} [{KIND_LABELS.get(e.kind, e.kind)}] {e.title}{files}"
@@ -326,6 +334,61 @@ def summary_line(e: Entry, *, brief: bool = False, max_summary: int = 120) -> st
         return head
     body = _brief_body(e, max_summary)
     return f"{head}\n  {body}" if body else head
+
+
+def _patch_excerpt(e: Entry, base: Path | None = None, max_lines: int = 24) -> list[str]:
+    """unified diff 중 실제 +/- 내용 줄만 간략히 (헤더·@@ 제외)."""
+    path = patch_path(e, base)
+    if path is None:
+        return []
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    out: list[str] = []
+    for line in raw:
+        if not line or line.startswith(("+++", "---", "diff ", "index ", "@@")):
+            continue
+        if line[0] in "+-" and not line.startswith(("+++", "---")):
+            out.append(line)
+            if len(out) >= max_lines:
+                out.append("…")
+                break
+    return out
+
+
+def detect_notice_text(
+    e: Entry,
+    *,
+    base: Path | None = None,
+    max_files: int = 12,
+    max_diff_lines: int = 24,
+) -> str:
+    """재기동·scan 자동 감지 텔레그램용: 제목 + 변경 파일 + diff 요약."""
+    lines = [summary_line(e)]
+    body = (e.summary or "").strip()
+    if body:
+        lines.append(f"* 요약: {body}")
+    if e.details:
+        lines.append("* 상세")
+        lines += [f" - {d}" for d in e.details[:8]]
+    if e.files:
+        lines.append(f"* 변경 파일 {len(e.files)}개 (+{e.added}/-{e.removed}줄)")
+        for f in e.files[:max_files]:
+            lines.append(
+                f" - [{STATUS_LABELS.get(f.status, f.status)}] {f.path} (+{f.added}/-{f.removed})"
+            )
+        if len(e.files) > max_files:
+            lines.append(f" - … 외 {len(e.files) - max_files}개")
+    excerpt = _patch_excerpt(e, base=base, max_lines=max_diff_lines)
+    if excerpt:
+        lines.append("* 변경 내용")
+        lines += [f" {x}" for x in excerpt]
+    lines.append(f"> 상세: 변경이력 {e.id}")
+    text = "\n".join(lines)
+    if len(text) > 3500:
+        text = text[:3500] + "\n...(생략)"
+    return text
 
 
 def detail_lines(e: Entry, max_files: int = 40) -> list[str]:
