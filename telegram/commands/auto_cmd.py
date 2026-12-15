@@ -189,7 +189,7 @@ def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = Fa
     return (
         f"Auto Buy 시작 — {condition_labels(cond_seqs) if len(cond_seqs) > 1 else condition_label(cond_seqs[0])}"
         f" · 조건 {cond_seq} · 예산 {budget:,}원 (D+2 추정예수금 {deposit:,}원){warmup_note}\n"
-        "시황 게이트(소속 시장 Panic → 일반 매수 차단 · Bear 비중 50%"
+        "시황 게이트(소속 시장 Panic → 일반 매수 차단 · Bear는 계좌 주식비중·종목배정 완화 적용"
         f"{'' if cfg['panic_mode'] == 'block' else ' · Panic 시장은 패닉 추매 검토만 (panic mode ' + cfg['panic_mode'] + ')'}) → "
         f"recmtotal(수급55+차트25+섹터5+시황5+유동성5+재료5%{' + AI 뉴스' if news else ''}) 최대 {cfg['max_stocks']}종목 채점 → "
         f"{cfg['min_score']}점 이상 1순위부터 {MAX_STEP}분할 매수 (종목별 타겟 예산의 1/{MAX_STEP}씩, "
