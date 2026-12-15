@@ -34,6 +34,8 @@ class CloudDeployScriptsTest(unittest.TestCase):
         self.assertIn("git reset --hard", text)
         self.assertIn("--ff-only", text)
         self.assertIn("Rolled back", text)
+        self.assertIn("cloud_deploy_notify", text)
+        self.assertIn("notify_py success", text)
         # must not overwrite secrets via scp/rm of config.py
         self.assertNotRegex(text, r"\brm\b.*config/config\.py")
         self.assertNotRegex(text, r"\bscp\b.*config\.py")
