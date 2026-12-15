@@ -23,6 +23,8 @@ ROOT = Path(__file__).resolve().parent.parent
 REMOTE_URL = "https://github.com/csr6806-ai/stock.git"
 BRANCH = "main"
 PUSH_TIMEOUT_SEC = 180
+PULL_TIMEOUT_SEC = 120
+SKIP_STARTUP_PULL_ENV = "AI_STOCK_SKIP_STARTUP_PULL"
 SUCCESS_TEXT = "[OK] [Git Sync] 코드 변경 사항이 GitHub에 정상 업로드되었습니다."
 NO_CHANGES_TEXT = "수정된 파일이 없습니다."
 _GIT_FALLBACKS = (r"C:\Program Files\Git\cmd\git.exe", r"C:\Program Files (x86)\Git\cmd\git.exe")
@@ -56,6 +58,15 @@ class SyncResult:
     commit: str = ""
     files: list[str] = field(default_factory=list)
     pushed: bool = False
+
+
+@dataclass
+class PullResult:
+    ok: bool
+    updated: bool
+    message: str
+    before: str = ""
+    after: str = ""
 
 
 class GitError(RuntimeError):
@@ -285,3 +296,64 @@ def status_text() -> str:
     if len(files) > 15:
         lines.append(f" - … 외 {len(files) - 15}개")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 기동 시 최신 소스 pull (PC main.py 감독 프로세스)
+# ---------------------------------------------------------------------------
+
+
+def pull_latest_on_start(*, timeout: float = PULL_TIMEOUT_SEC) -> PullResult:
+    """origin/main 을 ff-only 로 가져와 최신 소스로 맞춘다. 실패해도 예외를 올리지 않는다.
+
+    AI_STOCK_SKIP_STARTUP_PULL=1 이면 생략. git 미설치·네트워크 오류·로컬 충돌 시
+    경고 메시지만 남기고 기존 로컬 코드로 기동을 이어가게 한다.
+    """
+    skip = os.environ.get(SKIP_STARTUP_PULL_ENV, "").strip().lower()
+    if skip in ("1", "true", "yes", "on"):
+        return PullResult(True, False, f"[startup-pull] 생략 ({SKIP_STARTUP_PULL_ENV})")
+    if not (ROOT / ".git").is_dir():
+        return PullResult(True, False, "[startup-pull] git 저장소 아님 — 생략")
+    try:
+        before = git("rev-parse", "--short", "HEAD", check=False).stdout.strip()
+        git("fetch", "origin", BRANCH, timeout=timeout)
+        remote = git("rev-parse", "--short", f"origin/{BRANCH}", check=False).stdout.strip()
+        if before and remote and before == remote:
+            return PullResult(True, False, f"[startup-pull] 이미 최신 ({before})", before, before)
+        proc = git("pull", "--ff-only", "origin", BRANCH, timeout=timeout, check=False)
+        after = git("rev-parse", "--short", "HEAD", check=False).stdout.strip() or before
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout).strip().replace("\n", " ")[:240]
+            return PullResult(
+                False,
+                False,
+                f"[startup-pull] 실패 — 로컬 코드로 기동 계속 ({err})",
+                before,
+                after,
+            )
+        if before and after and before != after:
+            subject = git(
+                "log", "-1", "--format=%s", check=False,
+            ).stdout.strip()
+            detail = f" ({subject})" if subject else ""
+            return PullResult(
+                True,
+                True,
+                f"[startup-pull] 갱신 {before} → {after}{detail}",
+                before,
+                after,
+            )
+        return PullResult(True, False, f"[startup-pull] 이미 최신 ({after or before})", before, after)
+    except GitError as exc:
+        return PullResult(False, False, f"[startup-pull] 실패 — 로컬 코드로 기동 계속 ({exc})")
+    except subprocess.TimeoutExpired:
+        return PullResult(False, False, "[startup-pull] 시간 초과 — 로컬 코드로 기동 계속")
+    except Exception as exc:  # noqa: BLE001 — 기동 차단 방지
+        return PullResult(False, False, f"[startup-pull] 예외 — 로컬 코드로 기동 계속 ({exc})")
+
+
+def print_startup_pull() -> PullResult:
+    """콘솔에 기동 pull 결과를 출력하고 반환한다."""
+    result = pull_latest_on_start()
+    print(result.message, flush=True)
+    return result

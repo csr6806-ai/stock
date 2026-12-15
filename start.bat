@@ -60,7 +60,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo [ai-stock] main.py 실행... ^(종료: Ctrl+C^)
+echo [ai-stock] main.py 실행... ^(기동 시 origin/main pull 후 시작 · 종료: Ctrl+C^)
 echo.
 
 "%VENV_PY%" main.py
