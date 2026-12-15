@@ -46,7 +46,8 @@ WorkingDirectory=${ROOT}
 Environment=TZ=Asia/Seoul
 Environment=PYTHONUNBUFFERED=1
 EnvironmentFile=-${ENV_FILE}
-ExecStart=${UVICORN} dashboard.app:app --host 127.0.0.1 --port 8000 --workers 1
+# python -m uvicorn via bash: avoids systemd 203/EXEC on venv binaries under home (SELinux)
+ExecStart=/bin/bash -c 'exec ${PYTHON} -m uvicorn dashboard.app:app --host 127.0.0.1 --port 8000 --workers 1'
 Restart=on-failure
 RestartSec=3
 Nice=5
@@ -99,6 +100,11 @@ server {
     }
 }
 EOF
+
+# SELinux: allow nginx → 127.0.0.1:8000 proxy
+if command -v setsebool >/dev/null 2>&1; then
+  sudo setsebool -P httpd_can_network_connect 1 || true
+fi
 
 sudo nginx -t
 sudo systemctl enable --now nginx
