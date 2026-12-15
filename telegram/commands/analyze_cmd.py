@@ -7,9 +7,17 @@ news 옵션(analyze {종목} news · anal news): AI 뉴스·공시 점수(±30)�
 
 from __future__ import annotations
 
-import threading
 from typing import Callable
 
+from telegram.analysis_gate import (  # noqa: F401 — 하위 호환 re-export
+    BUSY_MESSAGE,
+    analysis_lock,
+    clear_pending_analysis,
+    pending_analysis_names,
+    release_analysis_lock,
+    set_notify,
+    start_analysis,
+)
 from telegram.tel_send import send_html_blocks, send_message
 from trading.ai_news_analyzer import analyze_news
 from trading.kiwoom_tr_manager import FlowData, fetch_flow_data
@@ -17,6 +25,9 @@ from trading.smart_score import SmartScore, calculate_smart_score, pool_blocks, 
 from utils.helpers import login_host as _login_host
 from utils.stock_blacklist import normalize_stk_cd
 from utils.stock_lookup import lookup_stock_name, resolve_stk_cd
+
+# analyze_cmd 를 import 하는 경로에서도 handoff/실패 알림이 텔레그램으로 나가게 연결
+set_notify(send_message)
 
 START_MESSAGE = "데이터 조회를 시작합니다. 잠시만 기다려주세요..."
 NO_DATA_MESSAGE = "데이터를 불러올 수 없습니다."
@@ -29,23 +40,11 @@ USAGE = (
     "  analyze_pool(anal_pool) — 관심종목(보유 종목 + gdcrs 감시 종목) 전체 분석"
 )
 
-analysis_lock = threading.Lock()
-
 
 def _start_background(target: Callable[..., None], *args) -> str:
-    if not analysis_lock.acquire(blocking=False):
-        return "이미 분석이 진행 중입니다. 완료 후 다시 시도해 주세요."
-
-    def runner() -> None:
-        try:
-            target(*args)
-        except Exception as exc:
-            print(f"[analyze] 오류: {exc}", flush=True)
-            send_message(f"{NO_DATA_MESSAGE}\n(오류: {exc})")
-        finally:
-            analysis_lock.release()
-
-    threading.Thread(target=runner, name="analyze", daemon=True).start()
+    busy = start_analysis("analyze", lambda: target(*args))
+    if busy:
+        return busy
     return START_MESSAGE
 
 

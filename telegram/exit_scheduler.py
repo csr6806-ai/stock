@@ -56,7 +56,8 @@ def _run_sell_diagnosis(hhmm: str) -> None:
     cfg = get_event_driven()
     event_check = bool(cfg.get("enabled", True) and cfg.get("exit_on_sell_news", True))
     send_message(f"[정기 매도 진단 {hhmm}] 보유 종목 auto sell 진단을 시작합니다.")
-    reply = handle_auto_sell(None, event_check=event_check)
+    # 다른 분석(auto buy 등) 중이면 대기열에 넣고, 끝나면 바로 이어서 실행
+    reply = handle_auto_sell(None, event_check=event_check, defer_if_busy=True)
     if reply and not reply.startswith("Auto Sell 진단 시작"):
         send_message(reply)
 
@@ -76,7 +77,8 @@ def _run_auto_buy(hhmm: str) -> None:
     cmd = f"auto buy {budget} {cond}{news}".strip()
     print(f"[exit_scheduler] {hhmm} 정기 auto buy: {cmd}", flush=True)
     send_message(f"[정기 Auto Buy {hhmm}] {cmd} 실행을 시작합니다.")
-    reply = handle_auto(cmd)
+    # auto sell 등 다른 분석 중이면 스킵하지 않고 대기열 → 분석 종료 직후 이어서 실행
+    reply = handle_auto(cmd, defer_if_busy=True)
     if reply:
         send_message(reply)
 

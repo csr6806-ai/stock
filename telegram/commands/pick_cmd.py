@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import threading
 
-from telegram.commands.analyze_cmd import analysis_lock
+from telegram.analysis_gate import analysis_lock, release_analysis_lock, set_notify
 from telegram.tel_send import send_html_blocks, send_message
+
+set_notify(send_message)
 from trading.morning_pick import morning_blocks, run_morning
 from trading.nextday_pick import MAX_STOCKS, MarketClosedError, pick_blocks, run_pick
 from utils.condition_names import condition_label
@@ -48,7 +50,7 @@ def execute_pick(cond_seq: str, top_n: int, *, scheduled: bool = False) -> None:
         print(f"[pick] 오류: {exc}", flush=True)
         send_message(f"[pick] 내일의 매수 후보 생성 실패: {exc}")
     finally:
-        analysis_lock.release()
+        release_analysis_lock()
 
 
 def execute_morning(*, scheduled: bool = False) -> None:
@@ -71,7 +73,7 @@ def execute_morning(*, scheduled: bool = False) -> None:
         print(f"[morning] 오류: {exc}", flush=True)
         send_message(f"[morning] 오전 매수 후보 생성 실패: {exc}")
     finally:
-        analysis_lock.release()
+        release_analysis_lock()
 
 
 def _status() -> str:
