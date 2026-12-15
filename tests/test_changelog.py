@@ -71,6 +71,12 @@ class RecordTest(_Project):
         detail = "\n".join(cl.detail_lines(entries[2]))
         self.assertIn(" - [수정] trading/a.py (+1/-1)", detail)
         self.assertIn("> 코드 diff: 변경이력 diff 3", detail)
+        notice = cl.detect_notice_text(entries[2], base=self.base)
+        self.assertIn("trading/a.py", notice)
+        self.assertIn("* 변경 내용", notice)
+        self.assertIn("> 상세: 변경이력 3", notice)
+        auto_brief = cl.summary_line(entries[2], brief=True)
+        self.assertIn("trading/a.py", auto_brief)
 
 
 class BriefingTest(_Project):

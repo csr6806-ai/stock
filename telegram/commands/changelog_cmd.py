@@ -75,11 +75,10 @@ def _scan_job() -> None:
     except Exception as exc:
         send_message(f"[변경이력] 감지 실패: {exc}")
         return
-    send_message(
-        changelog.summary_line(entry, brief=True)
-        if entry
-        else "[변경이력] 마지막 기록 이후 소스 변경이 없습니다."
-    )
+    if entry is None:
+        send_message("[변경이력] 마지막 기록 이후 소스 변경이 없습니다.")
+        return
+    send_message(f"[변경이력] 소스 변경 감지\n{changelog.detect_notice_text(entry)}")
 
 
 def record_on_startup() -> None:
@@ -96,8 +95,7 @@ def record_on_startup() -> None:
             if entry.kind == changelog.KIND_AUTO:
                 send_message(
                     f"[변경이력] 지난 실행 이후 소스 변경 감지\n"
-                    f"{changelog.summary_line(entry, brief=True)}\n"
-                    f"> 상세: 변경이력 {entry.id}"
+                    f"{changelog.detect_notice_text(entry)}"
                 )
 
     threading.Thread(target=_job, name="changelog-startup", daemon=True).start()
