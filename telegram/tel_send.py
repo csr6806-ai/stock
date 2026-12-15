@@ -245,7 +245,14 @@ def send_message(
     if not chat_id:
         raise ValueError("config/config.py에 telegram_chat_id 값을 설정해 주세요.")
 
-    log_outgoing(_html_to_plain(message) if parse_mode == "HTML" else message)
+    plain = _html_to_plain(message) if parse_mode == "HTML" else message
+    log_outgoing(plain)
+    try:
+        from utils.dashboard_events import record_dashboard_event
+
+        record_dashboard_event(plain, source="telegram")
+    except Exception:
+        pass
 
     if block:
         last: dict | None = None
@@ -262,6 +269,12 @@ def send_message_get_id(message: str) -> int | None:
     if not telegram_token or not telegram_chat_id:
         raise ValueError("config/config.py에 telegram_token·telegram_chat_id 값을 설정해 주세요.")
     log_outgoing(message)
+    try:
+        from utils.dashboard_events import record_dashboard_event
+
+        record_dashboard_event(message, source="telegram")
+    except Exception:
+        pass
     result = _send_message_now(_split_message(message)[0], str(telegram_chat_id), telegram_token)
     message_id = ((result or {}).get("result") or {}).get("message_id")
     return int(message_id) if message_id else None
