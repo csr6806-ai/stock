@@ -79,7 +79,7 @@ STRONG_BULL_MIN = 20
 PANIC_MAX = -30
 PANIC_DROP_PCT = -3.0
 PANIC_TOTAL_CAP = 50  # recm 총점 상한
-BUY_BEAR_RATIO = 0.5
+BUY_BEAR_RATIO = 0.9  # Bear 시 종목 배정 비중(1.0=축소 없음). 약세장 저가 매수 여력 확보
 SELL_RISK_PTS = 20
 SELL_PANIC_FLOOR = 50
 
@@ -722,7 +722,7 @@ def _effect(st: MarketStatus, context: str) -> str:
                 "approve": " · 일반 매수 차단 · 패닉 추매는 승인(y) 후 주문",
             }.get(get_panic_mode(), " · 매수 차단")
         elif st.risky:
-            text += f" · 매수 비중 {BUY_BEAR_RATIO:.0%} 축소"
+            text += f" · 매수 배정 {BUY_BEAR_RATIO:.0%}"
     return text
 
 

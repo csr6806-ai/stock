@@ -887,6 +887,35 @@ def get_pick_filter() -> dict:
 def get_portfolio_risk() -> dict:
     """섹터 과몰입·시황 연동 주식 비중 한도 (trading/portfolio_risk.py)."""
     block = _merged_block("portfolio_risk")
+    for key, default in (
+        ("equity_bull_pct", 100.0),
+        ("equity_neutral_pct", 70.0),
+        ("equity_bear_pct", 85.0),
+        ("equity_panic_pct", 50.0),
+    ):
+        try:
+            block[key] = max(0.0, min(100.0, float(block.get(key, default))))
+        except (TypeError, ValueError):
+            block[key] = default
+    # 레거시 기본(Bear 주식 최대 30% = 현금 70% 강제)은 약세장 매수를 과도하게 막아
+    # settings.json 에 옛 값이 남아 있어도 완화 기본값으로 승격한다. 의도적으로 다른 값을 쓰면 유지.
+    migrated: dict[str, float] = {}
+    if abs(float(block["equity_bear_pct"]) - 30.0) < 1e-9:
+        block["equity_bear_pct"] = 85.0
+        migrated["equity_bear_pct"] = 85.0
+    raw_pr = (load_settings().get("portfolio_risk") or {}) if SETTINGS_FILE.exists() else {}
+    if "equity_panic_pct" not in raw_pr:
+        block["equity_panic_pct"] = float(block.get("equity_panic_pct", 50.0))
+        migrated["equity_panic_pct"] = block["equity_panic_pct"]
+    if migrated:
+        try:
+            settings = load_settings()
+            pr = dict(settings.get("portfolio_risk") or {})
+            pr.update(migrated)
+            settings["portfolio_risk"] = pr
+            save_settings(settings)
+        except Exception:
+            pass
     try:
         block["rebalance_min_score_diff"] = max(0, int(block.get("rebalance_min_score_diff", 10)))
     except (TypeError, ValueError):

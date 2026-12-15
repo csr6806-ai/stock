@@ -17,7 +17,8 @@ CFG = {
     "bear_max_score": -15,
     "equity_bull_pct": 100.0,
     "equity_neutral_pct": 70.0,
-    "equity_bear_pct": 30.0,
+    "equity_bear_pct": 85.0,
+    "equity_panic_pct": 50.0,
     "rebalance_enabled": True,
     "rebalance_min_excess_pct": 2.0,
     "include_external_accounts": False,
@@ -57,7 +58,7 @@ class ExposureLimitTest(unittest.TestCase):
         m = _manager()
         self.assertEqual(m.exposure_limit(pf, BULL).limit_pct, 100)
         self.assertEqual(m.exposure_limit(pf, _markets(0, 0)).limit_pct, 70)
-        self.assertEqual(m.exposure_limit(pf, _markets(-15, 25)).limit_pct, 30)  # 보유는 코스피뿐 → 코스피 점수
+        self.assertEqual(m.exposure_limit(pf, _markets(-15, 25)).limit_pct, 85)  # 보유는 코스피뿐 → 코스피 점수
         self.assertEqual(m.exposure_limit(pf, _markets(25, 25, panic=True)).limit_pct, 100)  # 코스닥 보유 없음
 
     def test_weighted_by_holdings_market(self) -> None:
@@ -69,7 +70,7 @@ class ExposureLimitTest(unittest.TestCase):
 
     def test_panic_market_in_weights_forces_bear(self) -> None:
         pf = _portfolio(0, _pos("A1", 9_000_000), _pos("B1", 1_000_000))
-        self.assertEqual(_manager().exposure_limit(pf, _markets(25, -5, panic=True)).limit_pct, 30)
+        self.assertEqual(_manager().exposure_limit(pf, _markets(25, -5, panic=True)).limit_pct, 50)
 
     def test_no_holdings_uses_average(self) -> None:
         lim = _manager().exposure_limit(_portfolio(10_000_000), _markets(30, 0))
@@ -128,14 +129,21 @@ class EquityExposureTest(unittest.TestCase):
         self.assertIn("[Market]", d.message)
 
     def test_reject_at_cap(self) -> None:
-        pf = _portfolio(6_000_000, _pos("C1", 4_000_000))  # Bear 30% · 주식 40%
+        pf = _portfolio(1_000_000, _pos("C1", 9_000_000))  # Bear 85% · 주식 90%
         d = _manager().evaluate_buy(pf, "B1", 100_000, markets=_markets(-20, -20))
         self.assertEqual(d.action, ACTION_REJECT)
         self.assertIn("신규 매수 기각", d.message)
 
+    def test_bear_allows_buy_below_relaxed_cap(self) -> None:
+        # 예전 Bear 30%에서는 기각되던 40% 주식도, 완화한 85% 한도에서는 매수 허용
+        pf = _portfolio(6_000_000, _pos("C1", 4_000_000))
+        d = _manager().evaluate_buy(pf, "B1", 100_000, markets=_markets(-20, -20))
+        self.assertEqual(d.action, ACTION_ALLOW)
+        self.assertEqual(d.allowed, 100_000)
+
 
 class RebalanceWorkflowTest(unittest.TestCase):
-    """약세장 전환 시 리밸런싱 흐름:
+    """약세장 전환 시 리밸런싱 흐름(한도를 30%로 고정해 알고리즘 검증):
     1) 시황 가중 점수 −20 → Bear → 한도 30%   2) 총자산 1,000만 · 주식 800만 → 목표 300만, 초과 500만
     3) 수익률 낮은 순 B1(−8%) → A1(−2%) → C1(+5%)   4) B1 전량 300만 → 남은 200만 → A1 200주 → 종료(C1 유지)"""
 
@@ -147,21 +155,26 @@ class RebalanceWorkflowTest(unittest.TestCase):
             _pos("B1", 3_000_000, ret_pct=-8.0),
         )
         self.bear = _markets(-20, -20)
+        self.mgr = _manager(equity_bear_pct=30.0, equity_panic_pct=30.0)
 
     def test_sequential_liquidation(self) -> None:
-        plan = _manager().plan_rebalance(self.pf, self.bear)
+        plan = self.mgr.plan_rebalance(self.pf, self.bear)
         self.assertEqual((plan.limit.limit_pct, plan.target, plan.excess), (30, 3_000_000, 5_000_000))
         self.assertEqual([(s.code, s.qty) for s in plan.sells], [("B1", 300), ("A1", 200)])
         self.assertIn("[Market]", plan.headline)
 
     def test_already_selling_reduces_excess_and_is_skipped(self) -> None:
-        plan = _manager().plan_rebalance(self.pf, self.bear, already_selling={"B1": 3_000_000})
+        plan = self.mgr.plan_rebalance(self.pf, self.bear, already_selling={"B1": 3_000_000})
         self.assertEqual(plan.excess, 2_000_000)
         self.assertEqual([(s.code, s.qty) for s in plan.sells], [("A1", 200)])
 
     def test_small_excess_ignored_and_bull_noop(self) -> None:
-        self.assertFalse(_manager().plan_rebalance(self.pf, _markets(25, 25)).needed)
-        self.assertFalse(_manager(rebalance_min_excess_pct=60.0).plan_rebalance(self.pf, self.bear).needed)
+        self.assertFalse(self.mgr.plan_rebalance(self.pf, _markets(25, 25)).needed)
+        self.assertFalse(
+            _manager(equity_bear_pct=30.0, equity_panic_pct=30.0, rebalance_min_excess_pct=60.0)
+            .plan_rebalance(self.pf, self.bear)
+            .needed
+        )
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """포트폴리오 리스크 관리 — 섹터 과몰입 방지 + 시황 연동 최대 주식 비중 (Pre-trade Risk Check · 리밸런싱).
 
 개별 종목 점수와 무관하게 계좌 전체 노출을 통제하는 상위 계층. 기준값은 settings portfolio_risk.
+Bear(equity_bear_pct)는 약세장 저가 매수 여력을 넓히고, Panic(equity_panic_pct)만 더 보수적으로 둔다.
 
 [데이터 소스]
   섹터  portfolio_manager.stock_sector — 키움 ka10099 upName, 로컬 캐시.
@@ -478,12 +479,21 @@ class PortfolioRiskManager:
             detail = " · ".join(
                 f"{markets[m].kr_name} {markets[m].score:+d}×{w / total:.0%}" for m, w in usable.items()
             )
-            if panic or score <= float(cfg["bear_max_score"]):
-                lim = ExposureLimit(score, "Bear", float(cfg["equity_bear_pct"]), panic, detail)
+            if panic:
+                # Panic(급락)은 Bear보다 보수적 현금 비중 유지. 일반 Bear는 저가 매수 여력을 넓게 둔다.
+                lim = ExposureLimit(
+                    score,
+                    "Bear",
+                    float(cfg.get("equity_panic_pct", cfg.get("equity_bear_pct", 50.0))),
+                    True,
+                    detail,
+                )
+            elif score <= float(cfg["bear_max_score"]):
+                lim = ExposureLimit(score, "Bear", float(cfg["equity_bear_pct"]), False, detail)
             elif score >= float(cfg["bull_min_score"]):
-                lim = ExposureLimit(score, "Bull", float(cfg["equity_bull_pct"]), panic, detail)
+                lim = ExposureLimit(score, "Bull", float(cfg["equity_bull_pct"]), False, detail)
             else:
-                lim = ExposureLimit(score, "Neutral", float(cfg["equity_neutral_pct"]), panic, detail)
+                lim = ExposureLimit(score, "Neutral", float(cfg["equity_neutral_pct"]), False, detail)
 
         lim.kiwoom_assets = kiwoom_total
         lim.ext_eval_total = ext_eval_total

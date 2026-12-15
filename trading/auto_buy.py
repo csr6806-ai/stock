@@ -163,7 +163,7 @@ class BuyCandidate:
 
     @property
     def budget_pct(self) -> int:
-        """잔액 중 이 종목에 쓸 비율(%) = 시황(Bear 50%) × 섹터(Fake 50% / Mega 120%), 정수 내림."""
+        """잔액 중 이 종목에 쓸 비율(%) = 시황(Bear 시 BUY_BEAR_RATIO) × 섹터(Fake 50% / Mega 120%), 정수 내림."""
         return self.market_pct * self.sector_pct // 100
 
     def cut_note(self) -> str:
