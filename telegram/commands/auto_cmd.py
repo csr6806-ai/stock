@@ -48,10 +48,10 @@ _MAX_BUDGET_TOKENS = frozenset({"max", "all", "전액", "최대"})
 
 USAGE = (
     "사용법:\n"
-    "  auto buy — D+2 추정예수금 전액 · 조건 0 1 2\n"
+    "  auto / auto buy — D+2 추정예수금 전액 · 조건 0 1 2\n"
     "  auto buy {투자금액} [조건식번호] [news] — recmtotal 총점 매수하한↑ 종목을 점수 순위대로 3분할 매수\n"
     "    (Gemini 게이트 + 지정가 follow-up(buy_time) · 매도 U티어 정렬 · 리밸런스 우량보호)\n"
-    "    예: auto buy 1000000 · auto buy 1000000 0 1 2 · auto buy max · auto buy news\n"
+    "    예: auto · auto buy · auto buy 1000000 · auto buy max · auto buy news\n"
     "  auto score — 종합 점수 매수 하한 조회 · auto score {0~100} — 변경 (예: auto score 50)\n"
     "  auto trade — 자동매매 승인 모드 조회 · auto trade confirm|auto — 수동승인/자동집행 변경\n"
     "    (모의투자는 설정과 무관하게 y 없이 자동 집행 · 실전만 confirm/auto 적용)\n"
@@ -70,8 +70,24 @@ def parse_amount(raw: str) -> int | None:
     return int(text) if text.isdigit() else None
 
 
+def _normalize_auto_command(command: str) -> str:
+    """텔레그램 특수공백·autobuy 붙여쓰기 정규화 → 'auto …'."""
+    import re
+
+    text = command.strip().lstrip("/")
+    text = re.sub(r"[\s\u00a0\u3000\u200b]+", " ", text).strip()
+    low = text.lower()
+    if low == "autobuy" or low.startswith("autobuy "):
+        text = "auto buy" + text[7:]
+    return text
+
+
 def handle_auto(command: str, *, defer_if_busy: bool = False) -> str:
-    parts, news = pop_news_flag(command.strip().lstrip("/").split())
+    normalized = _normalize_auto_command(command)
+    parts, news = pop_news_flag(normalized.split())
+    # 'auto' 만 / 'auto news' → 최대 예수금 매수 (사용법 대신 실행)
+    if len(parts) == 1 and parts[0].lower() == "auto":
+        return _handle_buy([], news, defer_if_busy=defer_if_busy)
     sub = parts[1].lower() if len(parts) > 1 else ""
     if sub == "buy":
         return _handle_buy(parts[2:], news, defer_if_busy=defer_if_busy)

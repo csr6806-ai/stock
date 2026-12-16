@@ -459,7 +459,7 @@ rank 4 cmd 10 gdcrs add () 100000
 
 | 패턴 | 동작 |
 |------|------|
-| `auto buy` / `auto buy {투자금액} [조건식번호…] [news]` | **`auto buy`만** 입력 시 D+2 추정예수금 **전액** · 조건 **0,1,2**. 금액 지정 시 조건식 생략하면 `auto_buy.cond_seq`(기본 **0**) → recmtotal · **총점 `min_score`↑** 매수. 예: `auto buy` · `auto buy max` · `auto buy 1000000 0 1 2`. **정기 스케줄:** `auto_buy_schedule` 기본 평일 **08:15~15:15 매시 :15** · **최대 예수금**(budget=0) · 조건 `0,1,2` |
+| `auto` / `auto buy` / `auto buy {투자금액} [조건식번호…] [news]` | **`auto`·`auto buy`만** 입력 시 D+2 추정예수금 **전액** · 조건 **0,1,2** (NBSP·`autobuy` 붙여쓰기도 동일). 금액 지정 시 조건식 생략하면 `auto_buy.cond_seq`(기본 **0**) → recmtotal · **총점 `min_score`↑** 매수. 예: `auto` · `auto buy` · `auto buy max` · `auto buy 1000000 0 1 2`. **정기 스케줄:** `auto_buy_schedule` 기본 평일 **08:15~15:15 매시 :15** · **최대 예수금**(budget=0) · 조건 `0,1,2` |
 | `auto score [0~100]` | auto buy 종합 점수 매수 하한(`auto_buy.min_score`) 조회·변경. 예: `auto score` · `auto score 50` (별칭 `min`/`minscore`) |
 | `auto trade [confirm\|auto]` | 자동 매수·매도 **수동승인/자동집행**. 모의는 항상 y 생략. 실전 기본 `confirm` |
 | `auto review` | 키움 보유 auto 포지션 **Gemini 장중 리뷰** (주문 없음 · 기본 스케줄 11:00·14:00 `auto_position_advisor`) |
@@ -578,7 +578,7 @@ Panic 시장에서 무조건 '매수 금지' 대신, 이 패닉이 반등 기회
 | `watch real {계좌} pulse [건수]` | 최근 리스크 펄스 조회 (기본 10). 예: `watch real 한투 pulse` |
 | `watch real {계좌} del {종목}` · `list` · `clear` | 종목 삭제 · 등록 잔고 확인 · 계좌 삭제 |
 
-- **장중 정기 점검(자동):** 평일 장 시간에 `watch real` / `watch real anal` 을 계좌·모드별로 자동 실행 — 기본 **한투 anal 10:00·12:00·14:00 · 삼증 eval 11:00·13:00·15:00**. `watch_real_schedule.mode` · `account_modes`. 한투+KIS 로그인 시 실잔고↔JSON **드리프트만 TG 안내**(자동 apply 없음). anal 후 `external_watch_state.json`에 floor·액션 저장 → eval 시 **리스크 펄스**(골든타임·방어선·액션악화) → `external_pulse.jsonl`. 장중 스냅샷·AI·펄스는 `logs/review/external_*.jsonl`. **EOD 다이제스트** 기본 15:40(`watch_real_log.eod_digest_time`).
+- **장중 정기 점검(자동):** 평일 장 시간에 `watch real` / `watch real anal` 을 계좌·모드별로 자동 실행 — 기본 **한투 anal 10:00·12:00·14:00 · 삼증 eval 11:00·13:00·15:00**. `watch_real_schedule.mode` · `account_modes`. 실잔고 sync dry-run TG 안내는 **하지 않음**(수동 `kis watch real 한투 sync`). anal 후 `external_watch_state.json`에 floor·액션 저장 → eval 시 **리스크 펄스**(골든타임·방어선·액션악화) → `external_pulse.jsonl`. 장중 스냅샷·AI·펄스는 `logs/review/external_*.jsonl`. **EOD 다이제스트** 기본 15:40(`watch_real_log.eod_digest_time`).
 - **한투 실잔고 sync:** `kis watch real 한투 sync` (dry-run) · `… sync apply` (JSON 반영). 실잔고 0건인데 JSON에 종목이 있으면 apply를 막고 `kis r`/실전 로그인 확인을 안내 · 강제 비우기는 `… sync apply force`. 삼증 등 타 계좌 덮어쓰기 금지.
 - **장외 `watch sell` 유예:** 장외 진단 → `deferred_sells.json` → 장 개시 방향성 재검증(갭하락 긴급상향·상방반등 무효화·open_guard 유지) 후 y/n
 

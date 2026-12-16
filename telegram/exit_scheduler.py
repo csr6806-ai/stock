@@ -183,16 +183,7 @@ def _run_watch_real(account: str, hhmm: str, mode: str = "eval") -> None:
         if not is_market_open():
             print(f"[exit_scheduler] {hhmm} 타사 계좌({account}) KIS 점검 건너뜀 (장 시간 아님)", flush=True)
             return
-        # 한투: 실잔고↔JSON 드리프트만 안내 (apply 금지)
-        if account.replace(" ", "") == "한투":
-            try:
-                from kis.kis_external_sync import check_drift, format_diff_report
-
-                diffs = check_drift("한투")
-                if diffs:
-                    send_message(format_diff_report("한투", diffs, applied=False))
-            except Exception as exc:
-                print(f"[exit_scheduler] 한투 sync drift: {exc}", flush=True)
+        # 한투 실잔고 sync dry-run TG 안내는 제외 (수동: kis watch real 한투 sync)
         from telegram.commands.kis_watch_real_cmd import handle_kis_watch_real
 
         print(f"[exit_scheduler] {hhmm} 타사 계좌 정기 점검({mode}): kis watch real {cmd_tail}", flush=True)
