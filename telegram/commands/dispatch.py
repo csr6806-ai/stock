@@ -115,7 +115,12 @@ def dispatch_command(text: str) -> str | None:
 
         rest = command.strip()[2:].strip()
         return handle_kis("kis " + rest if rest else "kis")
-    if auto_command == "auto" or auto_command.startswith("auto "):
+    if (
+        auto_command == "auto"
+        or auto_command.startswith("auto ")
+        or auto_command == "autobuy"
+        or auto_command.startswith("autobuy ")
+    ):
         return handle_auto(command)
     if auto_command == "watch" or auto_command.startswith("watch "):
         return handle_watch(command)

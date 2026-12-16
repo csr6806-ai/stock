@@ -7,24 +7,33 @@ from unittest import mock
 
 
 class AutoBuyMaxDepositCmdTest(unittest.TestCase):
+    def _patch_buy(self, deposit: int = 55_000_000):
+        from telegram.commands import auto_cmd
+
+        return mock.patch.multiple(
+            auto_cmd,
+            market_closed_reason=mock.Mock(return_value=None),
+            available_deposit=mock.Mock(return_value=deposit),
+            start_locked=mock.Mock(return_value=None),
+            warmup_status=mock.Mock(return_value={"active": False}),
+            get_auto_buy_settings=mock.Mock(
+                return_value={"cond_seq": "0", "min_score": 60, "max_stocks": 5, "panic_mode": "block"}
+            ),
+        ), mock.patch.object(auto_cmd.session, "get_host_url", return_value="http://x"), mock.patch.object(
+            auto_cmd.session, "get_token", return_value="tok"
+        )
+
     def test_bare_auto_buy_uses_deposit_and_cond_012(self) -> None:
         from telegram.commands import auto_cmd
 
-        with mock.patch.object(auto_cmd.session, "get_host_url", return_value="http://x"), \
-                mock.patch.object(auto_cmd.session, "get_token", return_value="tok"), \
-                mock.patch.object(auto_cmd, "market_closed_reason", return_value=None), \
-                mock.patch.object(auto_cmd, "available_deposit", return_value=55_000_000) as dep, \
-                mock.patch.object(auto_cmd, "start_locked", return_value=None) as locked, \
-                mock.patch.object(auto_cmd, "warmup_status", return_value={"active": False}), \
-                mock.patch.object(auto_cmd, "get_auto_buy_settings", return_value={
-                    "cond_seq": "0", "min_score": 60, "max_stocks": 5, "panic_mode": "block",
-                }):
+        p1, p2, p3 = self._patch_buy()
+        with p1, p2, p3:
             out = auto_cmd.handle_auto("auto buy")
+            locked = auto_cmd.start_locked
         self.assertIn("Auto Buy 시작", out)
         self.assertIn("조건 0,1,2", out)
         self.assertIn("최대 예수금", out)
         self.assertIn("55,000,000", out)
-        dep.assert_called_once()
         locked.assert_called_once()
         job = locked.call_args[0][1]
         with mock.patch.object(auto_cmd, "run_auto_buy") as run, \
@@ -35,6 +44,16 @@ class AutoBuyMaxDepositCmdTest(unittest.TestCase):
             job()
         self.assertEqual(run.call_args[0][1], 55_000_000)
         self.assertEqual(run.call_args[0][2], "0,1,2")
+
+    def test_auto_alone_and_nbsp_and_autobuy_aliases(self) -> None:
+        from telegram.commands import auto_cmd
+
+        for cmd in ("auto", "auto\u00a0buy", "autobuy", "/auto buy"):
+            p1, p2, p3 = self._patch_buy(12_000_000)
+            with p1, p2, p3:
+                out = auto_cmd.handle_auto(cmd)
+            self.assertIn("Auto Buy 시작", out, msg=cmd)
+            self.assertNotIn("사용법", out, msg=cmd)
 
     def test_explicit_amount_still_works(self) -> None:
         from telegram.commands import auto_cmd
@@ -93,6 +112,25 @@ class ScheduleMaxDepositTest(unittest.TestCase):
             self.assertEqual(cfg["budget"], 0)
             saved = json.loads(settings.read_text(encoding="utf-8"))
             self.assertEqual(saved["auto_buy_schedule"]["budget"], 0)
+
+    def test_watch_real_skips_hantu_sync_dry_run_tg(self) -> None:
+        """정기 한투 점검은 KIS watch real만 — check_drift dry-run TG 없음."""
+        from telegram import exit_scheduler as es
+        import inspect
+
+        src = inspect.getsource(es._run_watch_real)
+        self.assertNotIn("check_drift", src)
+        self.assertNotIn("format_diff_report", src)
+
+        with mock.patch("kis.kis_session.is_logged_in", return_value=True), \
+                mock.patch("utils.market_hours.is_market_open", return_value=True), \
+                mock.patch("telegram.commands.kis_watch_real_cmd.handle_kis_watch_real", return_value="ok") as kis, \
+                mock.patch.object(es, "send_message") as send, \
+                mock.patch("kis.kis_external_sync.check_drift") as drift:
+            es._run_watch_real("한투", "10:00", "anal")
+        kis.assert_called_once_with("anal 한투")
+        drift.assert_not_called()
+        self.assertTrue(any("KIS" in str(c) for c in send.call_args_list))
 
 
 if __name__ == "__main__":
