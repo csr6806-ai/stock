@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from telegram.confirm_select import NO_INPUTS, YES_INPUTS, parse_selection, pick
+from telegram.confirm_select import NO_INPUTS, YES_INPUTS, normalize_confirm_text, parse_selection, pick
 from telegram.tel_send import send_message
 from trading import watchlist_hygiene as hy
 
@@ -17,7 +17,7 @@ def handle_hygiene_confirmation(text: str, *, other_pending: bool = False) -> bo
     snap = hy.pending_prunes()
     if snap is None:
         return False
-    norm = text.strip().lower()
+    norm = normalize_confirm_text(text)
     sel = parse_selection(text, len(snap.prunes))
     if sel.kind == "invalid":
         if norm not in YES_INPUTS and norm not in NO_INPUTS and not text.strip()[:1].isdigit():

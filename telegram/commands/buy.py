@@ -145,7 +145,7 @@ def _guard_reply(host_url: str, stk_cd: str, ord_qty: int, ord_uv: int | None, s
     lines.append(review.footer())
     lines.append(
         selection_hint(number, "매수")
-        + f" ({_GUARD_CONFIRM_SEC // 60}분 안에, 다른 입력 시 취소)"
+        + f" ({_GUARD_CONFIRM_SEC // 60}분 안에 · 애매한 입력은 대기 유지)"
     )
     return "\n".join(lines)
 
@@ -159,7 +159,8 @@ def handle_buy_confirmation(text: str) -> bool:
         now = time.time()
         live = [cmd for exp, cmd in _pending_buys if exp > now]
         sel = parse_selection(text, len(live))
-        if live and sel.kind != "invalid":
+        # invalid/none 은 대기 유지. all/pick/cancel 만 소진.
+        if live and sel.kind in ("all", "pick", "cancel"):
             _pending_buys.clear()
     if not live:
         return False
@@ -180,8 +181,14 @@ def handle_buy_confirmation(text: str) -> bool:
     if sel.kind == "cancel":
         send_message(f"진입 필터 경고 매수 {len(live)}건을 취소했습니다.")
         return True
-    send_message(f"y·번호 대신 다른 입력이 들어와 진입 필터 경고 매수 {len(live)}건을 취소했습니다.")
-    return False
+    # 애매한 입력(원문 재전송·음성 오인식 등)은 대기를 유지하고 안내만 한다.
+    # 예전에는 즉시 취소+False 라서 '이상한 입력으로 실패'처럼 보였고, 아래로 새 명령이 새어 나갔다.
+    send_message(
+        "진입 필터 경고 매수 승인 대기 중입니다.\n"
+        "실행: y (또는 예·네·번호) · 취소: n\n"
+        f"(대기 {len(live)}건 유지)"
+    )
+    return True
 
 
 def _portfolio_risk_qty(

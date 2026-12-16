@@ -36,6 +36,15 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(parse_selection("2번", 3).indices, [1])
         self.assertEqual(parse_selection("n", 3).kind, "cancel")
 
+    def test_korean_voice_and_fullwidth_yes(self) -> None:
+        from telegram.confirm_select import normalize_confirm_text
+
+        for raw in ("예", "네", "응", "ｙ", "Y!", "예.", "승인", "ㅇㅋ"):
+            self.assertEqual(parse_selection(raw, 2).kind, "all", raw)
+        for raw in ("아니", "취소", "ㄴㄴ", "Ｎ"):
+            self.assertEqual(parse_selection(raw, 2).kind, "cancel", raw)
+        self.assertEqual(normalize_confirm_text("Ｙ！"), "y")
+
     def test_out_of_range_keeps_pending(self) -> None:
         sel = parse_selection("5", 3)
         self.assertEqual(sel.kind, "invalid")
@@ -48,6 +57,35 @@ class SelectionTest(unittest.TestCase):
     def test_pick_keeps_order(self) -> None:
         chosen, rest = pick(["a", "b", "c"], parse_selection("3,1", 3))
         self.assertEqual((chosen, rest), (["a", "c"], ["b"]))
+
+
+class ListenerEditIgnoreTest(unittest.TestCase):
+    def test_edited_message_ignored(self) -> None:
+        from telegram.listener import get_message
+
+        self.assertIsNone(get_message({"edited_message": {"text": "y", "chat": {"id": 1}}}))
+        self.assertEqual(get_message({"message": {"text": "y"}})["text"], "y")
+
+
+class NlPendingSameRequestTest(unittest.TestCase):
+    def test_same_request_helper(self) -> None:
+        from telegram.message_handler import _same_pending_request
+
+        self.assertTrue(_same_pending_request("삼성전자 1주 매수", "삼성전자 1주 매수"))
+        self.assertTrue(_same_pending_request("삼성전자 1주 매수", "삼성전자 1주  매수"))
+        self.assertFalse(_same_pending_request("y", "삼성전자 1주 매수"))
+
+    def test_buy_confirm_ambiguous_keeps_pending(self) -> None:
+        from telegram.commands import buy as buy_mod
+
+        buy_mod._pending_buys.clear()
+        buy_mod._pending_buys.append((1e18, "buy 005930 1"))
+        sent: list[str] = []
+        with mock.patch("telegram.tel_send.send_message", side_effect=lambda m: sent.append(m)):
+            self.assertTrue(buy_mod.handle_buy_confirmation("삼성전자 매수해줘"))
+        self.assertEqual(len(buy_mod._pending_buys), 1)
+        self.assertTrue(any("대기" in m for m in sent))
+        buy_mod._pending_buys.clear()
 
 
 class QuotaTest(unittest.TestCase):

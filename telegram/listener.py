@@ -15,7 +15,12 @@ _cmd_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="telegram-c
 
 
 def get_message(update: dict) -> dict | None:
-    return update.get("message") or update.get("edited_message")
+    """신규 메시지만 명령으로 처리한다.
+
+    edited_message 는 무시한다. 승인(y) 대기 중 원문을 고치면 대기가
+    '다른 입력'으로 취소·실패하는 오동작을 막기 위함.
+    """
+    return update.get("message")
 
 
 def _telegram_get(url: str, *, params: dict | None = None, timeout: float) -> requests.Response:

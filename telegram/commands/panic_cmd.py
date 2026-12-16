@@ -15,7 +15,7 @@ from dataclasses import replace
 
 from api.ka10172 import fetch_condition_stocks
 from telegram.commands.recm_cmd import start_locked
-from telegram.confirm_select import NO_INPUTS, YES_INPUTS, parse_selection, pick, selection_hint
+from telegram.confirm_select import NO_INPUTS, YES_INPUTS, normalize_confirm_text, parse_selection, pick, selection_hint
 from telegram.tel_send import send_message
 from trading import auto_sell, panic_review
 from trading.auto_buy import AutoBuyError
@@ -181,7 +181,7 @@ def _on_expire(pending: panic_review.PanicPending) -> None:
 def handle_panic_confirmation(text: str) -> bool:
     """패닉 추매 승인 대기 중 입력 처리. True 면 여기서 끝, False 면 평소 처리를 계속한다.
     y = 전체 · 번호 = 해당 종목만 매수하고 나머지 취소 · n = 전체 취소."""
-    norm = text.strip().lower()
+    norm = normalize_confirm_text(text)
     if not panic_review.has_pending():
         if norm in YES_INPUTS and panic_review.recently_expired() and not auto_sell.has_pending():
             send_message("승인 시간이 지나 패닉 추매 대기가 이미 취소됐습니다. auto buy 로 다시 실행해 주세요.")
@@ -211,14 +211,16 @@ def handle_panic_confirmation(text: str) -> bool:
         selected = replace(pending, orders=chosen)
         threading.Thread(target=_execute, args=(selected,), name="panic-exec", daemon=True).start()
         return True
-    if norm in NO_INPUTS:
+    if sel.kind == "cancel" or norm in NO_INPUTS:
         pending = panic_review.clear_pending()
         send_message(f"패닉 추매를 취소했습니다. (대기 {len(pending.orders) if pending else 0}건 해제)")
         return True
-    pending = panic_review.clear_pending()
-    if pending:
-        send_message(f"승인(y) 대신 다른 입력이 들어와 패닉 추매 대기 {len(pending.orders)}건을 취소했습니다.")
-    return False
+    # 애매한 입력은 대기 유지 (원문 재전송·편집 잔여 등)
+    send_message(
+        "패닉 추매 승인 대기 중입니다.\n"
+        "실행: y (또는 예·네·번호) · 취소: n"
+    )
+    return True
 
 
 def _execute(pending: panic_review.PanicPending) -> None:
