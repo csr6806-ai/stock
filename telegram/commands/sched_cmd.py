@@ -110,6 +110,15 @@ def _fmt_times(times: list[str]) -> str:
     return ", ".join(times) if times else "(없음)"
 
 
+def _fmt_buy_budget(raw) -> str:
+    """auto_buy_schedule.budget — 0이면 최대 예수금."""
+    try:
+        budget = int(raw or 0)
+    except (TypeError, ValueError):
+        budget = 0
+    return "최대 예수금" if budget <= 0 else f"{budget:,}원"
+
+
 def handle_sched_list() -> str:
     renewal = get_login_renewal()
     pick = get_nextday_pick()
@@ -137,7 +146,7 @@ def handle_sched_list() -> str:
         f"* [{'ON' if pick.get('enabled') else 'OFF'}] 내일의 매수 후보 (pick): 평일 {pick['time']}",
         f"* [{'ON' if sell.get('enabled', True) else 'OFF'}] 정기 매도 진단 (sell): 평일 {_fmt_times(sell.get('schedule') or [])}",
         f"* [{'ON' if buy.get('enabled', True) else 'OFF'}] 정기 Auto Buy (buy): 평일 {_fmt_times(buy.get('schedule') or [])}"
-        f" · {int(buy.get('budget') or 0):,}원 · 조건 {buy.get('cond_seq') or '-'}"
+        f" · {_fmt_buy_budget(buy.get('budget'))} · 조건 {buy.get('cond_seq') or '-'}"
         + (" · news" if buy.get("news") else ""),
     ]
     if real_full.get("enabled", True) and real_full.get("accounts"):
@@ -416,7 +425,7 @@ def _handle_set(canon: str, account: str | None, times_raw: str) -> str:
         after_list = set_auto_buy_schedule(parsed)
         cfg = get_auto_buy_schedule()
         detail = (
-            f"{_fmt_times(after_list)} · {int(cfg['budget']):,}원 · 조건 {cfg['cond_seq']}"
+            f"{_fmt_times(after_list)} · {_fmt_buy_budget(cfg['budget'])} · 조건 {cfg['cond_seq']}"
             + (" · news" if cfg.get("news") else "")
         )
         return _change_done(_target_label(canon), canon, before, detail)

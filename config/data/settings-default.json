@@ -274,7 +274,7 @@
   "auto_buy_schedule": {
     "enabled": true,
     "schedule": ["08:15", "09:15", "10:15", "11:15", "12:15", "13:15", "14:15", "15:15"],
-    "budget": 30000000,
+    "budget": 0,
     "cond_seq": "0,1,2",
     "news": false
   },

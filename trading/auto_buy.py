@@ -241,9 +241,14 @@ def market_closed_reason() -> str | None:
     return None
 
 
+def available_deposit(host: str) -> int:
+    """D+2 추정예수금(원) — auto buy 무인자·스케줄 최대 예산용."""
+    return int(fetch_d2_deposit(host))
+
+
 def check_deposit(host: str, budget: int) -> int:
     """D+2 추정예수금이 예산 이상이면 그 금액, 부족하면 AutoBuyError."""
-    deposit = fetch_d2_deposit(host)
+    deposit = available_deposit(host)
     if deposit < budget:
         raise AutoBuyError(
             f"예수금 부족 — D+2 추정예수금 {deposit:,}원 < 투자금액 {budget:,}원. 실행을 취소합니다."

@@ -3,7 +3,7 @@
   auto_sell.schedule(기본 09:15·10:30·13:30·14:50) : auto sell 진단 자동 실행 → 실전 confirm 이면 y/n 승인, 모의·auto 면 즉시 매도
                                                    event_driven.exit_on_sell_news 면 재료 일정 점검 포함
                                                    (재료 소멸 보유 종목 → 최소 1/3 비중 축소 승인 대기)
-  auto_buy_schedule(기본 08:15~15:15 매시 :15)   : auto buy {budget} {cond_seq} 정기 실행 (평일·로그인·장중)
+  auto_buy_schedule(기본 08:15~15:15 매시 :15)   : auto buy 최대예수금(budget=0) · cond 0,1,2 정기 실행 (평일·로그인·장중)
   recm_perf_time(기본 16:10)                      : recm_log.csv · review/signal_log.csv 의 5·10·20거래일 수익률(ret5/10/20) 채우기
   daily_briefing.time(기본 10:45)                 : AI 시스템 점검 브리핑·오류 시 auto_fix (telegram/daily_reviewer.py)
   watch_real_schedule.accounts                    : 타사 계좌 정기 점검 — mode=eval|anal (account_modes)
@@ -63,20 +63,41 @@ def _run_sell_diagnosis(hhmm: str) -> None:
 
 
 def _run_auto_buy(hhmm: str) -> None:
-    """정기 auto buy — settings auto_buy_schedule (budget·cond_seq·news)."""
+    """정기 auto buy — settings auto_buy_schedule (budget·cond_seq·news).
+
+    budget≤0 이면 D+2 추정예수금 전액으로 실행한다.
+    """
     from telegram.commands.auto_cmd import handle_auto
     from utils.market_hours import is_market_open
 
-    if not _logged_in_host() or not is_market_open():
+    host = _logged_in_host()
+    if not host or not is_market_open():
         print(f"[exit_scheduler] {hhmm} 정기 auto buy 건너뜀 (로그인·장 시간 아님)", flush=True)
         return
     cfg = get_auto_buy_schedule()
     budget = int(cfg.get("budget") or 0)
-    cond = str(cfg.get("cond_seq") or "0").replace(",", " ")
+    cond = str(cfg.get("cond_seq") or "0,1,2").replace(",", " ")
     news = " news" if cfg.get("news") else ""
+    budget_label = f"{budget:,}원"
+    if budget <= 0:
+        try:
+            from trading.auto_buy import available_deposit
+
+            budget = available_deposit(host)
+        except Exception as exc:
+            msg = f"[정기 Auto Buy {hhmm}] 예수금 조회 실패 — 실행 취소: {exc}"
+            print(f"[exit_scheduler] {msg}", flush=True)
+            send_message(msg)
+            return
+        if budget < 10_000:
+            msg = f"[정기 Auto Buy {hhmm}] 예수금 {budget:,}원 부족 — 실행 취소"
+            print(f"[exit_scheduler] {msg}", flush=True)
+            send_message(msg)
+            return
+        budget_label = f"최대 예수금 {budget:,}원"
     cmd = f"auto buy {budget} {cond}{news}".strip()
     print(f"[exit_scheduler] {hhmm} 정기 auto buy: {cmd}", flush=True)
-    send_message(f"[정기 Auto Buy {hhmm}] {cmd} 실행을 시작합니다.")
+    send_message(f"[정기 Auto Buy {hhmm}] {budget_label} · {cmd} 실행을 시작합니다.")
     # auto sell 등 다른 분석 중이면 스킵하지 않고 대기열 → 분석 종료 직후 이어서 실행
     reply = handle_auto(cmd, defer_if_busy=True)
     if reply:
