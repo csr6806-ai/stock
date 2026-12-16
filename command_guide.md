@@ -323,13 +323,13 @@
 | `변경이력 [개수]` | 최근 이력 요약 (기본 15건, 최신 순) — `#번호 일시 [구분] 제목 · 파일 N개 (+추가/-삭제 줄)` |
 | `변경이력 {번호}` | 상세 — 요약 · 상세 항목 · 변경 파일별 [추가/수정/삭제] +/- 줄 수 |
 | `변경이력 diff {번호}` | 그 변경의 코드 diff 파일(.patch)을 텔레그램 파일로 전송 |
-| `변경이력 scan` | 지금 소스 변경을 감지해 '자동 감지' 이력으로 기록 — 알림은 **무엇이 바뀌었는지 읽히는 요약 최대 3줄**(영역·설정키·함수, raw JSON diff 조각 아님) |
+| `변경이력 scan` | 지금 소스 변경을 감지·기록 — 알림은 **개발 요건 요약 최대 3줄**(파일 경로·raw JSON 조각 아님). 배포 후 재기동은 git의 `change_notices.jsonl`·PR 번호를 우선 표시 |
 
 - 구분: **과거 작업**(변경 이력 기능 도입 전 작업 정리) · **기준**(기준 스냅샷) · **수정**(작업 설명 + 그 사이 바뀐 파일) · **자동 감지**(설명 없이 감지된 변경)
-- **봇 시작 시 자동 감지**: 지난 기록 이후 바뀐 소스가 있으면 '자동 감지' 이력으로 남기고 텔레그램으로 알림
-- AI(Cursor) 수정은 `.cursor/rules/changelog.mdc` 규칙에 따라 작업이 끝날 때마다 `python -m utils.changelog add --title … --summary … --detail …` 로 설명과 함께 기록
+- **봇 시작 시 자동 감지**: 지난 기록 이후 바뀐 소스가 있으면 이력으로 남기고 텔레그램 알림. git `change_notices.jsonl` 과 파일이 겹치면 **PR 번호·개발 요건 요약**으로 알림(파일 경로 나열 없음)
+- AI(Cursor) 수정은 `.cursor/rules/changelog.mdc` 규칙에 따라 작업이 끝날 때마다 `python -m utils.changelog add --title … --summary … --detail …` 로 설명과 함께 기록한 뒤, PR 생성 후 `set-pr --pr N` 으로 번호를 붙임
 - 추적: `api/ trading/ telegram/ utils/ realtime/ overseas/ tests/ .cursor/rules/` 의 .py·.md·.mdc + `main.py` · `command_guide.md` · `config/data/settings-default.json`. **`config/config.py`(시크릿)·런타임 데이터는 추적하지 않음**
-- 파일: `logs/changes/changelog.jsonl`(이력) · `snapshot/`(마지막 기록 시점 사본) · `manifest.json`(파일 해시) · `patches/{번호}.patch`(diff)
+- 파일: `logs/changes/changelog.jsonl`(로컬 이력) · `config/data/change_notices.jsonl`(git 동기 요건·PR) · `snapshot/` · `manifest.json` · `patches/{번호}.patch`
 
 #### `rank`
 
