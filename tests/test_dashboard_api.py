@@ -141,6 +141,45 @@ class DashboardAuthApiTest(unittest.TestCase):
                     self.assertEqual(r2.status_code, 200)
                     self.assertEqual(r2.json().get("events"), [])
 
+    def test_positions_api_exposes_name_not_code(self) -> None:
+        self.client.post(
+            "/login",
+            data={"username": self.username, "password": self.password},
+            follow_redirects=False,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_data = Path(tmp) / "config" / "data"
+            fake_data.mkdir(parents=True)
+            (fake_data / "auto_stops.json").write_text(
+                json.dumps(
+                    {
+                        "items": [
+                            {
+                                "stk_cd": "005930",
+                                "stk_nm": "삼성전자",
+                                "qty": 10,
+                                "status": "watching",
+                                "entry_price": 70000,
+                                "stop_price": 65000,
+                                "hard_floor": 64000,
+                                "tp1": 75000,
+                                "tp2": 80000,
+                                "high_water": 72000,
+                                "registered_at": "2026-01-01T10:00:00",
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch("dashboard.data_loader._DATA", fake_data):
+                r = self.client.get("/api/positions")
+            self.assertEqual(r.status_code, 200)
+            pos = r.json()["positions"][0]
+            self.assertEqual(pos["name"], "삼성전자")
+            self.assertNotIn("code", pos)
+
 
 class DashboardSinkAndSurfaceTest(unittest.TestCase):
     def test_tel_send_event_sink_non_blocking(self) -> None:
@@ -190,6 +229,35 @@ class DashboardEventsClassifyTest(unittest.TestCase):
         self.assertEqual(classify_category("자동 매수 체결"), "BUY")
         self.assertEqual(classify_category("손절 발동"), "STOP")
         self.assertIn("005930", extract_tickers("종목 005930 매수"))
+
+    def test_scrub_codes_and_names_filter(self) -> None:
+        from utils import dashboard_events as de
+
+        scrubbed = de.scrub_stock_codes(
+            "매수 삼성전자(005930) 10주 · 참고 000660",
+            {"005930": "삼성전자", "000660": "SK하이닉스"},
+        )
+        self.assertIn("삼성전자", scrubbed)
+        self.assertIn("SK하이닉스", scrubbed)
+        self.assertNotIn("005930", scrubbed)
+        self.assertNotIn("000660", scrubbed)
+        self.assertEqual(de.extract_names("매도 카카오(035720)"), ["카카오"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "events.jsonl"
+            with mock.patch.object(de, "EVENTS_PATH", path), mock.patch.object(
+                de, "local_code_name_map", return_value={"005930": "삼성전자"}
+            ):
+                de.record_dashboard_event("[1] 매수 삼성전자(005930) 체결")
+                events = de.load_dashboard_events(q="삼성전자", limit=10)
+                self.assertEqual(len(events), 1)
+                self.assertNotIn("005930", events[0]["title"])
+                self.assertNotIn("005930", events[0]["body"])
+                self.assertIn("삼성전자", events[0]["names"])
+                self.assertNotIn("tickers", events[0])
+                # 코드로 검색해도 종목명으로 변환되어 매칭
+                by_code = de.load_dashboard_events(q="005930", limit=10)
+                self.assertEqual(len(by_code), 1)
 
 
 if __name__ == "__main__":
