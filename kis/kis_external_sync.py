@@ -56,6 +56,16 @@ def assert_sync_account(account: str) -> str:
     return SYNC_ACCOUNT
 
 
+def _mode_label() -> str:
+    try:
+        from kis.kis_session import get_mode
+
+        mode = get_mode() or ""
+    except Exception:
+        mode = ""
+    return {"paper": "모의", "real": "실전"}.get(mode, mode or "?")
+
+
 def fetch_kis_holdings() -> list[Holding]:
     if not is_logged_in():
         raise KisSessionError("kis login paper | kis login real")
@@ -113,26 +123,59 @@ def diff_holdings(json_rows: list[Holding], live_rows: list[Holding], *, avg_tol
     return diffs
 
 
-def format_diff_report(account: str, diffs: list[HoldingDiff], *, applied: bool = False) -> str:
-    head = f"[{account}] 실잔고 sync {'적용 완료' if applied else 'dry-run'}"
+def format_diff_report(
+    account: str,
+    diffs: list[HoldingDiff],
+    *,
+    applied: bool = False,
+    json_count: int | None = None,
+    live_count: int | None = None,
+    empty_live_blocked: bool = False,
+) -> str:
+    head = f"[{account}] 실잔고 sync {'적용 완료' if applied else 'dry-run'} · {_mode_label()}"
+    if empty_live_blocked:
+        return (
+            f"{head}\n"
+            f"* 실잔고 0건 · JSON {json_count or 0}건 — JSON 전체 삭제 위험이 있어 apply 를 막았습니다.\n"
+            "> kis login real 로 실전 로그인했는지, 잔고 조회(kis r)에 종목이 나오는지 확인하세요.\n"
+            "> 정말 전량 매도 후 JSON 을 비우려면: kis watch real 한투 sync apply force"
+        )
     if not diffs:
         return f"{head}\n* 드리프트 없음 (JSON = 한투 실잔고)"
     lines = [head, f"* 불일치 {len(diffs)}건"]
+    if json_count is not None and live_count is not None:
+        lines.append(f"* 대비: JSON {json_count}종목 · 실잔고 {live_count}종목")
     for d in diffs[:20]:
         lines.append(f"* {d.brief}")
     if len(diffs) > 20:
         lines.append(f"* ... 외 {len(diffs) - 20}건")
+    only_del = bool(diffs) and all(d.kind == "del" for d in diffs)
     if not applied:
+        if only_del and (live_count == 0):
+            lines.append("> 주의: 실잔고가 비어 있습니다. 모의 로그인·계좌 불일치 가능 — kis r 확인 후 apply")
         lines.append("> 반영: kis watch real 한투 sync apply")
     return "\n".join(lines)
 
 
-def apply_sync(account: str, live: list[Holding] | None = None) -> tuple[list[Holding], list[HoldingDiff]]:
-    """실잔고로 JSON replace. (저장된 holdings, 적용 전 diff)."""
+def apply_sync(
+    account: str,
+    live: list[Holding] | None = None,
+    *,
+    force: bool = False,
+) -> tuple[list[Holding], list[HoldingDiff]]:
+    """실잔고로 JSON replace. (저장된 holdings, 적용 전 diff).
+
+    live 가 비어 있고 JSON 에 종목이 있으면 실수 삭제를 막는다 (force=True 로만 허용).
+    """
     account = assert_sync_account(account)
     live = live if live is not None else fetch_kis_holdings()
     before = manager.holdings(account)
     diffs = diff_holdings(before, live)
+    if not live and before and not force:
+        raise KisSessionError(
+            f"실잔고 0건인데 JSON {len(before)}종목이 있습니다 — "
+            "모의/실전·계좌를 확인하세요. 강제 반영: kis watch real 한투 sync apply force"
+        )
     manager.replace(account, live, broker="한국투자증권")
     manager.mark_synced(account, source="kis_balance")
     return manager.holdings(account), diffs

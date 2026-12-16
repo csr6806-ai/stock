@@ -14,6 +14,8 @@ from trading.external_account import ExternalAccountError, manager
 from trading.portfolio_advisor import diagnose_account, diagnose_portfolio
 from trading.report_format import format_external_account_report, format_external_analysis_report
 from trading.signal_log import record_external_snapshot
+
+
 def _kis_usage_tail() -> str:
     return (
         "kis watch real — 등록 계좌 목록 (한투·삼증 등 공용 JSON)\n"
@@ -21,6 +23,7 @@ def _kis_usage_tail() -> str:
         "  kis watch real anal {계좌} — KIS 종합점수 + 수익률 우선 액션\n"
         "  kis watch real 한투 sync — 실잔고↔JSON 드리프트 dry-run\n"
         "  kis watch real 한투 sync apply — 실잔고로 JSON 반영\n"
+        "  kis watch real 한투 sync apply force — 실잔고 0건이어도 JSON 비우기\n"
         "  kis watch real {계좌} add/set/qty/del/list/clear — watch real 과 동일 저장소"
     )
 
@@ -45,13 +48,15 @@ def handle_kis_watch_real(rest: str) -> str:
     account_query, sub = tokens[0], (tokens[1].lower() if len(tokens) > 1 else "")
     args = tokens[2:]
     if sub == "sync":
-        return _sync(account_query, apply=bool(args) and args[0].lower() == "apply")
+        apply = bool(args) and args[0].lower() == "apply"
+        force = apply and len(args) >= 2 and args[1].lower() == "force"
+        return _sync(account_query, apply=apply, force=force)
     if sub in ("", "noai") and not args:
         return _evaluate(account_query, with_ai=sub != "noai")
     return _relabel(watch_real_cmd.handle_watch_real(rest))
 
 
-def _sync(account_query: str, *, apply: bool) -> str:
+def _sync(account_query: str, *, apply: bool, force: bool = False) -> str:
     err = _require_kis()
     if err:
         return err
@@ -67,11 +72,28 @@ def _sync(account_query: str, *, apply: bool) -> str:
     try:
         account = assert_sync_account(account_query)
         live = fetch_kis_holdings()
+        before = manager.holdings(account)
         if apply:
-            _, diffs = apply_sync(account, live)
-            return format_diff_report(account, diffs, applied=True)
-        diffs = diff_holdings(manager.holdings(account), live)
-        return format_diff_report(account, diffs, applied=False)
+            try:
+                _, diffs = apply_sync(account, live, force=force)
+            except KisSessionError as exc:
+                if "실잔고 0건" in str(exc) and not force:
+                    return format_diff_report(
+                        account,
+                        diff_holdings(before, live),
+                        applied=False,
+                        json_count=len(before),
+                        live_count=len(live),
+                        empty_live_blocked=True,
+                    )
+                raise
+            return format_diff_report(
+                account, diffs, applied=True, json_count=len(before), live_count=len(live)
+            )
+        diffs = diff_holdings(before, live)
+        return format_diff_report(
+            account, diffs, applied=False, json_count=len(before), live_count=len(live)
+        )
     except KisSessionError as exc:
         return str(exc)
     except Exception as exc:
@@ -152,11 +174,41 @@ def _analyze(account_query: str) -> str:
         print(f"[kis-watch-real-anal] {msg}", flush=True)
 
     def _build() -> str:
+        from trading.watch_real_gemini import enrich_watch_real_anal
         from trading.watch_real_hooks import after_anal
 
+        # 한투: 실잔고 비어 있는데 JSON 만 남은 경우 분석을 막고 sync 안내
+        if account.replace(" ", "") == "한투":
+            try:
+                from kis.kis_external_sync import diff_holdings, fetch_kis_holdings
+
+                live = fetch_kis_holdings()
+                before = manager.holdings(account)
+                if before and not live:
+                    return (
+                        f"[ERR] [{account}] 계좌 분석 중단 — 한투 실잔고 0건 · JSON {len(before)}종목\n"
+                        "> kis login real / kis r 로 잔고 확인 후\n"
+                        "> kis watch real 한투 sync 또는 sync apply 로 JSON 을 맞춘 뒤 다시 anal"
+                    )
+                diffs = diff_holdings(before, live)
+                if len(diffs) >= max(3, len(before) // 2):
+                    print(
+                        f"[kis-watch-real-anal] 드리프트 {len(diffs)}건 — JSON 기준으로 분석 계속",
+                        flush=True,
+                    )
+            except Exception as exc:  # noqa: BLE001
+                print(f"[kis-watch-real-anal] sync preflight 생략: {exc}", flush=True)
+
         pf = calculate_external_portfolio_kis(account)
+        if not pf.evaluated:
+            failed = len(getattr(pf, "failed", []) or [])
+            return (
+                f"[ERR] [{account}] 계좌 분석 실패: 현재가 조회 성공 종목 0건"
+                + (f" (실패 {failed}건)" if failed else "")
+            )
         analysis = analyze_external_account_kis(pf, progress=_progress)
         analysis.diagnosis = diagnose_account(analysis)
+        enrich_watch_real_anal(analysis, progress=_progress)
         report = format_external_analysis_report(analysis)
         after_anal(analysis)
         return report

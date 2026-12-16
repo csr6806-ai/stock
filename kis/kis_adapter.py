@@ -39,12 +39,17 @@ def to_standard_portfolio(balance_payload: dict) -> Portfolio:
         summary = {}
     deposit = _int(summary.get("nxdy_excc_amt") or summary.get("dnca_tot_amt"))
     purchase = _int(summary.get("pchs_amt_smtl_amt"))
+    from utils.formatters import normalize_stk_cd
+
     positions: dict[str, Position] = {}
     for row in rows:
         qty = _int(row.get("hldg_qty"))
         if qty <= 0:
             continue
-        code = str(row.get("pdno") or "").strip().zfill(6)
+        # pdno 가 A005930 형태여도 국내 6자리로 맞춤 (JSON·sync 코드 일치)
+        code = normalize_stk_cd(row.get("pdno") or "")
+        if not code:
+            continue
         name = str(row.get("prdt_name") or code).strip()
         avg = _int(row.get("pchs_avg_pric"))
         price = _int(row.get("prpr"))
