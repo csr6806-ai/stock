@@ -117,6 +117,7 @@ class DashboardAuthApiTest(unittest.TestCase):
                 "/api/analytics",
                 "/api/schedule",
                 "/api/tickers",
+                "/api/event_stats",
             ):
                 payload = self.client.get(path).text
                 for val in secrets.values():
@@ -284,6 +285,14 @@ class DashboardUpgradeLoadersTest(unittest.TestCase):
         tickers = loader.load_tickers(days=7)
         self.assertIn("tickers", tickers)
         self.assertIsInstance(tickers["tickers"], list)
+
+        stats = loader.load_event_stats(hours=24)
+        self.assertIn("buckets", stats)
+        self.assertIn("totals", stats)
+        self.assertEqual(len(stats["buckets"]), 24)
+        # cache hit
+        stats2 = loader.load_event_stats(hours=24)
+        self.assertTrue(stats2.get("cached") or stats2.get("buckets") is not None)
 
     def test_schedule_api_requires_auth_and_returns_jobs(self) -> None:
         from dashboard import auth

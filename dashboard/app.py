@@ -190,3 +190,11 @@ def api_tickers(request: Request, days: int = 7) -> Response:
     if not isinstance(user, str):
         return user
     return JSONResponse(loader.load_tickers(days=days))
+
+
+@app.get("/api/event_stats")
+def api_event_stats(request: Request, hours: int = 24) -> Response:
+    user = _require_user(request)
+    if not isinstance(user, str):
+        return user
+    return JSONResponse(loader.load_event_stats(hours=hours))
