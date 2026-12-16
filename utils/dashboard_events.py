@@ -15,10 +15,12 @@ from zoneinfo import ZoneInfo
 
 _ROOT = Path(__file__).resolve().parent.parent
 EVENTS_PATH = _ROOT / "logs" / "dashboard_events.jsonl"
+_DATA = _ROOT / "config" / "data"
 _lock = threading.Lock()
 MAX_EVENTS = 2000
 _KST = ZoneInfo("Asia/Seoul")
 _TICKER_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
+_NAME_PAREN_CODE_RE = re.compile(r"([^\s\(\)\[\]:/·|]{1,40}?)\s*\(\s*(\d{6})\s*\)")
 _TITLE_RE = re.compile(r"\[(\d+)\]\s*(.+)")
 
 _CATEGORY_RULES: list[tuple[str, tuple[str, ...]]] = [
@@ -43,6 +45,96 @@ def extract_tickers(text: str) -> list[str]:
         if code not in seen:
             seen.append(code)
     return seen[:20]
+
+
+def extract_names(text: str) -> list[str]:
+    """본문에서 종목명만 추출 — `삼성전자(005930)` 형태 및 명시적 종목명 토큰."""
+    seen: list[str] = []
+    for m in _NAME_PAREN_CODE_RE.finditer(text or ""):
+        name = (m.group(1) or "").strip(" ·,./")
+        if name and name not in seen and not name.isdigit():
+            seen.append(name)
+    return seen[:20]
+
+
+def local_code_name_map() -> dict[str, str]:
+    """브로커 호출 없이 로컬 JSON으로 코드→종목명. TTL 무시."""
+    out: dict[str, str] = {}
+
+    def _put(code: object, name: object) -> None:
+        c = str(code or "").strip().zfill(6)
+        n = str(name or "").strip()
+        if len(c) == 6 and c.isdigit() and n:
+            out[c] = n
+
+    for path, walker in (
+        (_DATA / "stock_name_index.json", None),
+        (_DATA / "auto_stops.json", "auto_stops"),
+        (_DATA / "deferred_sells.json", "deferred"),
+        (_DATA / "external_accounts.json", "external"),
+    ):
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            continue
+        if path.name == "stock_name_index.json":
+            for e in (data.get("entries") if isinstance(data, dict) else None) or []:
+                if isinstance(e, dict):
+                    _put(e.get("code") or e.get("stk_cd"), e.get("name") or e.get("stk_nm"))
+        elif walker == "auto_stops":
+            for e in (data.get("items") if isinstance(data, dict) else None) or []:
+                if isinstance(e, dict):
+                    _put(e.get("stk_cd"), e.get("stk_nm"))
+        elif walker == "deferred":
+            for batch in (data.get("items") if isinstance(data, dict) else None) or []:
+                if not isinstance(batch, dict):
+                    continue
+                for order in batch.get("orders") or []:
+                    if isinstance(order, dict):
+                        _put(order.get("code"), order.get("name"))
+        elif walker == "external":
+            accounts = data.get("accounts") if isinstance(data, dict) else None
+            if isinstance(accounts, dict):
+                for acct in accounts.values():
+                    if not isinstance(acct, dict):
+                        continue
+                    for h in acct.get("holdings") or []:
+                        if isinstance(h, dict):
+                            _put(h.get("code"), h.get("name"))
+    return out
+
+
+def scrub_stock_codes(text: str, name_map: dict[str, str] | None = None) -> str:
+    """표시용: `종목명(코드)` → 종목명, 알려진 6자리 코드 → 종목명(없으면 제거)."""
+    name_map = name_map or {}
+    raw = text or ""
+
+    def _paren(m: re.Match[str]) -> str:
+        return (m.group(1) or "").strip()
+
+    scrubbed = _NAME_PAREN_CODE_RE.sub(_paren, raw)
+
+    def _bare(m: re.Match[str]) -> str:
+        code = m.group(1)
+        return name_map.get(code, "")
+
+    scrubbed = _TICKER_RE.sub(_bare, scrubbed)
+    scrubbed = re.sub(r"[ \t]{2,}", " ", scrubbed)
+    scrubbed = re.sub(r" *\n *", "\n", scrubbed)
+    return scrubbed.strip()
+
+
+def resolve_names_for_text(text: str, name_map: dict[str, str] | None = None) -> list[str]:
+    """필터·표시용 종목명 목록 (코드는 포함하지 않음)."""
+    name_map = name_map or local_code_name_map()
+    names = extract_names(text)
+    for code in extract_tickers(text):
+        nm = name_map.get(code, "")
+        if nm and nm not in names:
+            names.append(nm)
+    return names[:20]
 
 
 def classify_category(text: str, *, hint: str = "") -> str:
@@ -100,12 +192,16 @@ def record_dashboard_event(
         if not text:
             return
         cat = (category or classify_category(text)).upper()
+        name_map = local_code_name_map()
+        raw_title = (title or _title_from_body(text))[:160]
         row = {
             "ts": _now_kst_iso(),
             "category": cat,
-            "title": (title or _title_from_body(text))[:160],
+            # 원문 보관(이후 종목명 해석용) — API 응답 시에만 코드 스크럽
+            "title": raw_title[:160],
             "body": text[:8000],
-            "tickers": extract_tickers(text),
+            "tickers": extract_tickers(text),  # 내부 해석용(로드 시 종목명으로 변환)
+            "names": resolve_names_for_text(text, name_map),
             "source": str(source or "telegram")[:40],
         }
         line = json.dumps(row, ensure_ascii=False) + "\n"
@@ -140,6 +236,12 @@ def load_dashboard_events(
         return []
     cat = (category or "").strip().upper()
     query = (q or "").strip().lower()
+    # 검색어가 6자리 코드면 종목명으로 바꿔 필터 (표현·필터는 종목명 기준)
+    name_map = local_code_name_map()
+    if query and re.fullmatch(r"\d{6}", query):
+        query = (name_map.get(query) or "").lower()
+        if not query:
+            return []
     out: list[dict] = []
     for line in reversed(raw_lines):
         line = line.strip()
@@ -151,12 +253,16 @@ def load_dashboard_events(
             continue
         if not isinstance(row, dict):
             continue
+        raw_title = str(row.get("title") or "")
+        raw_body = str(row.get("body") or "")
+        stored_names = [str(n) for n in (row.get("names") or []) if n]
+        names = stored_names or resolve_names_for_text(f"{raw_title}\n{raw_body}", name_map)
         item = {
             "ts": str(row.get("ts") or ""),
             "category": str(row.get("category") or "INFO").upper(),
-            "title": str(row.get("title") or "")[:160],
-            "body": str(row.get("body") or "")[:8000],
-            "tickers": [str(t) for t in (row.get("tickers") or []) if t][:20],
+            "title": scrub_stock_codes(raw_title, name_map)[:160],
+            "body": scrub_stock_codes(raw_body, name_map)[:8000],
+            "names": names[:20],
             "source": str(row.get("source") or "")[:40],
         }
         if cat and cat not in ("ALL", "전체") and item["category"] != cat:
@@ -170,7 +276,7 @@ def load_dashboard_events(
             else:
                 continue
         if query:
-            blob = f"{item['title']}\n{item['body']}\n{' '.join(item['tickers'])}".lower()
+            blob = f"{item['title']}\n{item['body']}\n{' '.join(item['names'])}".lower()
             if query not in blob:
                 continue
         out.append(item)

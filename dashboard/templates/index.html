@@ -58,7 +58,7 @@
       <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-col min-h-[28rem]">
         <div class="flex flex-wrap gap-2 items-center mb-2">
           <div id="catPills" class="flex flex-wrap gap-1"></div>
-          <input id="searchBox" placeholder="검색" class="ml-auto text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1 w-36" />
+          <input id="searchBox" placeholder="종목명 검색" class="ml-auto text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1 w-40" />
         </div>
         <div id="feed" class="flex-1 overflow-y-auto space-y-2 max-h-[32rem]"></div>
       </div>
@@ -67,7 +67,7 @@
         <table class="w-full text-sm">
           <thead class="text-left text-slate-500">
             <tr>
-              <th class="py-1 pr-2">종목</th>
+              <th class="py-1 pr-2">종목명</th>
               <th class="py-1 pr-2">PnL%</th>
               <th class="py-1">구간</th>
             </tr>
@@ -101,6 +101,7 @@
     let activeCat = '';
     let pnlChart, guardChart;
     let es = null;
+    let lastPositions = {positions: [], data_warning: ''};
 
     function applyTheme() {
       const dark = localStorage.getItem('dash-theme') === 'dark';
@@ -144,6 +145,10 @@
       return r.json();
     }
 
+    function escapeHtml(s) {
+      return String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
     function renderFeed(events) {
       const box = document.getElementById('feed');
       box.innerHTML = '';
@@ -152,9 +157,13 @@
         card.className = 'rounded-lg border border-slate-200 dark:border-slate-800 p-2';
         const sum = document.createElement('summary');
         sum.className = 'cursor-pointer text-sm';
+        const names = (ev.names || []).filter(Boolean);
+        const nameChips = names.length
+          ? names.map(n => `<span class="ml-1 text-xs px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200">${escapeHtml(n)}</span>`).join('')
+          : '';
         sum.innerHTML = `<span class="text-slate-500 tabular">${(ev.ts||'').slice(11,19)}</span>
-          <span class="ml-2 text-xs px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800">${ev.category||''}</span>
-          <span class="ml-2 font-medium">${ev.title||''}</span>`;
+          <span class="ml-2 text-xs px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800">${escapeHtml(ev.category||'')}</span>
+          <span class="ml-2 font-medium">${escapeHtml(ev.title||'')}</span>${nameChips}`;
         const pre = document.createElement('div');
         pre.className = 'mono-feed mt-2 text-slate-700 dark:text-slate-300';
         pre.textContent = ev.body || '';
@@ -164,9 +173,15 @@
     }
 
     function renderPositions(data) {
+      lastPositions = data || {positions: [], data_warning: ''};
+      const q = document.getElementById('searchBox').value.trim().toLowerCase();
       const body = document.getElementById('posBody');
       body.innerHTML = '';
-      (data.positions||[]).forEach(p => {
+      const rows = (lastPositions.positions||[]).filter(p => {
+        if (!q) return true;
+        return String(p.name||'').toLowerCase().includes(q);
+      });
+      rows.forEach(p => {
         const tr = document.createElement('tr');
         tr.className = 'border-t border-slate-100 dark:border-slate-800';
         const hard = Number(p.hard_stop||0), entry = Number(p.entry_price||0), last = Number(p.last_price||0);
@@ -175,8 +190,8 @@
         const hi = Math.max(tp||entry, entry, last||entry) || 1;
         const pct = Math.max(0, Math.min(100, ((last-lo)/(hi-lo||1))*100));
         tr.innerHTML = `<td class="py-2 pr-2 align-top">
-            <div class="font-medium">${p.name||''} <span class="text-slate-500">${p.code||''}</span></div>
-            <div class="text-xs text-slate-500">${p.source||''} · ${p.status||''}</div>
+            <div class="font-medium">${escapeHtml(p.name||'-')}</div>
+            <div class="text-xs text-slate-500">${escapeHtml(p.source||'')} · ${escapeHtml(p.status||'')}</div>
           </td>
           <td class="py-2 pr-2 align-top ${pnlClass(p.pnl_pct)}">${p.pnl_pct==null?'-':p.pnl_pct.toFixed(2)+'%'}</td>
           <td class="py-2 align-top min-w-[9rem]">
@@ -186,7 +201,7 @@
         body.appendChild(tr);
       });
       const w = document.getElementById('posWarn');
-      if (data.data_warning) { w.textContent = data.data_warning; w.classList.remove('hidden'); }
+      if (lastPositions.data_warning) { w.textContent = lastPositions.data_warning; w.classList.remove('hidden'); }
       else w.classList.add('hidden');
     }
 
@@ -256,7 +271,10 @@
       es.onerror = () => {};
     }
     document.getElementById('sseToggle').onchange = connectSSE;
-    document.getElementById('searchBox').onkeydown = (e) => { if (e.key==='Enter') loadEvents(); };
+    document.getElementById('searchBox').onkeydown = (e) => {
+      if (e.key==='Enter') { loadEvents(); renderPositions(lastPositions); }
+    };
+    document.getElementById('searchBox').oninput = () => { renderPositions(lastPositions); };
 
     async function boot() {
       await Promise.all([loadOverview(), loadEvents(), loadPositions(), loadAnalytics()]);

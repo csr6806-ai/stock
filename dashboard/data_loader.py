@@ -73,9 +73,26 @@ def _holding_days(registered_at: str) -> int | None:
         return None
 
 
+def _resolve_display_name(code: object, name: object, name_map: dict[str, str]) -> str:
+    """대시보드 표시용 종목명만 — 코드는 반환하지 않음."""
+    nm = str(name or "").strip()
+    if nm:
+        return nm
+    c = str(code or "").strip().zfill(6)
+    if len(c) == 6 and c.isdigit():
+        return name_map.get(c, "")
+    return ""
+
+
 def load_positions() -> dict:
     warnings: list[str] = []
     positions: list[dict] = []
+    try:
+        from utils.dashboard_events import local_code_name_map
+
+        name_map = local_code_name_map()
+    except Exception:
+        name_map = {}
 
     auto, w = _safe_json(_DATA / "auto_stops.json", {"items": []})
     if w:
@@ -96,8 +113,7 @@ def load_positions() -> dict:
             positions.append(
                 {
                     "source": "auto_stop",
-                    "code": str(raw.get("stk_cd") or ""),
-                    "name": str(raw.get("stk_nm") or ""),
+                    "name": _resolve_display_name(raw.get("stk_cd"), raw.get("stk_nm"), name_map),
                     "qty": int(raw.get("qty") or 0),
                     "status": str(raw.get("status") or ""),
                     "entry_price": int(entry) if entry else 0,
@@ -131,8 +147,7 @@ def load_positions() -> dict:
                 positions.append(
                     {
                         "source": "deferred_sell",
-                        "code": str(order.get("code") or ""),
-                        "name": str(order.get("name") or ""),
+                        "name": _resolve_display_name(order.get("code"), order.get("name"), name_map),
                         "qty": int(order.get("qty") or 0),
                         "status": "deferred",
                         "entry_price": int(avg) if avg else 0,
@@ -168,8 +183,7 @@ def load_positions() -> dict:
                     positions.append(
                         {
                             "source": f"external:{acct_name}",
-                            "code": str(h.get("code") or ""),
-                            "name": str(h.get("name") or ""),
+                            "name": _resolve_display_name(h.get("code"), h.get("name"), name_map),
                             "qty": int(h.get("qty") or 0),
                             "status": "external",
                             "entry_price": int(avg) if avg else 0,
