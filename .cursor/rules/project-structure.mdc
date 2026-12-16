@@ -20,7 +20,9 @@ alwaysApply: true
 | `telegram/commands/` | 사용자 명령어별 처리 모듈 |
 | `trading/` | 국내 매매 전략·주문 실행 로직 |
 | `overseas/` | 미국(해외) 주식 전용 — 관심종목·시세·스크리닝 (국내 trading/watch 와 분리) |
-| `utils/` | 프로젝트 공통 유틸리티 |
+| `web/` | Vercel Next.js 대시보드 (Supabase 읽기, 공개 도메인 정본) |
+| `supabase/` | 대시보드 DB 스키마·RLS·grants SQL (별도 Supabase 프로젝트) |
+| `utils/` | 프로젝트 공통 유틸리티 (`supabase_sync` 등) |
 | `config/` | 설정·인증 정보 |
 | `config/data/` | 실행 중 생성·변경되는 JSON 설정 |
 | `tr_docs/` | 키움 REST API TR 명세 파일 |
