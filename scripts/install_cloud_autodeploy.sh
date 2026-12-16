@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install systemd oneshot + 2-minute timer for scripts/cloud_update.sh on Oracle Cloud.
+# Install systemd oneshot + 30-second timer for scripts/cloud_update.sh on Oracle Cloud.
 set -euo pipefail
 
 ROOT="/home/opc/ai-stock"
@@ -40,12 +40,12 @@ EOF
 
 sudo tee "$TIMER_PATH" >/dev/null <<'EOF'
 [Unit]
-Description=Run ai-stock auto-deploy every 2 minutes
+Description=Run ai-stock auto-deploy every 30 seconds
 
 [Timer]
-OnBootSec=1min
-OnUnitActiveSec=2min
-AccuracySec=30s
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
 Unit=ai-stock-autodeploy.service
 
 [Install]

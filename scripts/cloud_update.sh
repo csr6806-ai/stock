@@ -38,6 +38,39 @@ service_status_detail() {
   sudo systemctl is-active "$SERVICE" 2>/dev/null || echo "unknown"
 }
 
+ensure_autodeploy_timer() {
+  # 머지 후 적용·재기동 폴링: 30초 (구버전 2분 → 승격)
+  local timer_path="/etc/systemd/system/ai-stock-autodeploy.timer"
+  local want_interval="OnUnitActiveSec=30s"
+  if [[ ! -f "$timer_path" ]]; then
+    log "autodeploy timer not installed — skip interval sync"
+    return 0
+  fi
+  if grep -q "^${want_interval}$" "$timer_path" 2>/dev/null; then
+    return 0
+  fi
+  log "updating ai-stock-autodeploy.timer → 30s"
+  sudo tee "$timer_path" >/dev/null <<'EOF'
+[Unit]
+Description=Run ai-stock auto-deploy every 30 seconds
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Unit=ai-stock-autodeploy.service
+
+[Install]
+WantedBy=timers.target
+EOF
+  if command -v restorecon >/dev/null 2>&1; then
+    sudo restorecon -v "$timer_path" 2>/dev/null || true
+  fi
+  sudo systemctl daemon-reload
+  sudo systemctl restart ai-stock-autodeploy.timer || sudo systemctl enable --now ai-stock-autodeploy.timer || true
+  log "autodeploy timer interval synced to 30s"
+}
+
 # Telegram via utils.cloud_deploy_notify — never fail the deploy on notify errors.
 # stderr is kept so journalctl shows import/send failures.
 notify_py() {
@@ -173,6 +206,7 @@ chmod +x "${ROOT}/scripts/"*.sh 2>/dev/null || true
 if command -v chcon >/dev/null 2>&1; then
   chcon -R -t bin_t "${ROOT}/scripts/" 2>/dev/null || true
 fi
+ensure_autodeploy_timer
 NEW_COMMIT="$(git rev-parse HEAD)"
 
 CHANGED="$(git diff --name-only "$PREV_COMMIT" HEAD || true)"
