@@ -37,6 +37,7 @@ CFG = {
     "rebalance_protect_return_pct": -3.0,
     "rebalance_sector_excess_enabled": True,
     "include_external_accounts": True,
+    "sector_include_external": False,
     "external_accounts_scope": ["한투", "삼증"],
     "external_cache_ttl_sec": 180,
     "external_fail_mode": "kiwoom_only",
@@ -93,38 +94,46 @@ class CrossAccountSectorTest(unittest.TestCase):
     def setUp(self) -> None:
         clear_external_cache()
 
-    def test_external_sector_hard_reject(self) -> None:
-        # 키움 현금만 · 타사 반도체 이미 35% → 신규 반도체 매수 REJECT
-        pf = _portfolio(10_000_000)  # assets 10M, equity 0
+    def test_external_excluded_from_sector_by_default(self) -> None:
+        # 키움 현금만 · 타사 반도체 과다해도 섹터 과노출 기각 없음 (기본 타사 제외)
+        pf = _portfolio(10_000_000)
         ext = _ext(
-            ("E1", 2_000_000, "반도체", "한투"),
-            ("E2", 1_500_000, "반도체", "삼증"),
+            ("E1", 3_000_000, "반도체", "한투"),
+            ("E2", 2_000_000, "반도체", "삼증"),
+            ("E3", 2_000_000, "반도체", "한투"),
+            ("DUP", 1_000_000, "반도체", "삼증"),
         )
-        # total_base=13.5M, sector 3.5M ≈ 25.9% — add more to exceed 30%
+        d = _mgr().evaluate_buy(pf, "K1", 100_000, markets=_markets(), ext_positions=ext)
+        self.assertNotEqual(d.action, ACTION_REJECT)
+        self.assertGreater(d.allowed, 0)
+
+    def test_external_sector_hard_reject_when_enabled(self) -> None:
+        # sector_include_external=true 이면 타사 합산으로 REJECT
+        pf = _portfolio(10_000_000)
         ext = _ext(
             ("E1", 3_000_000, "반도체", "한투"),
             ("E2", 2_000_000, "반도체", "삼증"),
         )
-        # total_base = 15M, sector 5M = 33.3% > 30%
-        d = _mgr().evaluate_buy(pf, "K1", 100_000, markets=_markets(), ext_positions=ext)
+        d = _mgr(sector_include_external=True).evaluate_buy(
+            pf, "K1", 100_000, markets=_markets(), ext_positions=ext
+        )
         self.assertEqual(d.action, ACTION_REJECT)
         self.assertIn("반도체", d.message)
         self.assertIn("타사", d.message)
 
     def test_duplicate_ticker_no_double_count(self) -> None:
-        # 키움+한투 동일 DUP 종목 → 종목 수 1 (더블카운트 금지), 평가액은 합산
+        # sector_include_external 켜면 키움+한투 동일 DUP → 종목 수 1, 평가액 합산
         pf = _portfolio(
             97_000_000,
             _pos("DUP", 1_000_000),
             _pos("E1", 1_000_000),
         )
         ext = _ext(("DUP", 1_500_000, "반도체", "한투"))
-        # unique: DUP, E1 → buy E2 = 3종목 (max) → soft SCALE, not REJECT
-        d = _mgr().evaluate_buy(pf, "E2", 100_000, markets=_markets(25), ext_positions=ext)
+        mgr = _mgr(sector_include_external=True)
+        d = mgr.evaluate_buy(pf, "E2", 100_000, markets=_markets(25), ext_positions=ext)
         self.assertNotEqual(d.action, ACTION_REJECT)
         self.assertIn(d.action, (ACTION_ALLOW, ACTION_SCALE))
-        # DUP 을 키움·타사 각각 세면 4종목이 되지만 합치면 3 → E3 추가 시 4종목 REJECT
-        d2 = _mgr().evaluate_buy(
+        d2 = mgr.evaluate_buy(
             pf, "E3", 100_000, markets=_markets(25), ext_positions=ext, pending=[("E2", 100_000)]
         )
         self.assertEqual(d2.action, ACTION_REJECT)
@@ -190,8 +199,10 @@ class CrossAccountSectorTest(unittest.TestCase):
         self.assertEqual(d.external_sync_status, STATUS_DISABLED)
         self.assertEqual(d.action, ACTION_ALLOW)
 
-        # enabled with same huge external sector → REJECT
-        d2 = _mgr().evaluate_buy(pf, "K1", 100_000, markets=_markets(25), ext_positions=ext)
+        # sector_include_external 켠 경우 타사 과노출 → REJECT
+        d2 = _mgr(sector_include_external=True).evaluate_buy(
+            pf, "K1", 100_000, markets=_markets(25), ext_positions=ext
+        )
         self.assertEqual(d2.action, ACTION_REJECT)
 
     def test_report_format_no_emoji(self) -> None:
