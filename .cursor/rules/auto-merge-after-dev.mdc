@@ -1,0 +1,30 @@
+---
+description: 소스 개발 변경 적용 후 main에 바로 머지
+alwaysApply: true
+---
+
+# 개발 변경 즉시 머지
+
+사용자가 **소스 개발·수정·버그픽스**를 요청해 코드를 바꾼 작업은, 적용이 끝나면 **별도 “머지해줘” 없이** `main`에 바로 머지한다.
+
+## 절차 (필수)
+
+1. 테스트·`utils.changelog add`·커밋·push 까지 끝낸다.
+2. PR을 만든다 (`ManagePullRequest` create_pr, base=`main`).
+3. **같은 턴에서** mergeable 이면 즉시 머지한다.
+
+```bash
+gh pr merge <번호> --merge --delete-branch
+```
+
+4. 머지 후 사용자에게 PR 번호·머지 완료만 짧게 알린다. (머지 대기 안내·“머지할까요?” 질문은 하지 않는다.)
+
+## 예외 (머지하지 않음)
+
+- 사용자가 **머지하지 마 / draft만 / 검토 먼저** 등 명시적으로 보류를 요청한 경우
+- PR이 conflict·required check 실패로 mergeable 이 아닌 경우 → 고친 뒤 다시 머지 시도. 막히면 사유만 보고
+- 코드 변경 없는 설명·조회·로그 확인만 한 대화
+
+## 범위
+
+- Cloud Agent·로컬 Agent 모두 적용. 텔레그램 `고도화` 승인 개발과 별개로, **이 채팅에서 만든 소스 PR**에 적용한다.
