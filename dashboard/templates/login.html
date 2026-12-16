@@ -41,5 +41,10 @@
       </button>
     </form>
   </div>
+  <script>
+    document.querySelector('form')?.addEventListener('submit', () => {
+      try { localStorage.setItem('dash-login-at', new Date().toISOString()); } catch (_) {}
+    });
+  </script>
 </body>
 </html>
