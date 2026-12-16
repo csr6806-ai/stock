@@ -108,6 +108,50 @@ class RecordTest(_Project):
         # 요약과 동일한 상세는 한 번만
         self.assertEqual(notice.count("첫 요약 문장"), 1)
 
+    def test_auto_detect_notice_is_human_readable(self) -> None:
+        """자동 감지는 raw JSON 조각 대신 영역·키 요약 3줄."""
+        self.record()
+        settings = self.root / "config" / "data" / "settings-default.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(
+            '{\n  "auto_buy": {\n    "risk_sizing_min_scale": 0.3\n  }\n}\n',
+            encoding="utf-8",
+        )
+        self.record()
+        settings.write_text(
+            '{\n  "auto_buy": {\n    "risk_sizing_min_scale": 0.3,\n'
+            '    "max_soften_flags": 1,\n'
+            '    "min_combined_scale": 0.35,\n'
+            '    "min_order_amount_krw": 100000\n'
+            "  }\n}\n",
+            encoding="utf-8",
+        )
+        (self.root / "trading" / "auto_buy.py").write_text(
+            "def evaluate_compound_soften(c, s):\n    return True, 1.0, ''\n",
+            encoding="utf-8",
+        )
+        entry = self.record(title="자동 감지 (프로그램 시작 시)", kind=cl.KIND_AUTO)
+        self.assertIsNotNone(entry)
+        notice = cl.detect_notice_text(entry, base=self.base)
+        content = [
+            ln.strip()[2:] for ln in notice.splitlines() if ln.strip().startswith("- ")
+        ]
+        self.assertLessEqual(len(content), 3)
+        self.assertGreaterEqual(len(content), 1)
+        # raw JSON key:value 단독 줄이 본문이 되면 안 됨
+        for ln in content:
+            self.assertFalse(
+                ln.strip().startswith('"max_soften_flags"')
+                or ln.strip().startswith('"min_combined_scale"')
+                or ln.strip().startswith('"risk_sizing_min_scale"'),
+                msg=f"raw json fragment in notice: {ln!r}",
+            )
+        blob = "\n".join(content)
+        self.assertTrue(
+            "설정" in blob or "매매" in blob or "max_soften_flags" in blob or "evaluate_compound_soften" in blob,
+            msg=blob,
+        )
+
 
 class BriefingTest(_Project):
     def test_briefing_entries_and_pending(self) -> None:

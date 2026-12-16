@@ -20,6 +20,7 @@ import argparse
 import difflib
 import hashlib
 import json
+import re
 import shutil
 import sys
 import threading
@@ -357,6 +358,32 @@ def _patch_excerpt(e: Entry, base: Path | None = None, max_lines: int = 24) -> l
     return out
 
 
+_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+(\w+)|^\s*class\s+(\w+)")
+_SETTING_KEY_RE = re.compile(r'["\']([a-zA-Z_][\w]{2,})["\']\s*:')
+# JSON/코드 조각만 있는 줄은 사람이 읽기 어려워 제외
+_NOISE_LINE_RE = re.compile(
+    r"^[\{\}\[\],]+$|"
+    r'^["\']?[a-zA-Z_][\w]*["\']?\s*:\s*[\d.]+,?\s*$|'
+    r"^[\d.\-]+,?\s*$|"
+    r"^(true|false|null),?\s*$",
+    re.I,
+)
+_AREA_LABELS = {
+    "trading": "매매",
+    "telegram": "텔레그램",
+    "utils": "유틸",
+    "api": "키움API",
+    "kis": "한투",
+    "tests": "테스트",
+    "config": "설정",
+    "scripts": "스크립트",
+    "dashboard": "대시보드",
+    "realtime": "실시간",
+    "overseas": "해외",
+    ".cursor": "규칙",
+}
+
+
 def _norm_notice_bit(text: str) -> str:
     """중복 판별용 정규화 (공백·말줄임 무시)."""
     t = " ".join((text or "").replace("…", "").split()).casefold()
@@ -380,8 +407,82 @@ def _is_dup_notice_bit(candidate: str, seen: list[str], *, title: str = "") -> b
     return False
 
 
+def _file_role_summaries(e: Entry, *, limit: int = 2) -> list[str]:
+    """영역별 파일 변경을 한글로 요약 (예: 매매: auto_buy.py 수정)."""
+    if not e.files:
+        return []
+    groups: dict[str, list[str]] = {}
+    for f in e.files:
+        parts = f.path.replace("\\", "/").split("/")
+        root = parts[0] if parts else "기타"
+        label = _AREA_LABELS.get(root, root)
+        leaf = parts[-1] if parts else f.path
+        st = STATUS_LABELS.get(f.status, f.status)
+        groups.setdefault(label, []).append(f"{leaf} {st}")
+    bits: list[str] = []
+    for label, items in groups.items():
+        shown = items[:3]
+        extra = len(items) - len(shown)
+        body = ", ".join(shown) + (f" 외 {extra}개" if extra > 0 else "")
+        bits.append(f"{label}: {body}")
+        if len(bits) >= limit:
+            break
+    return bits
+
+
+def _patch_readable_highlights(e: Entry, base: Path | None = None, *, limit: int = 4) -> list[str]:
+    """diff 에서 사람이 읽을 하이라이트만 추출 (설정 키·함수/클래스)."""
+    path = patch_path(e, base)
+    if path is None:
+        return []
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    keys: list[str] = []
+    defs: list[str] = []
+    for line in raw:
+        if not line.startswith("+") or line.startswith("+++"):
+            continue
+        body = line[1:]
+        dm = _DEF_RE.match(body)
+        if dm:
+            name = dm.group(1) or dm.group(2)
+            if name and name not in defs and not name.startswith("_"):
+                defs.append(name)
+            elif name and name not in defs:
+                defs.append(name)
+            continue
+        for km in _SETTING_KEY_RE.finditer(body):
+            key = km.group(1)
+            if key in ("type", "default", "required", "items", "properties"):
+                continue
+            if key not in keys:
+                keys.append(key)
+    out: list[str] = []
+    if keys:
+        shown = keys[:5]
+        extra = len(keys) - len(shown)
+        out.append(
+            "설정·키: "
+            + ", ".join(shown)
+            + (f" 외 {extra}개" if extra > 0 else "")
+            + " 추가/변경"
+        )
+    if defs:
+        shown = defs[:4]
+        extra = len(defs) - len(shown)
+        out.append(
+            "코드: "
+            + ", ".join(shown)
+            + (f" 외 {extra}개" if extra > 0 else "")
+            + " 추가"
+        )
+    return out[:limit]
+
+
 def _three_line_content_summary(e: Entry, *, base: Path | None = None) -> list[str]:
-    """변경 내용만 최대 3줄 (요약·상세 우선, 부족 시 diff). 소스 목록·중복 줄은 제외."""
+    """변경 내용만 최대 3줄 — 사람이 읽을 요약 우선 (자동 감지는 raw JSON diff 금지)."""
     bits: list[str] = []
     candidates: list[str] = []
     body = (e.summary or "").strip()
@@ -391,13 +492,23 @@ def _three_line_content_summary(e: Entry, *, base: Path | None = None) -> list[s
         t = str(d).strip()
         if t:
             candidates.append(t)
+    # 수동 설명이 부족하면: 영역 파일 요약 + diff 하이라이트 (raw 조각 대신)
     if len(candidates) < 3:
-        for line in _patch_excerpt(e, base=base, max_lines=12):
+        candidates.extend(_file_role_summaries(e, limit=2))
+        candidates.extend(_patch_readable_highlights(e, base=base, limit=3))
+    # 최후: 의미 있는 +/- 줄만 (JSON 키:값 단독 줄은 제외)
+    if len(candidates) < 3:
+        for line in _patch_excerpt(e, base=base, max_lines=40):
             if line == "…":
                 continue
-            text = line.lstrip("+- ").strip() if line[:1] in "+-" else line.strip()
-            if text:
-                candidates.append(text)
+            text = line[1:].strip() if line[:1] in "+-" else line.strip()
+            if not text or _NOISE_LINE_RE.match(text):
+                continue
+            if text.startswith(("import ", "from ", "#", "//", '"""', "'''")):
+                continue
+            candidates.append(text)
+            if len(candidates) >= 8:
+                break
     for raw in candidates:
         if _is_dup_notice_bit(raw, bits, title=e.title or ""):
             continue
@@ -405,7 +516,6 @@ def _three_line_content_summary(e: Entry, *, base: Path | None = None) -> list[s
         if len(bits) >= 3:
             break
     if not bits and e.files:
-        # 설명·diff 없을 때만 파일 요약 1줄
         paths = [f.path for f in e.files[:3]]
         joined = ", ".join(paths) + (f" 외 {len(e.files) - 3}개" if len(e.files) > 3 else "")
         bits = [f"파일 {len(e.files)}개: {joined}"]
