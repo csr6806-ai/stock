@@ -182,3 +182,11 @@ def api_schedule(request: Request) -> Response:
     if not isinstance(user, str):
         return user
     return JSONResponse(loader.load_schedule())
+
+
+@app.get("/api/tickers")
+def api_tickers(request: Request, days: int = 7) -> Response:
+    user = _require_user(request)
+    if not isinstance(user, str):
+        return user
+    return JSONResponse(loader.load_tickers(days=days))

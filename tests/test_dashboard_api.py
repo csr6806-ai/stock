@@ -116,6 +116,7 @@ class DashboardAuthApiTest(unittest.TestCase):
                 "/api/positions",
                 "/api/analytics",
                 "/api/schedule",
+                "/api/tickers",
             ):
                 payload = self.client.get(path).text
                 for val in secrets.values():
@@ -249,8 +250,40 @@ class DashboardUpgradeLoadersTest(unittest.TestCase):
         self.assertIn("deploys", sched)
         self.assertIsInstance(sched["jobs"], list)
         analytics = loader.load_analytics(days=7)
-        for key in ("expectancy", "exit_reasons", "by_strategy", "n_trips", "daily_pnl"):
+        for key in (
+            "expectancy",
+            "exit_reasons",
+            "by_strategy",
+            "n_trips",
+            "daily_pnl",
+            "max_drawdown",
+            "max_drawdown_pct",
+            "win_streak",
+            "loss_streak",
+            "guard_skips",
+        ):
             self.assertIn(key, analytics)
+        self.assertEqual(
+            loader._max_drawdown_from_cum(
+                [{"cum_pnl": 0}, {"cum_pnl": 100}, {"cum_pnl": 40}, {"cum_pnl": 80}]
+            ),
+            60,
+        )
+        self.assertEqual(loader._streaks_from_trips([]), (0, 0))
+
+        overview = loader.load_overview()
+        for key in (
+            "autodeploy_timer",
+            "deferred_count",
+            "gap_waiting",
+            "last_deploy_age_sec",
+            "risk_critical",
+        ):
+            self.assertIn(key, overview)
+
+        tickers = loader.load_tickers(days=7)
+        self.assertIn("tickers", tickers)
+        self.assertIsInstance(tickers["tickers"], list)
 
     def test_schedule_api_requires_auth_and_returns_jobs(self) -> None:
         from dashboard import auth
