@@ -5,7 +5,8 @@ alwaysApply: true
 
 # 변경 이력 기록
 
-이 프로젝트는 git 대신 `utils/changelog.py` 로 수정 이력을 관리합니다. 사용자는 텔레그램 `변경이력` 으로 요약·상세·diff 를 확인합니다.
+이 프로젝트는 `utils/changelog.py` 로 수정 이력을 관리합니다. 사용자는 텔레그램 `변경이력` 으로 요약·상세·diff 를 확인합니다.
+로컬 번호(`#23`)와 GitHub PR(`#33`)은 원래 따로 세지만, **알림·목록에는 PR 번호를 우선 표시**하고, 요건 요약은 git 추적 파일로 배포 머신에 전달합니다.
 
 ## 규칙
 
@@ -15,8 +16,15 @@ alwaysApply: true
 $env:PYTHONIOENCODING="utf-8"; python -m utils.changelog add --title "한 줄 제목" --summary "무엇을 왜 바꿨는지 1~2문장" --detail "세부 변경 1" --detail "세부 변경 2"
 ```
 
-- `--title`: 사용자 관점 한 줄 (예: "매수 기준 점수 70 → 60"). `--detail`: 바뀐 동작·기준값·파일 단위 요점 2~6개.
-- 이 명령이 그 사이 바뀐 파일과 +/- 줄 수·diff 를 함께 저장하므로 파일 목록을 따로 적을 필요는 없습니다.
+- `--title`: 사용자 관점 한 줄 (예: "매수 기준 점수 70 → 60"). `--detail`: 바뀐 **동작·기준값·요건** 요점 2~6개 (파일 경로 나열 금지).
+- 이 명령이 그 사이 바뀐 파일과 +/- 줄 수·diff 를 함께 저장하고, 같은 요건을 `config/data/change_notices.jsonl` 에도 append 합니다 (**이 파일은 커밋에 포함**).
+- PR을 만든 뒤 **머지 전에** PR 번호를 붙입니다.
+
+```powershell
+$env:PYTHONIOENCODING="utf-8"; python -m utils.changelog set-pr --pr <PR번호>
+```
+
+- `set-pr` 후 `change_notices.jsonl` 변경분을 같은 브랜치에 커밋·push 한 다음 머지합니다. 재기동 알림이 `PR #N` + 요건 3줄로 나갑니다.
 - 코드 변경 없이 설명·조회만 한 대화는 기록하지 않습니다.
 - `config/config.py`(시크릿)는 추적 대상이 아니며, 시크릿 값을 title·summary·detail 에 쓰지 않습니다.
 - **고도화 프롬프트**(선정 배경·기대 개선 효과 포함)로 구현한 경우: changelog 기록 직후 `utils.dev_prompt_registry add` 로 동일 배경·효과를 등록한다. 중복 안내는 `.cursor/rules/dev-prompt-dedupe.mdc` 를 따른다.

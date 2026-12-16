@@ -75,13 +75,14 @@ class RecordTest(_Project):
         self.assertNotIn("* 소스", notice)
         self.assertNotIn("* 내용", notice)
         self.assertIn("> 상세: 변경이력 3", notice)
+        self.assertNotIn("trading/a.py", notice)
         content_lines = [
             ln for ln in notice.splitlines()
             if ln.strip().startswith("- ")
         ]
         self.assertLessEqual(len(content_lines), 3)
         auto_brief = cl.summary_line(entries[2], brief=True)
-        self.assertIn("trading/a.py", auto_brief)
+        self.assertNotIn("trading/a.py", auto_brief)
 
     def test_detect_notice_content_three_lines_dedupes(self) -> None:
         self.record()
@@ -148,9 +149,59 @@ class RecordTest(_Project):
             )
         blob = "\n".join(content)
         self.assertTrue(
-            "설정" in blob or "매매" in blob or "max_soften_flags" in blob or "evaluate_compound_soften" in blob,
+            "설정" in blob or "max_soften_flags" in blob or "evaluate_compound_soften" in blob,
             msg=blob,
         )
+        self.assertTrue(all("trading/" not in ln for ln in content), msg=blob)
+
+    def test_synced_notice_fills_startup_and_shows_pr(self) -> None:
+        """git 동기 알림이 있으면 재기동 감지가 요건·PR 을 쓰고 파일 경로를 알리지 않는다."""
+        self.record()
+        (self.root / "trading" / "a.py").write_text("A = 2\nB = 2\n", encoding="utf-8")
+        manual = self.record(
+            "승인 입력 오인식 수정",
+            summary="예·네·전각 y 도 승인으로 받고, 메시지 편집이 대기를 깨지 않게 함",
+            details=["대기 중 edited_message 무시", "한글 예/네 승인 인정"],
+            kind=cl.KIND_MANUAL,
+            pr=29,
+        )
+        self.assertIsNotNone(manual.notice_id)
+        notices = cl.load_change_notices(self.root)
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices[0]["pr"], 29)
+        self.assertEqual(notices[0]["files"], ["trading/a.py"])
+
+        # 배포 머신처럼 스냅샷만 예전 상태인 경우: 동일 파일 변경 → 동기 알림 매칭
+        (self.root / "trading" / "a.py").write_text("A = 1\nB = 2\n", encoding="utf-8")
+        # 스냅샷을 되돌리기 위해 manifest/snapshot 을 이전 해시로 — 간단히 새 base 없이
+        # 다시 파일을 바꾼 뒤 auto record
+        (self.root / "trading" / "a.py").write_text("A = 9\nB = 2\n", encoding="utf-8")
+        # 미적용 알림 파일이 겹치도록 notices 의 files 유지, applied 비움
+        entry = self.record(title="자동 감지 (프로그램 시작 시)", kind=cl.KIND_AUTO)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.kind, cl.KIND_MANUAL)
+        self.assertEqual(entry.pr, 29)
+        self.assertEqual(entry.title, "승인 입력 오인식 수정")
+        notice = cl.detect_notice_text(entry, base=self.base)
+        self.assertTrue(notice.startswith("PR #29 "), msg=notice)
+        self.assertIn("예·네·전각 y", notice)
+        self.assertIn("edited_message", notice)
+        self.assertNotIn("trading/a.py", notice)
+        self.assertIn("> 상세: PR #29 · 변경이력", notice)
+        # 한 번 적용되면 재매칭 안 함
+        (self.root / "trading" / "a.py").write_text("A = 10\nB = 2\n", encoding="utf-8")
+        again = self.record(title="자동 감지 (프로그램 시작 시)", kind=cl.KIND_AUTO)
+        self.assertIsNotNone(again)
+        self.assertNotEqual(again.title, "승인 입력 오인식 수정")
+
+    def test_set_notice_pr_updates_synced_file(self) -> None:
+        self.record()
+        (self.root / "trading" / "a.py").write_text("A = 3\n", encoding="utf-8")
+        self.record("알림 PR 연결", summary="요약을 남김", details=["d1"], kind=cl.KIND_MANUAL)
+        updated = cl.set_notice_pr(42, root=self.root)
+        self.assertIsNotNone(updated)
+        self.assertEqual(updated["pr"], 42)
+        self.assertEqual(cl.load_change_notices(self.root)[-1]["pr"], 42)
 
 
 class BriefingTest(_Project):

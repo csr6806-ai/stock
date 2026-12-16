@@ -9,15 +9,17 @@ alwaysApply: true
 
 ## 절차 (필수)
 
-1. 테스트·`utils.changelog add`·커밋·push 까지 끝낸다.
+1. 테스트·`utils.changelog add`(요건 제목·요약·detail, 파일 경로 나열 금지)·커밋·push 까지 끝낸다.
+   - `add` 가 `config/data/change_notices.jsonl` 에도 요건을 남기므로 **이 파일도 커밋**한다.
 2. PR을 만든다 (`ManagePullRequest` create_pr, base=`main`).
-3. **같은 턴에서** mergeable 이면 즉시 머지한다.
+3. PR 번호를 알림에 붙인다 → `python -m utils.changelog set-pr --pr <번호>` → `change_notices.jsonl` 을 같은 브랜치에 커밋·push.
+4. **같은 턴에서** mergeable 이면 즉시 머지한다.
 
 ```bash
 gh pr merge <번호> --merge --delete-branch
 ```
 
-4. 머지 후 사용자에게 PR 번호·머지 완료만 짧게 알린다. (머지 대기 안내·“머지할까요?” 질문은 하지 않는다.)
+5. 머지 후 사용자에게 **PR 번호·머지 완료**만 짧게 알린다. (머지 대기 안내·“머지할까요?” 질문은 하지 않는다.)
 
 ## 예외 (머지하지 않음)
 

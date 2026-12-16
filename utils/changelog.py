@@ -1,15 +1,17 @@
-"""프로그램 변경 이력 — logs/changes/ (git 없이 소스 변경을 기록·조회).
+"""프로그램 변경 이력 — logs/changes/ (로컬) + config/data/change_notices.jsonl (git 동기).
 
-  changelog.jsonl   : 이력 1건 = {id, at, kind, title, summary, details[], files[{path,status,added,removed}], patch}
+  changelog.jsonl   : 로컬 이력 1건 = {id, at, kind, title, summary, details[], files[], patch, pr?}
   snapshot/         : 마지막으로 기록한 시점의 추적 파일 사본 (다음 변경의 diff 기준)
   manifest.json     : 추적 파일 → sha1 (빠른 변경 감지)
   patches/{id}.patch: 그 변경의 unified diff (상세 확인·텔레그램 파일 전송용)
+  change_notices.jsonl (git): 개발 요건 요약·PR 번호 — 배포 머신 재기동 알림이 파일 목록 대신 이 내용을 씀
 
 kind: history(과거 작업 정리) · baseline(기준 스냅샷) · manual(작업 설명 + 그 사이 파일 변경) · auto(설명 없이 감지된 변경)
 추적 대상: TRACK_DIRS 의 .py/.md/.mdc + TRACK_FILES. config/config.py(시크릿)·런타임 데이터(config/data/*.json)는 추적하지 않는다.
 
 CLI (프로젝트 루트에서):
-  python -m utils.changelog add --title "제목" --summary "요약" [--detail "상세"]...   작업 설명 + 변경 파일 기록
+  python -m utils.changelog add --title "제목" --summary "요약" [--detail "상세"]... [--pr N]
+  python -m utils.changelog set-pr --pr N [--notice-id ID]   최근(또는 지정) 동기 알림에 PR 번호 연결
   python -m utils.changelog scan                                                     설명 없이 변경만 감지·기록
   python -m utils.changelog list [개수]  ·  python -m utils.changelog show {id}
 """
@@ -30,6 +32,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE_DIR = ROOT / "logs" / "changes"
+NOTICES_REL = "config/data/change_notices.jsonl"
 TRACK_DIRS = ("api", "kis", "trading", "telegram", "utils", "realtime", "overseas", "tests", "scripts", ".cursor/rules")
 TRACK_FILES = ("main.py", "command_guide.md", "config/data/settings-default.json", "config/config.example.py", ".gitignore")
 TRACK_SUFFIXES = (".py", ".md", ".mdc")
@@ -59,6 +62,8 @@ class Entry:
     details: list[str] = field(default_factory=list)
     files: list[FileChange] = field(default_factory=list)
     patch: str = ""  # logs/changes 기준 상대 경로
+    pr: int | None = None  # GitHub PR 번호 (있으면 알림·목록에 PR #N 우선 표시)
+    notice_id: str = ""  # 동기화된 change_notice id
 
     @property
     def added(self) -> int:
@@ -76,6 +81,141 @@ class Entry:
 
 def _paths(base: Path) -> tuple[Path, Path, Path, Path]:
     return base / "changelog.jsonl", base / "snapshot", base / "manifest.json", base / "patches"
+
+
+def notices_path(root: Path | None = None) -> Path:
+    """git 추적 요건 알림 파일 (배포 머신이 pull 후 재기동 때 사용)."""
+    return (root or ROOT) / NOTICES_REL
+
+
+def _applied_path(base: Path) -> Path:
+    return base / "applied_notices.json"
+
+
+def load_change_notices(root: Path | None = None) -> list[dict]:
+    path = notices_path(root)
+    if not path.is_file():
+        return []
+    out: list[dict] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            raw = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(raw, dict) and raw.get("id"):
+            out.append(raw)
+    return out
+
+
+def _load_applied_notice_ids(base: Path) -> set[str]:
+    path = _applied_path(base)
+    if not path.is_file():
+        return set()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    if isinstance(raw, list):
+        return {str(x) for x in raw}
+    if isinstance(raw, dict):
+        return {str(x) for x in (raw.get("ids") or [])}
+    return set()
+
+
+def _mark_notice_applied(notice_id: str, base: Path) -> None:
+    if not notice_id:
+        return
+    base.mkdir(parents=True, exist_ok=True)
+    ids = _load_applied_notice_ids(base)
+    ids.add(notice_id)
+    path = _applied_path(base)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"ids": sorted(ids)}, ensure_ascii=False, indent=0), encoding="utf-8")
+    tmp.replace(path)
+
+
+def publish_change_notice(
+    *,
+    title: str,
+    summary: str = "",
+    details: list[str] | None = None,
+    files: list[str] | None = None,
+    pr: int | None = None,
+    notice_id: str | None = None,
+    root: Path | None = None,
+) -> dict:
+    """개발 요건 요약을 git 추적 파일에 추가 (재기동 알림·PR 번호 동기화용)."""
+    root = root or ROOT
+    path = notices_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    nid = notice_id or f"n{_now().replace(':', '').replace('-', '')}_{hashlib.sha1((title + str(files)).encode()).hexdigest()[:8]}"
+    notice = {
+        "id": nid,
+        "at": _now(),
+        "title": title,
+        "summary": summary or "",
+        "details": list(details or []),
+        "files": list(files or []),
+        "pr": int(pr) if pr else None,
+    }
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(notice, ensure_ascii=False) + "\n")
+    return notice
+
+
+def set_notice_pr(pr: int, notice_id: str | None = None, *, root: Path | None = None) -> dict | None:
+    """동기 알림에 GitHub PR 번호를 붙인다. notice_id 없으면 가장 건."""
+    root = root or ROOT
+    path = notices_path(root)
+    notices = load_change_notices(root)
+    if not notices:
+        return None
+    target_id = notice_id or str(notices[-1]["id"])
+    updated: dict | None = None
+    lines: list[str] = []
+    for n in notices:
+        if str(n.get("id")) == str(target_id):
+            n = dict(n)
+            n["pr"] = int(pr)
+            updated = n
+        lines.append(json.dumps(n, ensure_ascii=False))
+    if updated is None:
+        return None
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    return updated
+
+
+def match_change_notice(
+    changes: list[FileChange],
+    *,
+    root: Path | None = None,
+    base: Path | None = None,
+) -> dict | None:
+    """미적용 동기 알림 중 변경 파일과 겹치는 가장 오래된 건을 고른다."""
+    if not changes:
+        return None
+    root, base = root or ROOT, base or BASE_DIR
+    applied = _load_applied_notice_ids(base)
+    change_paths = {c.path for c in changes}
+    for notice in load_change_notices(root):
+        nid = str(notice.get("id") or "")
+        if not nid or nid in applied:
+            continue
+        nfiles = {str(p) for p in (notice.get("files") or []) if p}
+        if not nfiles:
+            continue
+        overlap = nfiles & change_paths
+        if not overlap:
+            continue
+        # 알림 파일의 30% 이상 또는 2개 이상 겹치면 동일 작업으로 본다
+        if len(overlap) >= 2 or (len(overlap) / len(nfiles)) >= 0.3:
+            return notice
+    return None
 
 
 def tracked_files(root: Path | None = None) -> list[str]:
@@ -176,6 +316,14 @@ def load_entries(base: Path | None = None) -> list[Entry]:
         except ValueError:
             continue
         raw["files"] = [FileChange(**f) for f in raw.get("files") or []]
+        if raw.get("pr") in ("", 0, "0"):
+            raw["pr"] = None
+        elif raw.get("pr") is not None:
+            try:
+                raw["pr"] = int(raw["pr"])
+            except (TypeError, ValueError):
+                raw["pr"] = None
+        raw.setdefault("notice_id", "")
         out.append(Entry(**{k: v for k, v in raw.items() if k in Entry.__dataclass_fields__}))
     return out
 
@@ -244,10 +392,14 @@ def record(
     *,
     root: Path | None = None,
     base: Path | None = None,
+    pr: int | None = None,
+    publish_notice: bool | None = None,
 ) -> Entry | None:
     """마지막 기록 이후의 파일 변경을 이력 1건으로 남기고 기준 스냅샷을 갱신한다.
     기준이 없으면 기준 스냅샷(baseline)을 만든다. auto 는 변경이 없으면 기록하지 않는다 (None).
-    manual 은 변경 파일이 없어도 작업 설명만으로 기록한다."""
+    manual 은 변경 파일이 없어도 작업 설명만으로 기록한다.
+    auto 이고 git 동기 알림(change_notices)과 파일이 겹치면 그 요건 제목·요약·PR 을 채운다.
+    manual 이면 같은 요건을 change_notices.jsonl 에 남겨 배포 머신이 읽게 한다."""
     root, base = root or ROOT, base or BASE_DIR
     with _lock:
         if _manifest(base) is None:
@@ -261,6 +413,20 @@ def record(
         changes, diff, current = scan(root, base)
         if not changes and kind == KIND_AUTO:
             return None
+
+        notice_id = ""
+        matched: dict | None = None
+        if kind == KIND_AUTO and changes:
+            matched = match_change_notice(changes, root=root, base=base)
+            if matched:
+                title = str(matched.get("title") or title or "배포된 개발 변경")
+                summary = str(matched.get("summary") or summary or "")
+                details = list(matched.get("details") or details or [])
+                if matched.get("pr"):
+                    pr = int(matched["pr"])
+                notice_id = str(matched.get("id") or "")
+                kind = KIND_MANUAL
+
         entry_id = _next_id(base)
         patch = ""
         if diff:
@@ -270,10 +436,34 @@ def record(
             patch = patch_path.relative_to(base).as_posix()
         if not title:
             title = "설명 없이 감지된 변경"
-        entry = Entry(entry_id, _now(), kind, title, summary, list(details or []), changes, patch)
+        do_publish = publish_notice if publish_notice is not None else (kind == KIND_MANUAL and not matched)
+        if do_publish and (summary or details or changes):
+            published = publish_change_notice(
+                title=title,
+                summary=summary or "",
+                details=list(details or []),
+                files=[f.path for f in changes],
+                pr=int(pr) if pr else None,
+                root=root,
+            )
+            notice_id = str(published.get("id") or notice_id)
+        entry = Entry(
+            entry_id,
+            _now(),
+            kind,
+            title,
+            summary,
+            list(details or []),
+            changes,
+            patch,
+            pr=int(pr) if pr else None,
+            notice_id=notice_id,
+        )
         _append(entry, base)
         if changes:
             _update_snapshot(root, base, current, changes)
+        if matched and notice_id:
+            _mark_notice_applied(notice_id, base)
         return entry
 
 
@@ -305,18 +495,10 @@ def _when(at: str) -> str:
 
 
 def _brief_body(e: Entry, max_len: int = 120) -> str:
-    """텔레그램 목록용 한 줄 변경 내용 (요약 → 없으면 첫 상세 → 없으면 파일 요약)."""
+    """텔레그램 목록용 한 줄 변경 내용 (요약 → 없으면 첫 상세). 파일 경로는 쓰지 않는다."""
     body = (e.summary or "").strip()
     if not body and e.details:
         body = str(e.details[0]).strip()
-    if not body and e.files:
-        parts = [
-            f"{f.path} (+{f.added}/-{f.removed})"
-            for f in e.files[:3]
-        ]
-        body = ", ".join(parts)
-        if len(e.files) > 3:
-            body += f" 외 {len(e.files) - 3}개"
     if not body:
         return ""
     if len(body) > max_len:
@@ -324,16 +506,34 @@ def _brief_body(e: Entry, max_len: int = 120) -> str:
     return body
 
 
-def summary_line(e: Entry, *, brief: bool = False, max_summary: int = 120) -> str:
-    """'#12 10/20 22:54 [수정] 점수 상·하한 제거 · 파일 9개 (+120/-30)'.
-
-    brief=True 이면 다음 줄에 요약(없으면 첫 상세·파일)을 간략히 붙인다.
+def summary_line(
+    e: Entry,
+    *,
+    brief: bool = False,
+    max_summary: int = 120,
+    for_notice: bool = False,
+) -> str:
+    """목록: '#12 … [수정] 제목' 또는 PR 있으면 'PR #33 … [수정] 제목'.
+    for_notice=True 이면 파일 개수 생략(텔레그램 알림용).
+    brief=True 이면 다음 줄에 요약(없으면 첫 상세)을 간략히 붙인다.
     """
-    files = f" · 파일 {len(e.files)}개 (+{e.added}/-{e.removed})" if e.files else ""
-    head = f"#{e.id} {_when(e.at)} [{KIND_LABELS.get(e.kind, e.kind)}] {e.title}{files}"
+    label = KIND_LABELS.get(e.kind, e.kind)
+    if e.pr:
+        head = f"PR #{e.pr} {_when(e.at)} [{label}] {e.title}"
+        if not for_notice:
+            head += f" · 이력 #{e.id}"
+    else:
+        head = f"#{e.id} {_when(e.at)} [{label}] {e.title}"
+    if e.files and not for_notice:
+        head += f" · 파일 {len(e.files)}개 (+{e.added}/-{e.removed})"
     if not brief:
         return head
     body = _brief_body(e, max_summary)
+    # 알림·목록 brief 에서는 파일 경로 나열 대신 요건 요약만
+    if for_notice and body and ("/" in body and ".py" in body):
+        body = (e.summary or (e.details[0] if e.details else "") or "").strip()
+        if len(body) > max_summary:
+            body = body[: max_summary - 1] + "…"
     return f"{head}\n  {body}" if body else head
 
 
@@ -482,7 +682,7 @@ def _patch_readable_highlights(e: Entry, base: Path | None = None, *, limit: int
 
 
 def _three_line_content_summary(e: Entry, *, base: Path | None = None) -> list[str]:
-    """변경 내용만 최대 3줄 — 사람이 읽을 요약 우선 (자동 감지는 raw JSON diff 금지)."""
+    """개발 요건 내용만 최대 3줄 — 파일 경로·raw JSON diff 금지."""
     bits: list[str] = []
     candidates: list[str] = []
     body = (e.summary or "").strip()
@@ -492,35 +692,21 @@ def _three_line_content_summary(e: Entry, *, base: Path | None = None) -> list[s
         t = str(d).strip()
         if t:
             candidates.append(t)
-    # 수동 설명이 부족하면: 영역 파일 요약 + diff 하이라이트 (raw 조각 대신)
+    # 요건 설명이 부족할 때만 설정 키·함수명 하이라이트 (파일명 나열은 하지 않음)
     if len(candidates) < 3:
-        candidates.extend(_file_role_summaries(e, limit=2))
         candidates.extend(_patch_readable_highlights(e, base=base, limit=3))
-    # 최후: 의미 있는 +/- 줄만 (JSON 키:값 단독 줄은 제외)
-    if len(candidates) < 3:
-        for line in _patch_excerpt(e, base=base, max_lines=40):
-            if line == "…":
-                continue
-            text = line[1:].strip() if line[:1] in "+-" else line.strip()
-            if not text or _NOISE_LINE_RE.match(text):
-                continue
-            if text.startswith(("import ", "from ", "#", "//", '"""', "'''")):
-                continue
-            candidates.append(text)
-            if len(candidates) >= 8:
-                break
     for raw in candidates:
         if _is_dup_notice_bit(raw, bits, title=e.title or ""):
             continue
+        # 경로처럼 보이는 줄은 알림에서 제외
+        if re.search(r"[\w.-]+\.py\b", raw) and ("/" in raw or raw.count(".py") == 1 and ":" in raw):
+            if raw.startswith(("매매:", "텔레그램:", "유틸:", "설정:", "테스트:", "규칙:")):
+                continue
         bits.append(raw)
         if len(bits) >= 3:
             break
-    if not bits and e.files:
-        paths = [f.path for f in e.files[:3]]
-        joined = ", ".join(paths) + (f" 외 {len(e.files) - 3}개" if len(e.files) > 3 else "")
-        bits = [f"파일 {len(e.files)}개: {joined}"]
     if not bits:
-        return []
+        bits = ["개발 요건 요약이 없습니다. 아래 상세 번호으로 확인하세요."]
     out: list[str] = []
     for b in bits[:3]:
         if len(b) > 120:
@@ -536,14 +722,17 @@ def detect_notice_text(
     max_files: int = 2,
     max_diff_lines: int = 3,
 ) -> str:
-    """재기동·scan 자동 감지 텔레그램용: 제목 + 변경 내용 최대 3줄(중복 제외).
+    """재기동·scan 텔레그램용: PR·제목 + 개발 요건 최대 3줄(파일 목록 없음).
 
     max_files / max_diff_lines 는 하위 호환용(호출부)이며, 실제 표시는 내용 3줄로 고정한다.
     """
     del max_files, max_diff_lines
-    lines = [summary_line(e)]
+    lines = [summary_line(e, for_notice=True)]
     lines += _three_line_content_summary(e, base=base)
-    lines.append(f"> 상세: 변경이력 {e.id}")
+    if e.pr:
+        lines.append(f"> 상세: PR #{e.pr} · 변경이력 {e.id}")
+    else:
+        lines.append(f"> 상세: 변경이력 {e.id}")
     text = "\n".join(lines)
     if len(text) > 3500:
         text = text[:3500] + "\n...(생략)"
@@ -551,7 +740,12 @@ def detect_notice_text(
 
 
 def detail_lines(e: Entry, max_files: int = 40) -> list[str]:
-    lines = [f"[변경 이력 #{e.id}] {e.title}", f"* 일시: {_when(e.at)} · 구분: {KIND_LABELS.get(e.kind, e.kind)}"]
+    head = f"[변경 이력 #{e.id}] {e.title}"
+    if e.pr:
+        head = f"[PR #{e.pr} · 변경 이력 #{e.id}] {e.title}"
+    lines = [head, f"* 일시: {_when(e.at)} · 구분: {KIND_LABELS.get(e.kind, e.kind)}"]
+    if e.pr:
+        lines.append(f"* GitHub PR: #{e.pr}")
     if e.summary:
         lines.append(f"* 요약: {e.summary}")
     if e.details:
@@ -585,10 +779,15 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="python -m utils.changelog", description="프로그램 변경 이력")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    add = sub.add_parser("add", help="작업 설명 + 그 사이 변경 파일 기록")
+    add = sub.add_parser("add", help="작업 설명 + 그 사이 변경 파일 기록 (+ git 동기 알림)")
     add.add_argument("--title", required=True)
     add.add_argument("--summary", default="")
     add.add_argument("--detail", action="append", default=[])
+    add.add_argument("--pr", type=int, default=None, help="GitHub PR 번호 (알림에 PR #N 표시)")
+    add.add_argument("--no-publish", action="store_true", help="change_notices.jsonl 에 남기지 않음")
+    set_pr = sub.add_parser("set-pr", help="동기 알림에 PR 번호 연결 (머지 직전)")
+    set_pr.add_argument("--pr", type=int, required=True)
+    set_pr.add_argument("--notice-id", default=None, help="없으면 가장 최근 알림")
     sub.add_parser("scan", help="설명 없이 변경만 감지·기록")
     lst = sub.add_parser("list", help="최근 이력")
     lst.add_argument("count", nargs="?", type=int, default=15)
@@ -597,8 +796,23 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.cmd == "add":
-        entry = record(args.title, args.summary, args.detail, KIND_MANUAL)
+        entry = record(
+            args.title,
+            args.summary,
+            args.detail,
+            KIND_MANUAL,
+            pr=args.pr,
+            publish_notice=not args.no_publish,
+        )
         print(summary_line(entry))
+        if entry and entry.notice_id:
+            print(f"notice: {entry.notice_id} → {NOTICES_REL}")
+    elif args.cmd == "set-pr":
+        notice = set_notice_pr(args.pr, args.notice_id)
+        if notice is None:
+            print("동기 알림이 없습니다. 먼저 changelog add 로 기록하세요.")
+            return 1
+        print(f"PR #{args.pr} ← notice {notice.get('id')} · {notice.get('title')}")
     elif args.cmd == "scan":
         entry = record()
         print(summary_line(entry) if entry else "변경 없음")

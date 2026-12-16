@@ -82,7 +82,10 @@ def _scan_job() -> None:
 
 
 def record_on_startup() -> None:
-    """프로그램 시작 시 마지막 기록 이후 바뀐 소스를 '자동 감지' 이력으로 남긴다 (백그라운드)."""
+    """프로그램 시작 시 마지막 기록 이후 바뀐 소스를 이력으로 남긴다 (백그라운드).
+
+    git 에 동기된 change_notices 가 있으면 파일 목록 대신 개발 요건·PR 번호로 알린다.
+    """
 
     def _job() -> None:
         try:
@@ -90,12 +93,11 @@ def record_on_startup() -> None:
         except Exception as exc:
             print(f"[changelog] 시작 시 변경 감지 실패: {exc}", flush=True)
             return
-        if entry is not None:
-            print(f"[changelog] {changelog.summary_line(entry)}", flush=True)
-            if entry.kind == changelog.KIND_AUTO:
-                send_message(
-                    f"[변경이력] 지난 실행 이후 소스 변경 감지\n"
-                    f"{changelog.detect_notice_text(entry)}"
-                )
+        if entry is None:
+            return
+        print(f"[changelog] {changelog.summary_line(entry)}", flush=True)
+        # 동기 알림 매칭(수정)이든 순수 자동 감지든, 재기동 후 바뀐 내용은 사용자에게 알림
+        head = "[변경이력] 배포·재기동 후 적용된 변경" if entry.pr or entry.notice_id else "[변경이력] 지난 실행 이후 소스 변경 감지"
+        send_message(f"{head}\n{changelog.detect_notice_text(entry)}")
 
     threading.Thread(target=_job, name="changelog-startup", daemon=True).start()
