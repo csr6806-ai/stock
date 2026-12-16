@@ -62,6 +62,7 @@ class GuardCheck:
     soft: bool = False  # 근접완화 통과 (자동 경로 ½배정 힌트)
     severe: bool = False  # 자동 경로에서도 SKIP 유지하는 심각 실패
     rr_report: object | None = None  # RRLevelReport (계획 항목)
+    tag: str = ""  # auto_buy 복합감액 사유 (NEAR_MISS_RR · PREFLIGHT_DRIFT 등)
 
     @property
     def icon(self) -> str:
@@ -764,6 +765,7 @@ def check_plan(
             f"{detail} · 자동완화(실질RR {report.net_rr:.2f} ≥ {rr_hard:g} → ½배정)",
             soft=True,
             rr_report=report,
+            tag="NEAR_MISS_RR",
         )
     if auto_soften and report.net_rr < rr_hard:
         report.verdict = "block"
@@ -800,6 +802,7 @@ def check_plan(
             f"{detail} · 근접완화(실질RR −{rr_slack:g} 이내 → ½배정)",
             soft=True,
             rr_report=report,
+            tag="NEAR_MISS_RR",
         )
     report.verdict = "block"
 
@@ -1353,7 +1356,23 @@ def check_entry(
 _AUTO_FAILOPEN_KEYS = frozenset({"volume", "strength", "book", "vwap", "fundamentals", "credit_ratio"})
 
 
-def soften_auto_guard(result: GuardResult, cfg: dict | None = None) -> GuardResult:
+def _soft_tag_for_key(key: str, *, preflight: bool = False) -> str:
+    """auto_buy 복합감액용 안정 태그."""
+    if preflight:
+        return "PREFLIGHT_DRIFT"
+    k = (key or "").strip().lower()
+    if k in ("plan", "rr"):
+        return "NEAR_MISS_RR"
+    if k in ("liquidity", "volume"):
+        return "NEAR_MISS_LIQ"
+    if k in ("drift", "preflight"):
+        return "PREFLIGHT_DRIFT"
+    return f"NEAR_MISS_{k.upper()}" if k else "NEAR_MISS"
+
+
+def soften_auto_guard(
+    result: GuardResult, cfg: dict | None = None, *, preflight: bool = False
+) -> GuardResult:
     """자동 경로: 심각하지 않은 실패는 ½배정 통과. 심각 실패·일봉 조회 실패는 유지."""
     cfg = cfg or {}
     if result.disabled or result.source != SOURCE_AUTO or not bool(cfg.get("auto_soften", True)):
@@ -1362,6 +1381,8 @@ def soften_auto_guard(result: GuardResult, cfg: dict | None = None) -> GuardResu
         if chk.ok is False and not chk.severe:
             chk.ok = True
             chk.soft = True
+            if not chk.tag:
+                chk.tag = _soft_tag_for_key(chk.key, preflight=preflight)
             if "자동완화" not in (chk.detail or ""):
                 chk.detail = f"{chk.detail} · 자동완화(½)"
         elif chk.ok is None and chk.hard and chk.key in _AUTO_FAILOPEN_KEYS:
@@ -1463,5 +1484,5 @@ def check_preflight(
             result.checks.append(GuardCheck(key, label, None, f"오류 fail-open: {exc}", hard=False))
 
     result.price = price
-    soften_auto_guard(result, cfg)
+    soften_auto_guard(result, cfg, preflight=True)
     return result

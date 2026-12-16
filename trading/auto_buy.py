@@ -36,6 +36,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -131,6 +132,8 @@ class BuyCandidate:
     timing_action: str = ""  # OK/WAIT/SCALE (AG4)
     scale_in_action: str = ""  # CONTINUE/HALF/HALT (AG5)
     cond_seqs: list[str] = field(default_factory=list)  # 조건검색식 출처
+    soften_reasons: list[str] = field(default_factory=list)  # 복합감액 사유 태그
+    scale_factors: dict[str, float] = field(default_factory=dict)  # 사유별 배율
 
     @property
     def ordered(self) -> bool:
@@ -226,10 +229,73 @@ class AutoBuyResult:
     crowd_summary: str = ""  # A13
     risk_sizing_report: str = ""  # 1R 리스크 사이징 요약
     vi_guard_report: str = ""  # 장중 VI 변동성 안전장치 요약
+    compound_soften_summary: str = ""  # 복합감액·재배분 요약
 
     @property
     def spent(self) -> int:
         return sum(c.amount for c in self.ranked if c.ordered)
+
+
+def _clamp_scale(scale: float | None) -> float:
+    """Invalid/NaN → 1.0, scale<=0 → 0.0, else clamp to [0, 1]."""
+    try:
+        v = float(scale)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 1.0
+    if math.isnan(v) or math.isinf(v):
+        return 1.0
+    if v <= 0:
+        return 0.0
+    return max(0.0, min(1.0, v))
+
+
+def _record_soften(c: BuyCandidate, reason: str, scale: float) -> None:
+    """Append unique soften reason and store clamped scale_factors[reason]."""
+    tag = str(reason or "").strip()
+    if not tag:
+        return
+    clamped = _clamp_scale(scale)
+    if tag not in c.soften_reasons:
+        c.soften_reasons.append(tag)
+    c.scale_factors[tag] = clamped
+
+
+def evaluate_compound_soften(
+    c: BuyCandidate, settings: dict | None = None
+) -> tuple[bool, float, str]:
+    """복합 완화 게이트.
+
+    Returns (allowed, combined_scale, code). code is "" when allowed,
+    else COMPOUND_SOFTEN_LIMIT / MIN_COMBINED_SCALE.
+    """
+    cfg = settings or get_auto_buy_settings()
+    try:
+        max_flags = int(cfg.get("max_soften_flags", 1))
+    except (TypeError, ValueError):
+        max_flags = 1
+    if max_flags < 0:
+        max_flags = 999
+    try:
+        min_combined = float(cfg.get("min_combined_scale", 0.35))
+    except (TypeError, ValueError):
+        min_combined = 0.35
+    min_combined = max(0.0, min(1.0, min_combined))
+
+    unique_reasons = list(dict.fromkeys(c.soften_reasons or []))
+    soften_count = len(unique_reasons)
+    factors = c.scale_factors or {}
+    if not factors:
+        combined = 1.0
+    else:
+        scales = [_clamp_scale(v) for v in factors.values()]
+        combined = float(math.prod(scales)) if scales else 1.0
+        combined = max(0.0, min(1.0, combined))
+
+    if soften_count > max_flags:
+        return False, combined, "COMPOUND_SOFTEN_LIMIT"
+    if combined < min_combined:
+        return False, combined, "MIN_COMBINED_SCALE"
+    return True, combined, ""
 
 
 def market_closed_reason() -> str | None:
@@ -487,9 +553,10 @@ async def cascade_orders(
 ) -> None:
     """순위대로 분할 회차 집행액만큼 매수, 접수되면 잔액 차감 후 다음 순위로.
     종목 배정액 = min(타겟 예산의 1/MAX_STEP, 잔액 × 시황·섹터 비율, Max Weight 까지 남은 금액)
-    — 1주도 못 사면 다음 순위로 넘긴다."""
+    — 1주도 못 사면 다음 순위로 넘긴다. 복합감액 스킵 예산은 rem 에 남겨 고확신 후보로 재배분."""
     from trading.portfolio_risk import risk_manager
 
+    buy_cfg = get_auto_buy_settings()
     rem = budget
     max_hold = get_max_holdings()
     free = None
@@ -497,7 +564,17 @@ async def cascade_orders(
         free = max(0, max_hold - len(set(portfolio.positions) | auto_stop.registered_codes()))
     risk = risk_manager()
     markets = get_market_status(host)
-    reclamp = bool(get_auto_buy_settings().get("target_budget_reclamp", True))
+    reclamp = bool(buy_cfg.get("target_budget_reclamp", True))
+    place_above = int(buy_cfg.get("auto_place_above", 65))
+    try:
+        min_order = max(0, int(buy_cfg.get("min_order_amount_krw", 100000)))
+    except (TypeError, ValueError):
+        min_order = 100000
+    reallocate = bool(buy_cfg.get("cascade_reallocate_unused", True))
+    try:
+        min_combined = float(buy_cfg.get("min_combined_scale", 0.35))
+    except (TypeError, ValueError):
+        min_combined = 0.35
     placed: list[tuple[str, int]] = []  # 이번 실행에서 접수했지만 잔고에 아직 없는 주문 (섹터·주식 비중 누적용)
     sent = 0
     for c in cands:
@@ -517,6 +594,19 @@ async def cascade_orders(
         c.order_price = min(price_plus_ticks(price, limit_ticks), upper or 10**12) if limit_ticks > 0 else 0
         share = rem * c.budget_pct // 100
         room = portfolio.room(c.code)
+        # 고확신·무감액 후보: rem 잔여를 share 에 재배분 (리스크·여력 상한 내)
+        unique_pre = list(dict.fromkeys(c.soften_reasons or []))
+        if (
+            reallocate
+            and not unique_pre
+            and int(c.score) >= place_above
+            and rem > share
+        ):
+            boost_share = rem  # rem 전액까지 허용 — 이후 risk/room/1R 이 상한
+            if boost_share > share:
+                note = f"고확신재배분 {share:,}→{boost_share:,}원"
+                c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+                share = boost_share
         fresh_cap = min(share, room)
         if c.step == 0 or c.target_budget <= 0:
             c.target_budget = fresh_cap
@@ -562,7 +652,10 @@ async def cascade_orders(
         if risk_note_1r and capped_alloc < alloc:
             c.note = f"{c.note} · {risk_note_1r}".strip(" ·") if c.note else risk_note_1r
             alloc = capped_alloc
-        if c.gemini_scale < 1.0:
+        # gemini_scale 은 scale_factors 에 이미 기록된 경우 combined_scale 로만 적용 (이중 감액 방지)
+        pre_recorded = set(c.scale_factors or {})
+        gemini_already = bool(pre_recorded & {"GEMINI_BORDER", "STALE_SIGNAL", "SECTOR_CROWD"})
+        if c.gemini_scale < 1.0 and not gemini_already:
             scaled = max(0, int(alloc * c.gemini_scale))
             if scaled < alloc:
                 note = f"AI CAUTION 배정 {alloc:,}→{scaled:,}원"
@@ -577,8 +670,9 @@ async def cascade_orders(
                 alloc = scaled
         from utils.trade_costs import max_affordable_qty
 
-        c.qty = max_affordable_qty(alloc, c.unit)
-        if c.qty < 1:
+        # 가드 검사용 임시 수량 (복합감액 배율 적용 전)
+        guard_qty = max_affordable_qty(alloc, c.unit)
+        if guard_qty < 1:
             c.qty = 0
             if room < c.unit:
                 c.weight_locked = True
@@ -591,6 +685,7 @@ async def cascade_orders(
                     f"({c.next_step}차 = 타겟 예산 {c.target_budget:,}원의 1/{MAX_STEP})"
                 )
             continue
+        c.qty = guard_qty
         c.guard = await asyncio.to_thread(
             check_entry, host, c.code, price, c.qty,
             source=SOURCE_AUTO, name=c.name, strategy=c.strategy, plan=c.plan or None, upper=upper, portfolio=portfolio,
@@ -603,20 +698,25 @@ async def cascade_orders(
                 c.note = format_rr_detail(c.guard.rr_report)
             c.qty = 0
             continue
-        # A8: 유동성·RR 근접완화 통과 → 배정 ½
+        # A8: 유동성·RR 근접완화 — scale_factors 에만 기록 (combined_scale 로 일괄 적용)
         if c.guard.soft_passes:
             from utils.settings import get_entry_guard
 
             soft_scale = max(0.1, min(1.0, float(get_entry_guard().get("near_miss_scale", 0.5))))
-            soft_qty = max(0, int(c.qty * soft_scale))
             labels = "·".join(x.label for x in c.guard.soft_passes)
-            if soft_qty < 1:
-                c.skip = f"진입 필터 근접완화({labels}) 후 ½배정 < 1주"
-                c.qty = 0
-                continue
-            note = f"근접완화 {labels} 배정×{soft_scale:g} ({c.qty}→{soft_qty}주)"
+            for sp in c.guard.soft_passes:
+                tag = (getattr(sp, "tag", "") or "").strip()
+                if not tag:
+                    key = (getattr(sp, "key", "") or "").strip().lower()
+                    if key in ("plan", "rr"):
+                        tag = "NEAR_MISS_RR"
+                    elif key in ("liquidity", "volume"):
+                        tag = "NEAR_MISS_LIQ"
+                    else:
+                        tag = "NEAR_MISS_RR"
+                _record_soften(c, tag, soft_scale)
+            note = f"근접완화 {labels} 배정×{soft_scale:g}"
             c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
-            c.qty = soft_qty
             c.gemini_scale = min(c.gemini_scale, soft_scale)
         # A10: 주문 직전 preflight — 드리프트·microstructure 재검증
         from trading.entry_guard import check_preflight
@@ -642,15 +742,10 @@ async def cascade_orders(
                 continue
             if pf.soft_passes:
                 pf_scale = max(0.1, min(1.0, float(eg_cfg.get("preflight_soft_scale", 0.5))))
-                soft_qty = max(0, int(c.qty * pf_scale))
                 labels = "·".join(x.label for x in pf.soft_passes)
-                if soft_qty < 1:
-                    c.skip = f"preflight 근접({labels}) 후 ½배정 < 1주"
-                    c.qty = 0
-                    continue
-                note = f"preflight근접 {labels} ×{pf_scale:g} ({c.qty}→{soft_qty}주)"
+                _record_soften(c, "PREFLIGHT_DRIFT", pf_scale)
+                note = f"preflight근접 {labels} ×{pf_scale:g}"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
-                c.qty = soft_qty
             if fresh_px > 0:
                 c.price = fresh_px
                 c.order_price = (
@@ -658,7 +753,42 @@ async def cascade_orders(
                     if limit_ticks > 0
                     else 0
                 )
-        if share < rem:
+        # 복합감액 게이트 — 스킵 시 rem 유지
+        allowed, combined_scale, soft_code = evaluate_compound_soften(c, buy_cfg)
+        if not allowed:
+            unique = list(dict.fromkeys(c.soften_reasons or []))
+            if soft_code == "COMPOUND_SOFTEN_LIMIT":
+                c.skip = f"복합감액 초과 ({', '.join(unique)})"
+            else:
+                c.skip = f"누적비중 미달 ({combined_scale:.2f} < {min_combined:.2f})"
+            c.qty = 0
+            continue
+        # combined_scale 일괄 적용 (이미 gemini_scale 을 따로 곱하지 않은 경우)
+        if combined_scale < 1.0 and (gemini_already or c.scale_factors):
+            scaled = max(0, int(alloc * combined_scale))
+            if scaled < alloc:
+                note = f"복합감액×{combined_scale:g} {alloc:,}→{scaled:,}원"
+                c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+                alloc = scaled
+        c.qty = max_affordable_qty(alloc, c.unit)
+        if min_order > 0 and alloc < min_order and c.qty < 1:
+            c.skip = "최소주문금액 미달"
+            c.qty = 0
+            continue
+        if c.qty < 1:
+            c.qty = 0
+            if room < c.unit:
+                c.weight_locked = True
+                c.skip = f"이미 계좌 최대 한도 {MAX_WEIGHT_PCT}% 도달로 인한 비중 초과 방지 (여력 {room:,}원)"
+            elif risk_note:
+                c.skip = f"{risk_note} → 축소 배정 {alloc:,}원 < 1주 {c.unit:,}원"
+            else:
+                c.skip = (
+                    f"잔액 부족: 1주 {c.unit:,}원 > 배정 {alloc:,}원 "
+                    f"({c.next_step}차 = 타겟 예산 {c.target_budget:,}원의 1/{MAX_STEP})"
+                )
+            continue
+        if share < rem and "고확신재배분" not in (c.note or ""):
             c.note = c.cut_note()
         if risk_note:
             c.note = f"{c.note} · {risk_note}" if c.note else risk_note
@@ -765,12 +895,15 @@ def apply_buy_gemini_gate(
         elif v.verdict == "CAUTION":
             caution += 1
             c.gemini_scale = 0.5
+            _record_soften(c, "GEMINI_BORDER", 0.5)
         elif v.verdict == "REJECT":
             # 매수 하한 이상이면 심각 위험이 아니면 ½. 하한 미만만 SKIP.
             soften = bool(cfg.get("gemini_reject_soften", True)) and int(c.score) >= min_score
             if soften:
                 caution += 1
-                c.gemini_scale = min(c.gemini_scale, 0.5)
+                scale = min(c.gemini_scale, 0.5)
+                c.gemini_scale = scale
+                _record_soften(c, "GEMINI_BORDER", scale)
                 note = f"AI REJECT→½ — {v.summary or '보류 권고'}"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             else:
@@ -827,6 +960,7 @@ def _buy_from_total(
     asyncio.run(cascade_orders(host, result.ranked, budget, cfg["limit_ticks"], portfolio, strategy))
     result.risk_sizing_report = format_risk_sizing_report(result.ranked, budget, cfg)
     result.vi_guard_report = format_vi_guard_report(result.ranked)
+    result.compound_soften_summary = format_compound_soften_summary(result.ranked)
     prepare_panic_pending(result, cfg["limit_ticks"], label)
 
 
@@ -877,6 +1011,14 @@ def format_risk_sizing_report(
 def skip_bucket(skip: str) -> str:
     """미주문 사유 → 집계 버킷."""
     s = skip or ""
+    if (
+        "복합감액" in s
+        or "누적비중" in s
+        or "최소주문금액" in s
+        or "COMPOUND" in s
+        or "MIN_COMBINED" in s
+    ):
+        return "복합감액·최소금액"
     if s.startswith("진입 필터") or s.startswith("preflight"):
         return "진입필터"
     if s.startswith("AI REJECT") or s.startswith("AI CAUTION"):
@@ -902,6 +1044,52 @@ def skip_bucket(skip: str) -> str:
     if "현재가" in s or "조회" in s:
         return "시세"
     return "기타"
+
+
+def format_compound_soften_summary(candidates: list[BuyCandidate]) -> str:
+    """복합감액·고확신 재배분 텔레그램 요약 (이모지 없음)."""
+    from trading.report_format import SEP
+
+    soft_n = sum(1 for c in candidates if c.soften_reasons and not c.ordered)
+    compound_skips = [
+        c for c in candidates
+        if c.skip and skip_bucket(c.skip) == "복합감액·최소금액"
+    ]
+    boosted = [c for c in candidates if "고확신재배분" in (c.note or "")]
+    if not soft_n and not compound_skips and not boosted:
+        return ""
+    by_pair: dict[str, int] = {}
+    for c in compound_skips:
+        if "복합감액" in (c.skip or ""):
+            key = "+".join(list(dict.fromkeys(c.soften_reasons or []))[:2]) or "복합"
+            by_pair[key] = by_pair.get(key, 0) + 1
+    pair_bits = ", ".join(f"{k} {n}" for k, n in list(by_pair.items())[:4])
+    boost_amt = 0
+    for c in boosted:
+        # note 예: 고확신재배분 100,000→520,000원
+        import re
+
+        m = re.search(r"고확신재배분\s*([\d,]+)→([\d,]+)", c.note or "")
+        if m:
+            boost_amt += max(0, int(m.group(2).replace(",", "")) - int(m.group(1).replace(",", "")))
+    lines = [
+        SEP,
+        "[1] 자동매수 복합감액 상한 및 재배분 결과",
+        f"* 감액 후보: {soft_n}종목 (주문진행 {sum(1 for c in candidates if c.soften_reasons and c.ordered)}"
+        f" / 복합감액스킵 {sum(1 for c in compound_skips if '복합감액' in (c.skip or ''))}"
+        f" / 누적비중스킵 {sum(1 for c in compound_skips if '누적비중' in (c.skip or ''))})",
+    ]
+    if boosted:
+        lines.append(
+            f"- 재배분대상: {len(boosted)}종목 (무감액 고확신 {len(boosted)}"
+            f" / 단일감액 {sum(1 for c in candidates if len(dict.fromkeys(c.soften_reasons or [])) == 1)}"
+            f", 예산재배분 +{boost_amt:,}원)"
+        )
+    if pair_bits:
+        lines.append(f"- 복합감액 조합: {len(by_pair)}종목 ({pair_bits})")
+    lines.append("> 요약: 다중 감액 저품질 후보 선제 스킵 및 고확신 후보 예산 우선 배정")
+    lines.append(SEP)
+    return "\n".join(lines)
 
 
 def format_vi_guard_report(candidates: list[BuyCandidate]) -> str:
@@ -968,7 +1156,9 @@ def apply_cascade_sector_crowd(result: AutoBuyResult, cfg: dict | None = None) -
                 continue
             tag = f"섹터과밀 CROWD({sector}·{rank}/{len(ordered)}·keep{keep_n})"
             if soften:
-                c.gemini_scale = min(c.gemini_scale, 0.5)
+                scale = 0.5
+                c.gemini_scale = min(c.gemini_scale, scale)
+                _record_soften(c, "SECTOR_CROWD", scale)
                 note = f"{tag}→½"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             else:
@@ -1000,6 +1190,7 @@ def apply_buy_signal_freshness(result: AutoBuyResult, cfg: dict | None = None, *
             continue
         if stale_soften and not c.adding and c.held_qty <= 0:
             c.gemini_scale = min(c.gemini_scale, scale)
+            _record_soften(c, "STALE_SIGNAL", scale)
             note = f"STALE→½ ({age:.0f}s)"
             c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             continue
@@ -1008,6 +1199,7 @@ def apply_buy_signal_freshness(result: AutoBuyResult, cfg: dict | None = None, *
             c.qty = 0
         else:
             c.gemini_scale = min(c.gemini_scale, scale)
+            _record_soften(c, "STALE_SIGNAL", scale)
             note = f"STALE추매×{scale:g}({int(age)}s)"
             c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
 
@@ -1267,6 +1459,8 @@ def format_report(result: AutoBuyResult) -> str:
         lines += ["", result.risk_sizing_report]
     if result.vi_guard_report:
         lines += ["", result.vi_guard_report]
+    if result.compound_soften_summary:
+        lines += ["", result.compound_soften_summary]
     if not ordered and result.ranked:
         tip = skip_tip(result)
         if tip:
