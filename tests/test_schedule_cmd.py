@@ -87,7 +87,7 @@ class ScheduleMutationsTest(_IsolatedSchedules):
     def test_buy_schedule_default_and_toggle(self) -> None:
         cfg = st.get_auto_buy_schedule()
         self.assertTrue(cfg["enabled"])
-        self.assertEqual(cfg["budget"], 30_000_000)
+        self.assertEqual(cfg["budget"], 100_000_000)
         self.assertEqual(cfg["cond_seq"], "0,1,2")
         self.assertIn("08:15", cfg["schedule"])
         self.assertIn("15:15", cfg["schedule"])
@@ -101,6 +101,20 @@ class ScheduleMutationsTest(_IsolatedSchedules):
         self.assertIn("08:15", st.get_auto_buy_schedule()["schedule"])
         text = handle_sched(["list"])
         self.assertIn("정기 Auto Buy (buy)", text)
+
+    def test_legacy_30m_budget_migrates_to_100m(self) -> None:
+        raw = json.loads(self.settings.read_text(encoding="utf-8"))
+        raw["auto_buy_schedule"]["budget"] = 30_000_000
+        self.settings.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        cfg = st.get_auto_buy_schedule()
+        self.assertEqual(cfg["budget"], 100_000_000)
+        saved = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(saved["auto_buy_schedule"]["budget"], 100_000_000)
+        # 의도적 다른 금액은 유지
+        raw = json.loads(self.settings.read_text(encoding="utf-8"))
+        raw["auto_buy_schedule"]["budget"] = 50_000_000
+        self.settings.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.assertEqual(st.get_auto_buy_schedule()["budget"], 50_000_000)
 
     def test_real_account_set_and_new(self) -> None:
         handle_sched(["set", "real.한투", "09:30,13:30"])

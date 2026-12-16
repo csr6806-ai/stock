@@ -1401,7 +1401,22 @@ def get_auto_buy_schedule() -> dict:
     defaults = load_json(DEFAULT_FILE).get("auto_buy_schedule", {})
     merged = {**defaults, **load_settings().get("auto_buy_schedule", {})}
     schedule = merged.get("schedule", [])
-    budget = int(merged.get("budget", 30_000_000) or 0)
+    try:
+        budget = int(merged.get("budget", 100_000_000) or 0)
+    except (TypeError, ValueError):
+        budget = 100_000_000
+    # 레거시 기본 3천만원은 스케줄 매수 한도가 너무 낮아 settings.json 옛 값을 1억으로 승격.
+    # 의도적으로 다른 금액을 쓰면 유지.
+    if budget == 30_000_000:
+        budget = 100_000_000
+        try:
+            settings = load_settings()
+            block = dict(settings.get("auto_buy_schedule") or {})
+            block["budget"] = budget
+            settings["auto_buy_schedule"] = block
+            save_settings(settings)
+        except Exception:
+            pass
     return {
         "enabled": bool(merged.get("enabled", True)),
         "schedule": _sort_unique_times(schedule) if isinstance(schedule, list) else [],
