@@ -1,6 +1,8 @@
 """auto 명령 — recmtotal 기준 자동 매수 + 자동 손절.
 
+  auto buy                                 D+2 추정예수금 전액 · 조건 0,1,2
   auto buy {투자금액} [조건식번호] [news]  recmtotal 총점 min_score↑ 종목을 순위대로 예산 순차 매수, 접수 즉시 손절가 감시 등록
+  auto buy max [조건식번호] [news]         예수금 전액 (조건 생략 시 0,1,2)
   auto score [점수]                        종합 점수 매수 하한 조회·변경 (auto_buy.min_score, 0~100)
   auto trade [confirm|auto]                자동 매수·매도 수동승인/자동집행 (모의는 항상 자동)
   auto review                              보유 auto 포지션 Gemini 장중 리뷰 (주문 없음)
@@ -20,7 +22,14 @@ from telegram.commands.panic_cmd import offer_pending
 from telegram.commands.recm_cmd import start_locked
 from telegram.tel_send import send_message
 from trading import auto_stop
-from trading.auto_buy import AutoBuyError, check_deposit, format_report, market_closed_reason, run_auto_buy
+from trading.auto_buy import (
+    AutoBuyError,
+    available_deposit,
+    check_deposit,
+    format_report,
+    market_closed_reason,
+    run_auto_buy,
+)
 from trading.fractional_manager import MAX_STEP, badge, manager as fractional
 from trading.safety_guard import format_warmup_status, warmup_status
 from telegram.commands.sell_cmd import handle_auto_sell
@@ -34,12 +43,15 @@ from utils.settings import (
 )
 
 MIN_BUDGET = 10_000
+DEFAULT_MAX_COND = "0,1,2"
+_MAX_BUDGET_TOKENS = frozenset({"max", "all", "전액", "최대"})
 
 USAGE = (
     "사용법:\n"
+    "  auto buy — D+2 추정예수금 전액 · 조건 0 1 2\n"
     "  auto buy {투자금액} [조건식번호] [news] — recmtotal 총점 매수하한↑ 종목을 점수 순위대로 3분할 매수\n"
     "    (Gemini 게이트 + 지정가 follow-up(buy_time) · 매도 U티어 정렬 · 리밸런스 우량보호)\n"
-    "    예: auto buy 1000000 · auto buy 1000000 0 1 2 (복수 조건 합집합, 콤마도 가능) · auto buy 1000000 news\n"
+    "    예: auto buy 1000000 · auto buy 1000000 0 1 2 · auto buy max · auto buy news\n"
     "  auto score — 종합 점수 매수 하한 조회 · auto score {0~100} — 변경 (예: auto score 50)\n"
     "  auto trade — 자동매매 승인 모드 조회 · auto trade confirm|auto — 수동승인/자동집행 변경\n"
     "    (모의투자는 설정과 무관하게 y 없이 자동 집행 · 실전만 confirm/auto 적용)\n"
@@ -137,16 +149,24 @@ def _handle_review() -> str:
 
 
 def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = False) -> str:
-    if len(args) < 1:
-        return USAGE
-    budget = parse_amount(args[0])
-    if budget is None:
-        return f"투자금액은 숫자로 입력하세요. (입력: {args[0]})\n{USAGE}"
-    if budget < MIN_BUDGET:
-        return f"투자금액은 {MIN_BUDGET:,}원 이상으로 입력하세요."
     cfg = get_auto_buy_settings()
-    # 조건식: 생략 | "0,1,2" | "0" "1" "2" (공백·콤마 모두)
-    cond_raw = " ".join(args[1:]) if len(args) > 1 else cfg["cond_seq"]
+    use_max_deposit = False
+    if not args:
+        # auto buy / auto buy news → 예수금 전액 · 조건 0,1,2
+        use_max_deposit = True
+        cond_raw = DEFAULT_MAX_COND
+    elif args[0].lower() in _MAX_BUDGET_TOKENS:
+        use_max_deposit = True
+        cond_raw = " ".join(args[1:]) if len(args) > 1 else DEFAULT_MAX_COND
+    else:
+        budget = parse_amount(args[0])
+        if budget is None:
+            return f"투자금액은 숫자로 입력하세요. (입력: {args[0]})\n{USAGE}"
+        if budget < MIN_BUDGET:
+            return f"투자금액은 {MIN_BUDGET:,}원 이상으로 입력하세요."
+        # 조건식: 생략 | "0,1,2" | "0" "1" "2" (공백·콤마 모두)
+        cond_raw = " ".join(args[1:]) if len(args) > 1 else cfg["cond_seq"]
+
     try:
         from api.condition_catalog import condition_labels, parse_cond_seq_list
 
@@ -162,7 +182,16 @@ def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = Fa
     if closed:
         return f"Auto Buy 거부: {closed}"
     try:
-        deposit = check_deposit(host, budget)
+        if use_max_deposit:
+            deposit = available_deposit(host)
+            budget = deposit
+            if budget < MIN_BUDGET:
+                return (
+                    f"Auto Buy 취소: D+2 추정예수금 {deposit:,}원이 "
+                    f"최소 투자금액 {MIN_BUDGET:,}원 미만입니다."
+                )
+        else:
+            deposit = check_deposit(host, budget)
     except AutoBuyError as exc:
         return f"Auto Buy 취소: {exc}"
     except Exception as exc:
@@ -186,9 +215,10 @@ def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = Fa
         if wu["active"]
         else ""
     )
+    budget_note = "최대 예수금" if use_max_deposit else f"{budget:,}원"
     return (
         f"Auto Buy 시작 — {condition_labels(cond_seqs) if len(cond_seqs) > 1 else condition_label(cond_seqs[0])}"
-        f" · 조건 {cond_seq} · 예산 {budget:,}원 (D+2 추정예수금 {deposit:,}원){warmup_note}\n"
+        f" · 조건 {cond_seq} · 예산 {budget_note} (D+2 추정예수금 {deposit:,}원){warmup_note}\n"
         "시황 게이트(소속 시장 Panic → 일반 매수 차단 · Bear는 계좌 주식비중·종목배정 완화 적용"
         f"{'' if cfg['panic_mode'] == 'block' else ' · Panic 시장은 패닉 추매 검토만 (panic mode ' + cfg['panic_mode'] + ')'}) → "
         f"recmtotal(수급55+차트25+섹터5+시황5+유동성5+재료5%{' + AI 뉴스' if news else ''}) 최대 {cfg['max_stocks']}종목 채점 → "

@@ -87,7 +87,7 @@ class ScheduleMutationsTest(_IsolatedSchedules):
     def test_buy_schedule_default_and_toggle(self) -> None:
         cfg = st.get_auto_buy_schedule()
         self.assertTrue(cfg["enabled"])
-        self.assertEqual(cfg["budget"], 30_000_000)
+        self.assertEqual(cfg["budget"], 0)  # 0 = 최대 예수금
         self.assertEqual(cfg["cond_seq"], "0,1,2")
         self.assertIn("08:15", cfg["schedule"])
         self.assertIn("15:15", cfg["schedule"])
@@ -101,6 +101,7 @@ class ScheduleMutationsTest(_IsolatedSchedules):
         self.assertIn("08:15", st.get_auto_buy_schedule()["schedule"])
         text = handle_sched(["list"])
         self.assertIn("정기 Auto Buy (buy)", text)
+        self.assertIn("최대 예수금", text)
 
     def test_real_account_set_and_new(self) -> None:
         handle_sched(["set", "real.한투", "09:30,13:30"])

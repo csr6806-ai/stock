@@ -1397,15 +1397,33 @@ def del_auto_sell_time(time_str: str) -> tuple[list[str], bool]:
 
 
 def get_auto_buy_schedule() -> dict:
-    """정기 auto buy {enabled, schedule, budget, cond_seq, news}."""
+    """정기 auto buy {enabled, schedule, budget, cond_seq, news}.
+
+    budget=0 이면 실행 시 D+2 추정예수금 전액(최대 예수금)을 쓴다.
+    레거시 기본 3천만(30_000_000)은 0으로 승격한다.
+    """
     defaults = load_json(DEFAULT_FILE).get("auto_buy_schedule", {})
     merged = {**defaults, **load_settings().get("auto_buy_schedule", {})}
     schedule = merged.get("schedule", [])
-    budget = int(merged.get("budget", 30_000_000) or 0)
+    try:
+        budget = int(merged.get("budget", 0) or 0)
+    except (TypeError, ValueError):
+        budget = 0
+    if budget == 30_000_000:
+        budget = 0
+        try:
+            settings = load_settings()
+            block = dict(settings.get("auto_buy_schedule") or {})
+            block["budget"] = 0
+            settings["auto_buy_schedule"] = block
+            save_settings(settings)
+        except Exception:
+            pass
     return {
         "enabled": bool(merged.get("enabled", True)),
         "schedule": _sort_unique_times(schedule) if isinstance(schedule, list) else [],
-        "budget": max(10_000, budget),
+        # 0 = 최대 예수금 · 양수면 고정 예산(최소 1만원)
+        "budget": 0 if budget <= 0 else max(10_000, budget),
         "cond_seq": str(merged.get("cond_seq", "0,1,2") or "0,1,2").strip(),
         "news": bool(merged.get("news", False)),
     }
