@@ -57,6 +57,10 @@ patches/
 changelog.jsonl
 manifest.json
 
+# --- 고도화 프롬프트 미러 (Drive 원본 · 로컬만) --------------------------------
+dev_prompts/*.md
+!dev_prompts/.gitkeep
+
 # --- 파이썬 · 도구 임시 파일 ---------------------------------------------------
 __pycache__/
 *.pyc

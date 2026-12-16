@@ -276,6 +276,11 @@
 - **자동 수정** (`daily_briefing.auto_fix`, 기본 ON): 개선 유형이 **버그**이거나 런타임 진단 `needs_fix`이면 승인 없이 elevate 패치 파이프라인으로 즉시 적용 (`sched set briefing autofix on|off`)
 - 이력: `logs/review/daily_briefing.jsonl` · 끄기: `daily_briefing.enabled: false` · 스케줄: `sched on briefing` · `sched set briefing 10:45`
 
+#### Drive `dev_prompts` 일일 자동 적용
+
+- Google Drive **`dev_prompts`** 폴더에 올라온 고도화 md를 Cloud Agent가 **매일 점검**해, `dev_prompt_registry`에 없는 건만 날짜순 구현·`main` 즉시 머지한다 (`.cursor/rules/dev-prompt-queue.mdc`).
+- 로컬 미러: `dev_prompts/*.md` · 대기열 `python -m utils.dev_prompt_queue status` · 최초 1회 `baseline` · 알림 `python scripts/notify_dev_prompt_queue.py` (데일리 브리핑 직후에도 실행).
+
 #### `고도화` (`elevate`) — 15분 승인형 AI 개발
 
 **기본 OFF.** `고도화 on` 후 `elevate_cycle.interval_min`(기본 **10**)마다 제안 (:00, :10, :20, …). 기본 **`lane_mode: trading`** — 매매·수익률만, 제안 전 **주식·시장 / 실전 매매 / 리스크** 전문가 검토 3줄 + 수익 엣지 1줄. (`alternate` 면 시스템↔매매 교대). (`telegram/elevate_*.py`)

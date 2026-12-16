@@ -218,6 +218,22 @@ def _run_daily_briefing() -> None:
         run_daily_briefing()
     except Exception as exc:
         print(f"[exit_scheduler] 데일리 브리핑 실패: {exc}", flush=True)
+    _run_dev_prompt_queue_notify()
+
+
+def _run_dev_prompt_queue_notify() -> None:
+    """로컬 dev_prompts/ 신규 md 대기 시 텔레그램 안내 (중복 알림 억제는 스크립트 내부)."""
+    try:
+        import runpy
+        from pathlib import Path
+
+        path = Path(__file__).resolve().parents[1] / "scripts" / "notify_dev_prompt_queue.py"
+        runpy.run_path(str(path), run_name="__main__")
+        print("[exit_scheduler] dev_prompt_queue notify done", flush=True)
+    except SystemExit as exc:
+        print(f"[exit_scheduler] dev_prompt_queue notify exit={exc.code}", flush=True)
+    except Exception as exc:
+        print(f"[exit_scheduler] dev_prompt_queue notify 실패: {exc}", flush=True)
 
 
 def _loop() -> None:

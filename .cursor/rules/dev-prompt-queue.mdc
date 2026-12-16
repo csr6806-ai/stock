@@ -1,0 +1,36 @@
+---
+description: Drive/로컬 고도화 프롬프트 일일 점검·순차 자동 구현
+alwaysApply: true
+---
+
+# 고도화 프롬프트 일일 자동 처리
+
+Google Drive 폴더 **`dev_prompts`** (`folderId=1altw8Xoh-NFBBrO7n1mwcN_diSg77GpO`) 와 로컬 `dev_prompts/*.md` 를 소스로 쓴다.
+
+## 일일 / 타이머 / “자동 실행” 요청 시
+
+1. Drive MCP `search` — `folderId=1altw8Xoh-NFBBrO7n1mwcN_diSg77GpO`, **오늘(KST) 생성·수정** 파일 위주 (필요 시 최근 2일도).
+2. 각 `.md` 본문에서 **선정 배경** · **기대 개선 효과** 를 추출한다.
+3. `python -m utils.dev_prompt_registry find --background "…" --effect "…"`  
+   - 매칭되면 **스킵** (이미 개발분).  
+   - `NO_MATCH` 만 구현 대상.
+4. 파일명 날짜순으로 **한 건씩** 구현 → 테스트 → `changelog add` → `dev_prompt_registry add` →  
+   `python -m utils.dev_prompt_queue done --file <이름>` (로컬 미러가 있을 때) →  
+   PR 생성 후 **`auto-merge-after-dev` 규칙대로 main 즉시 머지**.
+5. 오늘 신규가 없으면 **조용히 종료** (불필요한 알림 금지).
+
+## 로컬 대기열
+
+```powershell
+python -m utils.dev_prompt_queue baseline   # 최초 1회: 기존 md 제외
+python -m utils.dev_prompt_queue status
+python -m utils.dev_prompt_queue next
+```
+
+- `session-context` 출력이 있으면 대기 파일을 순차 구현한다.
+- 알림만: `python scripts/notify_dev_prompt_queue.py`
+
+## 금지
+
+- 이미 registry 에 있는 동일 배경·효과 재구현 (사용자가 “다시” 요청한 경우만 예외).
+- 오늘 이전 파일을 일일 자동 실행에서 전부 재처리하지 말 것 (신규·미적용만).
