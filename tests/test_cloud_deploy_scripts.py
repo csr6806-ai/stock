@@ -45,7 +45,8 @@ class CloudDeployScriptsTest(unittest.TestCase):
     def test_install_timer(self) -> None:
         text = INSTALL_SH.read_text(encoding="utf-8")
         self.assertIn("ai-stock-autodeploy.timer", text)
-        self.assertIn("OnUnitActiveSec=2min", text)
+        self.assertIn("OnUnitActiveSec=30s", text)
+        self.assertNotIn("OnUnitActiveSec=2min", text)
         self.assertIn("cloud_update.sh", text)
         # +x 유실 시에도 oneshot이 돌도록 bash 래퍼 필수
         self.assertIn("ExecStart=/bin/bash /home/opc/ai-stock/scripts/cloud_update.sh", text)
@@ -57,6 +58,8 @@ class CloudDeployScriptsTest(unittest.TestCase):
         self.assertIn("git checkout -- scripts/", text)
         self.assertIn("ai-stock-dashboard", text)
         self.assertIn("dashboard/", text)
+        self.assertIn("ensure_autodeploy_timer", text)
+        self.assertIn("OnUnitActiveSec=30s", text)
 
     def test_deploy_ps1(self) -> None:
         text = DEPLOY_PS1.read_text(encoding="utf-8")
