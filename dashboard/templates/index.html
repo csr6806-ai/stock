@@ -8,260 +8,1258 @@
   <script>tailwind.config = { darkMode: 'class' };</script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <style>
-    .tabular { font-variant-numeric: tabular-nums; }
-    .up { color: #ef4444; }
-    .down { color: #2563eb; }
-    .mono-feed { white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.45; }
+    :root {
+      --bg: #f4f6f8; --card: #ffffff; --text: #0b1220; --muted: #5b6b7c;
+      --border: #e6ebf0; --up: #e11d48; --down: #2563eb; --accent: #0e7490;
+      --warn: #c2410c; --ok: #0f766e; --crit: #be123c;
+      --pad: 0.75rem; --gap: 0.75rem; --radius: 0.75rem;
+      --elev: 0 1px 2px rgba(15,23,42,.04), 0 4px 12px rgba(15,23,42,.04);
+      --elev-2: 0 2px 4px rgba(15,23,42,.05), 0 10px 24px rgba(15,23,42,.06);
+      --font: "Pretendard", "Noto Sans KR", "Apple SD Gothic Neo", ui-sans-serif, system-ui, sans-serif;
+      --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    }
+    .dark {
+      --bg: #070b12; --card: #0f1623; --text: #e8eef6; --muted: #93a4b8;
+      --border: #1c2736; --up: #fb7185; --down: #60a5fa; --accent: #22d3ee;
+      --warn: #fb923c; --ok: #2dd4bf; --crit: #fb7185;
+      --elev: 0 1px 2px rgba(0,0,0,.35), 0 6px 16px rgba(0,0,0,.28);
+      --elev-2: 0 2px 6px rgba(0,0,0,.4), 0 14px 28px rgba(0,0,0,.35);
+    }
+    html.compact { --pad: 0.45rem; --gap: 0.5rem; --radius: 0.5rem; }
+    body { background: var(--bg); color: var(--text); font-family: var(--font); }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--elev); }
+    .card-quiet { box-shadow: none; }
+    .pad { padding: var(--pad); }
+    .stack { gap: var(--gap); }
+    .tabular { font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+    .display { font-size: clamp(1.35rem, 2.2vw, 1.75rem); font-weight: 650; letter-spacing: -0.03em; line-height: 1.15; }
+    .label-xs { font-size: 0.6875rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+    .up { color: var(--up); }
+    .down { color: var(--down); }
+    .mono-feed { white-space: pre-wrap; font-family: var(--mono); font-size: 12px; line-height: 1.45; }
+    .flash { animation: flashBg .9s ease; }
+    @keyframes flashBg { from { background: color-mix(in srgb, var(--accent) 18%, transparent); } to { background: transparent; } }
+    .kpi-crit { animation: kpiPulse 1.4s ease-in-out infinite; border-color: color-mix(in srgb, var(--crit) 55%, var(--border)) !important; box-shadow: 0 0 0 1px color-mix(in srgb, var(--crit) 30%, transparent); }
+    @keyframes kpiPulse { 0%,100%{ background: var(--card);} 50%{ background: color-mix(in srgb, var(--crit) 10%, var(--card)); } }
+    .pulse-dot { animation: pulseDot 1.6s ease-in-out infinite; }
+    @keyframes pulseDot { 0%,100%{opacity:1} 50%{opacity:.35} }
+    .skel { background: linear-gradient(90deg, var(--border), transparent, var(--border)); background-size: 200% 100%; animation: skel 1.2s linear infinite; border-radius: .5rem; min-height: 1rem; }
+    @keyframes skel { to { background-position: -200% 0; } }
+    .reveal { opacity: 0; transform: translateY(8px); transition: opacity .45s ease, transform .45s ease; }
+    .reveal.in { opacity: 1; transform: none; }
+    @media (prefers-reduced-motion: reduce) {
+      .flash, .pulse-dot, .skel, .kpi-crit, .asof-pulse, .reveal { animation: none !important; transition: none !important; }
+      .reveal { opacity: 1; transform: none; }
+    }
+    .range-track { position: relative; height: 8px; border-radius: 999px; background: color-mix(in srgb, var(--border) 80%, transparent); }
+    .range-fill { position: absolute; top: 0; bottom: 0; border-radius: 999px; background: color-mix(in srgb, var(--accent) 45%, transparent); }
+    .range-mark { position: absolute; top: -3px; width: 2px; height: 14px; background: var(--text); }
+    .tab-btn.active, .chip.on { background: color-mix(in srgb, var(--accent) 16%, var(--card)); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
+    .status-pill {
+      display: inline-flex; align-items: center; gap: .35rem;
+      font-size: 11px; font-weight: 600; padding: .25rem .55rem; border-radius: 999px;
+      border: 1px solid var(--border); background: color-mix(in srgb, var(--muted) 8%, var(--card));
+    }
+    .status-pill.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 30%, var(--border)); background: color-mix(in srgb, var(--ok) 12%, var(--card)); }
+    .status-pill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 30%, var(--border)); background: color-mix(in srgb, var(--warn) 12%, var(--card)); }
+    .status-pill.crit { color: var(--crit); border-color: color-mix(in srgb, var(--crit) 30%, var(--border)); background: color-mix(in srgb, var(--crit) 12%, var(--card)); }
+    .toast {
+      position: fixed; bottom: calc(4.5rem + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
+      z-index: 50; padding: .6rem 1rem; border-radius: .75rem;
+      background: var(--card); border: 1px solid var(--border); box-shadow: var(--elev-2);
+      font-size: 12px; max-width: 90vw; display: none;
+    }
+    .toast.show { display: block; }
+    .pos-card-crit { border-left: 3px solid var(--crit); }
+    .pos-card-warn { border-left: 3px solid var(--warn); }
+    .pos-card-ok { border-left: 3px solid var(--ok); }
+    details.section > summary { list-style: none; cursor: pointer; }
+    details.section > summary::-webkit-details-marker { display: none; }
+    .feed-muted { opacity: .42; }
+    .spark { display:flex; align-items:flex-end; gap:2px; height:36px; }
+    .spark span { flex:1; min-width:2px; border-radius:2px 2px 0 0; background: color-mix(in srgb, var(--accent) 65%, transparent); }
+    .zebra tbody tr:nth-child(even) { background: color-mix(in srgb, var(--border) 28%, transparent); }
+    .filter-bar { position: sticky; top: 3.25rem; z-index: 15; }
+    .asof-pulse { animation: asOfPulse .7s ease; }
+    @keyframes asOfPulse { from { color: var(--accent); } to { color: var(--muted); } }
+    .star-btn { min-width: 1.5rem; }
+    .star-btn.on { color: var(--warn); font-weight: 700; }
+    .delta-up { color: var(--up); }
+    .delta-down { color: var(--down); }
+    .delta-flat { color: var(--muted); }
+    .hairline { border-color: color-mix(in srgb, var(--border) 85%, transparent); }
+    .kpi-bento {
+      display: grid; grid-template-columns: 1.2fr 1fr 1fr 1.1fr; gap: 1px;
+      background: var(--border); border: 1px solid var(--border); border-radius: var(--radius);
+      overflow: hidden; box-shadow: var(--elev);
+    }
+    .kpi-bento > div { background: var(--card); padding: var(--pad); }
+    .kpi-bento .spark-cell { grid-column: 1 / -1; }
+    @media (min-width: 1024px) {
+      .kpi-bento { grid-template-columns: 1fr 1fr 1fr 1.2fr 1.3fr; }
+      .kpi-bento .spark-cell { grid-column: auto; }
+    }
+    #connBanner {
+      display: none; position: sticky; top: 0; z-index: 30;
+      background: color-mix(in srgb, var(--warn) 16%, var(--card));
+      border-bottom: 1px solid color-mix(in srgb, var(--warn) 35%, var(--border));
+      color: var(--text); font-size: 12px; padding: .55rem .75rem; text-align: center;
+    }
+    #connBanner.show { display: block; }
+    .toc-desktop { display: none; }
+    @media (min-width: 768px) {
+      .toc-desktop { display: flex; }
+      .mobile-dock { display: none !important; }
+      .mobile-tabs-legacy { display: none !important; }
+    }
+    .mobile-dock {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
+      display: grid; grid-template-columns: repeat(4, 1fr);
+      gap: 0; padding: .35rem .5rem calc(.35rem + env(safe-area-inset-bottom));
+      background: color-mix(in srgb, var(--card) 92%, transparent);
+      border-top: 1px solid var(--border); backdrop-filter: blur(10px);
+      box-shadow: var(--elev-2);
+    }
+    .mobile-dock button {
+      min-height: 44px; font-size: 11px; font-weight: 600;
+      border-radius: .65rem; color: var(--muted);
+    }
+    .mobile-dock button.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+    body.has-dock { padding-bottom: calc(4.25rem + env(safe-area-inset-bottom)); }
+    .empty-state { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:.5rem; padding:1.5rem .75rem; color: var(--muted); }
+    .empty-state svg { opacity: .55; }
+    .header-tools-desktop { display: none; }
+    @media (min-width: 768px) { .header-tools-desktop { display: flex; } .header-tools-mobile-hide { display: flex; } }
+    @media (max-width: 767px) {
+      .header-tools-mobile-hide { display: none !important; }
+    }
+    @media print, (prefers-reduced-motion: no-preference) {
+      body.exporting header,
+      body.exporting .filter-bar,
+      body.exporting #toast,
+      body.exporting [data-tab],
+      body.exporting #densityBtn,
+      body.exporting #themeBtn,
+      body.exporting #helpBtn,
+      body.exporting form[action="/logout"] { display: none !important; }
+    }
+    @media print {
+      header, .filter-bar, #toast, button, form { display: none !important; }
+      body { background: #fff; color: #000; }
+      .card { box-shadow: none; border-color: #ccc; }
+    }
   </style>
 </head>
-<body class="min-h-full bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-  <header class="sticky top-0 z-20 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur">
+<body class="min-h-full has-dock">
+  <div id="connBanner" class="no-print">연결 끊김 · <button type="button" id="reconnectBtn" class="underline font-semibold">다시 연결</button></div>
+  <header class="sticky top-0 z-20 card backdrop-blur bg-opacity-90 no-print hairline">
     <div class="max-w-7xl mx-auto px-3 sm:px-4 py-2.5 flex flex-wrap items-center gap-2 justify-between">
-      <div class="flex items-center gap-2">
+      <div class="flex items-center gap-2 flex-wrap">
         <span class="font-semibold tracking-tight">ai-stock</span>
-        <span id="botBadge" class="text-xs px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800">…</span>
-        <span id="memPill" class="text-xs px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 tabular">MEM</span>
+        <span id="marketPill" class="status-pill">장 …</span>
+        <span id="botBadge" class="status-pill">…</span>
+        <span id="deployPill" class="status-pill">배포</span>
+        <span id="memPill" class="status-pill tabular">MEM</span>
+        <span id="sessionPill" class="status-pill tabular" title="세션 남은 시간">세션</span>
       </div>
-      <div class="flex items-center gap-2 text-xs sm:text-sm">
-        <span id="asOf" class="text-slate-500 tabular">-</span>
-        <label class="inline-flex items-center gap-1 cursor-pointer">
-          <input id="sseToggle" type="checkbox" checked class="rounded" />
+      <div class="flex items-center gap-2 text-xs sm:text-sm flex-wrap header-tools-desktop header-tools-mobile-hide">
+        <nav class="toc-desktop gap-1" aria-label="섹션 이동">
+          <a href="#panelFeed" class="text-[11px] px-2 py-1 rounded card">피드</a>
+          <a href="#panelPos" class="text-[11px] px-2 py-1 rounded card">포지션</a>
+          <a href="#analyticsCards" class="text-[11px] px-2 py-1 rounded card">분석</a>
+          <a href="#secGuards" class="text-[11px] px-2 py-1 rounded card">가드</a>
+        </nav>
+        <span id="asOf" class="tabular" style="color:var(--muted)">-</span>
+        <label class="inline-flex items-center gap-1 min-h-10 px-1">
+          <input id="sseToggle" type="checkbox" checked class="rounded w-4 h-4" />
           <span>SSE</span>
         </label>
-        <button id="themeBtn" type="button" class="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700">테마</button>
-        <form method="post" action="/logout"><button class="px-2 py-1 rounded-lg bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900">로그아웃</button></form>
+        <label class="inline-flex items-center gap-1 min-h-10 px-1" title="새 이벤트 소리(기본 끔)">
+          <input id="soundToggle" type="checkbox" class="rounded w-4 h-4" />
+          <span>소리</span>
+        </label>
+        <button id="exportBtn" type="button" class="min-h-10 px-3 rounded-lg card">내보내기</button>
+        <button id="densityBtn" type="button" class="min-h-10 px-3 rounded-lg card" title="밀도">밀도</button>
+        <button id="themeBtn" type="button" class="min-h-10 px-3 rounded-lg card" title="테마 (t)">테마</button>
+        <button id="helpBtn" type="button" class="min-h-10 px-3 rounded-lg card" title="단축키 (?)">?</button>
+        <form method="post" action="/logout"><button class="min-h-10 px-3 rounded-lg" style="background:var(--text);color:var(--card)">로그아웃</button></form>
       </div>
     </div>
   </header>
 
-  <main class="max-w-7xl mx-auto px-3 sm:px-4 py-4 space-y-4">
-    <section class="grid grid-cols-2 lg:grid-cols-4 gap-3" id="kpiRow">
-      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-        <div class="text-xs text-slate-500">스탑 감시</div>
-        <div id="kpiStops" class="text-2xl font-semibold tabular">0</div>
-      </div>
-      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-        <div class="text-xs text-slate-500">오늘 매수 / 매도</div>
-        <div id="kpiTrades" class="text-2xl font-semibold tabular">0 / 0</div>
-      </div>
-      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-        <div class="text-xs text-slate-500">가드 차단·스킵</div>
-        <div id="kpiGuards" class="text-2xl font-semibold tabular">0</div>
-      </div>
-      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-        <div class="text-xs text-slate-500">최근 브리핑</div>
-        <div id="kpiBrief" class="text-sm font-medium truncate">-</div>
+  <div class="filter-bar max-w-7xl mx-auto px-3 sm:px-4 pt-2 no-print">
+    <div id="activeFilters" class="card pad text-xs flex flex-wrap gap-1 items-center min-h-10" style="color:var(--muted)">필터 없음</div>
+  </div>
+
+  <main class="max-w-7xl mx-auto px-3 sm:px-4 py-4 flex flex-col stack">
+    <section class="sticky top-[6.5rem] z-10 reveal" id="kpiRow">
+      <div class="kpi-bento">
+        <div><div class="label-xs">스탑 · 갭/이연</div><div id="kpiStops" class="display tabular mt-1">-</div></div>
+        <div><div class="label-xs">오늘 매수 / 매도</div><div id="kpiTrades" class="display tabular mt-1">-</div></div>
+        <div id="kpiRiskCard"><div class="label-xs">위험(치명/주의)</div><div id="kpiRisk" class="display tabular mt-1">-</div></div>
+        <div><div class="label-xs">승률 · MDD · 연속</div><div id="kpiStats" class="text-sm font-semibold tabular leading-snug mt-1">-</div></div>
+        <div class="spark-cell">
+          <div class="label-xs mb-1">24h 이벤트</div>
+          <div id="sparkBars" class="spark" title="시간별 이벤트"></div>
+          <div id="sparkTotals" class="text-[10px] tabular mt-1" style="color:var(--muted)">-</div>
+        </div>
       </div>
     </section>
 
+    <details class="section card pad reveal" id="secSchedule" open>
+      <summary class="flex items-center justify-between mb-2">
+        <h2 class="text-sm font-semibold">스케줄 · 배포 · 운영</h2>
+        <span id="briefHint" class="text-xs truncate max-w-[50%]" style="color:var(--muted)">-</span>
+      </summary>
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-3 mt-2">
+        <div id="schedJobs" class="space-y-1 text-sm"></div>
+        <div id="deployStrip" class="space-y-1 text-sm"></div>
+        <div id="opsStrip" class="space-y-1 text-sm"></div>
+      </div>
+    </details>
+
+    <details class="section card pad" id="secAging" open>
+      <summary class="flex items-center justify-between">
+        <h2 class="text-sm font-semibold">보유 에이징</h2>
+        <span id="agingSummary" class="text-xs tabular" style="color:var(--muted)">-</span>
+      </summary>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-3 mt-2">
+        <div id="agingBuckets" class="grid grid-cols-3 gap-2 text-sm"></div>
+        <div id="agingOldest" class="space-y-1 text-sm"></div>
+      </div>
+    </details>
+
+    <div class="flex gap-2 md:hidden no-print mobile-tabs-legacy">
+      <button type="button" data-tab="feed" class="tab-btn active flex-1 min-h-11 rounded-lg card text-sm">피드</button>
+      <button type="button" data-tab="pos" class="tab-btn flex-1 min-h-11 rounded-lg card text-sm">포지션</button>
+    </div>
+
     <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-col min-h-[28rem]">
+      <div id="panelFeed" class="card pad flex flex-col min-h-[28rem] md:!flex">
         <div class="flex flex-wrap gap-2 items-center mb-2">
           <div id="catPills" class="flex flex-wrap gap-1"></div>
-          <input id="searchBox" placeholder="검색" class="ml-auto text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1 w-36" />
+          <input id="searchBox" placeholder="검색 (/)" class="ml-auto text-sm rounded-lg card px-3 py-2 w-36 min-h-10" />
+          <button id="pinnedOnly" type="button" class="text-xs px-2 py-2 rounded-lg card min-h-10">핀만</button>
         </div>
-        <div id="feed" class="flex-1 overflow-y-auto space-y-2 max-h-[32rem]"></div>
+        <div class="flex flex-wrap gap-2 items-center mb-2 text-xs">
+          <span style="color:var(--muted)">뮤트</span>
+          <div id="muteChips" class="flex flex-wrap gap-1"></div>
+          <label class="inline-flex items-center gap-1 min-h-9 ml-auto">
+            <input id="hardHideMuted" type="checkbox" class="rounded w-4 h-4" />
+            <span>뮤트 숨김</span>
+          </label>
+        </div>
+        <div id="watchRow" class="flex flex-wrap gap-1 mb-2 text-xs items-center"></div>
+        <div id="tickerChips" class="flex flex-wrap gap-1 mb-2 text-xs"></div>
+        <div id="feed" class="flex-1 overflow-y-auto space-y-2 max-h-[32rem]"><div class="skel h-16"></div><div class="skel h-16"></div></div>
       </div>
-      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 overflow-x-auto">
-        <h2 class="text-sm font-semibold mb-2">감시 포지션 · 손절/익절</h2>
-        <table class="w-full text-sm">
-          <thead class="text-left text-slate-500">
-            <tr>
-              <th class="py-1 pr-2">종목</th>
-              <th class="py-1 pr-2">PnL%</th>
-              <th class="py-1">구간</th>
-            </tr>
-          </thead>
+      <div id="panelPos" class="card pad overflow-x-auto hidden md:!block">
+        <div class="flex flex-wrap items-center gap-2 mb-2">
+          <h2 class="text-sm font-semibold">감시 포지션</h2>
+          <div id="posSourceChips" class="flex flex-wrap gap-1"></div>
+          <div id="posRiskChips" class="flex flex-wrap gap-1"></div>
+          <select id="posSort" class="text-xs rounded card px-2 py-2 min-h-10 ml-auto">
+            <option value="risk">위험순</option>
+            <option value="pnl">PnL%</option>
+            <option value="holding">보유일</option>
+          </select>
+          <button id="posCsvBtn" type="button" class="text-xs px-2 py-2 rounded-lg card min-h-10 no-print">CSV</button>
+        </div>
+        <table class="w-full text-sm hidden md:table" id="posTable">
+          <thead style="color:var(--muted)"><tr>
+            <th class="py-2 pr-2 text-left">종목</th>
+            <th class="py-2 pr-2 text-left">PnL%</th>
+            <th class="py-2 text-left">위험·구간</th>
+          </tr></thead>
           <tbody id="posBody" class="tabular"></tbody>
         </table>
-        <p id="posWarn" class="text-xs text-amber-600 mt-2 hidden"></p>
+        <div id="posCards" class="md:hidden space-y-2"></div>
+        <p id="posWarn" class="text-xs mt-2 hidden" style="color:var(--warn)"></p>
       </div>
     </section>
 
-    <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-        <h2 class="text-sm font-semibold mb-2">일별·누적 손익</h2>
-        <canvas id="pnlChart" height="140"></canvas>
-      </div>
-      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-        <h2 class="text-sm font-semibold mb-2">청산·가드 사유</h2>
-        <canvas id="guardChart" height="140"></canvas>
+    <section class="grid grid-cols-2 lg:grid-cols-5 gap-3" id="analyticsCards">
+      <div class="card pad"><div class="text-xs" style="color:var(--muted)">청산 건수</div><div id="aN" class="text-xl font-semibold tabular">-</div></div>
+      <div class="card pad"><div class="text-xs" style="color:var(--muted)">승률</div><div id="aWin" class="text-xl font-semibold tabular">-</div><div id="dWin" class="text-[10px] tabular delta-flat">-</div></div>
+      <div class="card pad"><div class="text-xs" style="color:var(--muted)">기대값%</div><div id="aExp" class="text-xl font-semibold tabular">-</div><div id="dExp" class="text-[10px] tabular delta-flat">-</div></div>
+      <div class="card pad"><div class="text-xs" style="color:var(--muted)">MDD</div><div id="aMdd" class="text-xl font-semibold tabular">-</div><div id="dMdd" class="text-[10px] tabular delta-flat">-</div></div>
+      <div class="card pad col-span-2 lg:col-span-1">
+        <div class="flex items-center justify-between gap-1">
+          <div class="text-xs" style="color:var(--muted)">연속 승/패</div>
+          <label class="text-[10px] inline-flex items-center gap-1 no-print">
+            <input id="compareToggle" type="checkbox" class="rounded w-3.5 h-3.5" />
+            <span>7↔30</span>
+          </label>
+        </div>
+        <div id="aStreak" class="text-xl font-semibold tabular">-</div>
       </div>
     </section>
+
+    <details class="section card pad" id="secStrategy" open>
+      <summary class="flex items-center justify-between">
+        <h2 class="text-sm font-semibold">전략별 성과</h2>
+        <span class="text-xs" style="color:var(--muted)">by_strategy</span>
+      </summary>
+      <div class="overflow-x-auto mt-2">
+        <table class="w-full text-sm zebra tabular">
+          <thead style="color:var(--muted)">
+            <tr>
+              <th class="text-left py-2 pr-2"><button type="button" data-ssort="strategy" class="hover:underline">전략</button></th>
+              <th class="text-right py-2 pr-2"><button type="button" data-ssort="n" class="hover:underline">건수</button></th>
+              <th class="text-right py-2 pr-2"><button type="button" data-ssort="win_rate" class="hover:underline">승률</button></th>
+              <th class="text-right py-2"><button type="button" data-ssort="total_pnl" class="hover:underline">손익</button></th>
+            </tr>
+          </thead>
+          <tbody id="strategyBody"></tbody>
+        </table>
+        <p id="strategyEmpty" class="text-xs mt-2 hidden" style="color:var(--muted)">전략 데이터 없음</p>
+      </div>
+    </details>
+
+    <details class="section card pad" id="secGuards" open>
+      <summary class="flex items-center justify-between">
+        <h2 class="text-sm font-semibold">가드 · 스킵 / 차단</h2>
+        <span class="text-xs" style="color:var(--muted)">이벤트 기반</span>
+      </summary>
+      <div id="guardBoard" class="mt-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-sm"></div>
+    </details>
+
+    <details class="section card pad" id="secErrors" open>
+      <summary class="flex items-center justify-between">
+        <h2 class="text-sm font-semibold">오류 클러스터 (24h)</h2>
+        <span class="text-xs" style="color:var(--muted)">ERROR titles</span>
+      </summary>
+      <div id="errorBoard" class="mt-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-sm"></div>
+    </details>
+
+    <details class="section card pad" id="secCharts" open>
+      <summary class="flex items-center justify-between mb-2">
+        <h2 class="text-sm font-semibold">차트</h2>
+        <div class="flex gap-1" id="dayToggle" onclick="event.preventDefault()">
+          <button data-days="7" class="text-xs px-2 py-1 rounded card">7</button>
+          <button data-days="30" class="text-xs px-2 py-1 rounded card" style="background:var(--accent);color:#fff">30</button>
+          <button data-days="90" class="text-xs px-2 py-1 rounded card">90</button>
+        </div>
+      </summary>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-2">
+        <div><h3 class="text-xs mb-1" style="color:var(--muted)">일별·누적 손익</h3><canvas id="pnlChart" height="140"></canvas></div>
+        <div><h3 class="text-xs mb-1" style="color:var(--muted)">청산 사유 · 전략</h3><canvas id="guardChart" height="140"></canvas></div>
+      </div>
+    </details>
   </main>
+  <nav class="mobile-dock no-print md:hidden" aria-label="모바일 이동">
+    <button type="button" data-dock="feed">피드</button>
+    <button type="button" data-dock="pos">포지션</button>
+    <button type="button" data-dock="analytics">분석</button>
+    <button type="button" data-dock="theme">테마</button>
+  </nav>
+  <div id="toast" class="toast" role="status"></div>
 
   <script>
     const CATS = [
-      {id:'', label:'전체'},
-      {id:'BUY', label:'매수'},
-      {id:'SELL', label:'매도/손절'},
-      {id:'SCHEDULE', label:'스케줄/추천'},
-      {id:'DEPLOY', label:'배포/오류'},
+      {id:'', label:'전체'}, {id:'BUY', label:'매수'}, {id:'SELL', label:'매도/손절'},
+      {id:'SCHEDULE', label:'스케줄/추천'}, {id:'DEPLOY', label:'배포/오류'},
     ];
-    let activeCat = '';
-    let pnlChart, guardChart;
-    let es = null;
+    const MUTE_OPTS = ['DEPLOY','ERROR','SCHEDULE','BRIEFING','INFO'];
+    const SESSION_MAX_AGE = {{ session_max_age | default(43200) }};
+    const DASH_USER = {{ username | tojson }};
+    let activeCat = '', analyticsDays = 30, pinnedOnly = false, lastEventTs = '', pnlChart, guardChart, es = null;
+    let posCache = null, posSource = 'all', posRisk = 'all', posSort = 'risk', tickerFilter = '';
+    let feedCache = [], strategyCache = [], strategySort = {key:'n', dir:-1};
+    let analyticsCache = {}, compareAbort = null, lastAsOfText = '';
+    let marketHours = {start:'09:00', end:'15:30'};
+    let sseRetry = 0;
+    const PIN_KEY = 'dash-pins-v1', VISIT_KEY = 'dash-last-visit';
+    const DENSITY_KEY = 'dash-density', COLLAPSE_KEY = 'dash-collapse-v1';
+    const MUTE_KEY = 'dash-mute-cats-v1', HARD_HIDE_KEY = 'dash-mute-hard', SOUND_KEY = 'dash-sound';
+    const WATCH_KEY = 'dash-watch-v1', LOGIN_KEY = 'dash-login-at';
+    const pins = new Set(JSON.parse(localStorage.getItem(PIN_KEY) || '[]'));
+    const mutedCats = new Set(JSON.parse(localStorage.getItem(MUTE_KEY) || '["DEPLOY"]'));
+    const watchSet = new Set(JSON.parse(localStorage.getItem(WATCH_KEY) || '[]'));
+    const lastVisit = localStorage.getItem(VISIT_KEY) || '';
+    localStorage.setItem(VISIT_KEY, new Date().toISOString());
+    if (!localStorage.getItem(LOGIN_KEY)) localStorage.setItem(LOGIN_KEY, new Date().toISOString());
 
-    function applyTheme() {
-      const dark = localStorage.getItem('dash-theme') === 'dark';
-      document.documentElement.classList.toggle('dark', dark);
+    function cssVar(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
+    function applyTheme(){ document.documentElement.classList.toggle('dark', localStorage.getItem('dash-theme')==='dark'); }
+    function applyDensity(){
+      const compact = localStorage.getItem(DENSITY_KEY) === 'compact';
+      document.documentElement.classList.toggle('compact', compact);
+      document.getElementById('densityBtn').textContent = compact ? '넓게' : '밀도';
+      if (pnlChart) pnlChart.resize();
+      if (guardChart) guardChart.resize();
     }
-    document.getElementById('themeBtn').onclick = () => {
-      const next = localStorage.getItem('dash-theme') === 'dark' ? 'light' : 'dark';
-      localStorage.setItem('dash-theme', next);
-      applyTheme();
+    function toggleTheme(){
+      localStorage.setItem('dash-theme', localStorage.getItem('dash-theme')==='dark'?'light':'dark');
+      applyTheme(); loadAnalytics();
+    }
+    document.getElementById('themeBtn').onclick = toggleTheme;
+    document.getElementById('densityBtn').onclick = () => {
+      localStorage.setItem(DENSITY_KEY, localStorage.getItem(DENSITY_KEY)==='compact'?'comfortable':'compact');
+      applyDensity();
     };
-    applyTheme();
+    document.getElementById('soundToggle').checked = localStorage.getItem(SOUND_KEY) === '1';
+    document.getElementById('soundToggle').onchange = (e)=> localStorage.setItem(SOUND_KEY, e.target.checked ? '1' : '0');
+    document.getElementById('hardHideMuted').checked = localStorage.getItem(HARD_HIDE_KEY) === '1';
+    document.getElementById('hardHideMuted').onchange = (e)=>{
+      localStorage.setItem(HARD_HIDE_KEY, e.target.checked ? '1' : '0');
+      renderFeed(feedCache, false); refreshActiveFilters();
+    };
+    applyTheme(); applyDensity();
+
+    function restoreCollapse(){
+      let st = {};
+      try { st = JSON.parse(localStorage.getItem(COLLAPSE_KEY) || '{}'); } catch(_){}
+      [['secSchedule','schedule'],['secGuards','guards'],['secCharts','charts'],['secAging','aging'],['secStrategy','strategy'],['secErrors','errors']].forEach(([id,key])=>{
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (st[key] === false) el.open = false;
+        el.addEventListener('toggle', () => {
+          let cur = {};
+          try { cur = JSON.parse(localStorage.getItem(COLLAPSE_KEY) || '{}'); } catch(_){}
+          cur[key] = el.open;
+          localStorage.setItem(COLLAPSE_KEY, JSON.stringify(cur));
+          if (el.open) { if (pnlChart) pnlChart.resize(); if (guardChart) guardChart.resize(); }
+        });
+      });
+    }
+    restoreCollapse();
+
+    function toast(msg){
+      const t = document.getElementById('toast');
+      t.textContent = msg; t.classList.add('show');
+      clearTimeout(toast._tm); toast._tm = setTimeout(()=>t.classList.remove('show'), 2800);
+    }
+    document.getElementById('helpBtn').onclick = () => toast('단축키: / 검색 · t 테마 · e 내보내기 · ? 도움말');
+
+    function saveWatch(){ localStorage.setItem(WATCH_KEY, JSON.stringify([...watchSet].slice(0,20))); }
+    function toggleWatch(code){
+      if (!code) return;
+      if (watchSet.has(code)) watchSet.delete(code);
+      else {
+        if (watchSet.size >= 20) { const first=[...watchSet][0]; if(first) watchSet.delete(first); }
+        watchSet.add(code);
+      }
+      saveWatch(); renderWatchRow(); loadTickers(); refreshActiveFilters();
+    }
+    function renderWatchRow(){
+      const box = document.getElementById('watchRow'); if (!box) return;
+      box.innerHTML = '<span style="color:var(--muted)">관심</span>';
+      if (!watchSet.size){
+        const empty = document.createElement('span');
+        empty.style.color = 'var(--muted)'; empty.textContent = '없음 · 종목칩 ★로 추가';
+        box.appendChild(empty); return;
+      }
+      [...watchSet].forEach(code => {
+        const b = document.createElement('button');
+        b.type='button'; b.className='chip text-[10px] px-2 py-1 rounded card tabular' + (tickerFilter===code?' on':'');
+        b.textContent = '★ '+code;
+        b.onclick = ()=> setTickerFilter(code);
+        const x = document.createElement('button');
+        x.type='button'; x.className='star-btn on text-[10px] px-1'; x.textContent='×';
+        x.onclick = (e)=>{ e.stopPropagation(); toggleWatch(code); };
+        b.appendChild(x); box.appendChild(b);
+      });
+    }
+
+    function refreshSessionPill(){
+      const loginAt = Date.parse(localStorage.getItem(LOGIN_KEY) || '') || Date.now();
+      const remain = Math.max(0, SESSION_MAX_AGE*1000 - (Date.now() - loginAt));
+      const h = Math.floor(remain/3600000), m = Math.floor((remain%3600000)/60000);
+      const el = document.getElementById('sessionPill');
+      el.textContent = `세션 ${h}:${String(m).padStart(2,'0')} · ${DASH_USER||''}`;
+      if (remain < 30*60*1000) el.style.border = '1px solid var(--warn)';
+      else el.style.border = '';
+    }
+    setInterval(refreshSessionPill, 30000);
+    refreshSessionPill();
+
+    function beepSoft(){
+      if (localStorage.getItem(SOUND_KEY) !== '1') return;
+      try {
+        const ctx = new (window.AudioContext||window.webkitAudioContext)();
+        const o = ctx.createOscillator(); const g = ctx.createGain();
+        o.frequency.value = 880; g.gain.value = 0.03;
+        o.connect(g); g.connect(ctx.destination); o.start();
+        setTimeout(()=>{ o.stop(); ctx.close(); }, 120);
+      } catch(_){}
+    }
+
+    document.addEventListener('keydown', (e) => {
+      const tag = (e.target && e.target.tagName || '').toLowerCase();
+      const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable);
+      if (e.key === '?' && !typing) { e.preventDefault(); toast('단축키: / 검색 · t 테마 · e 내보내기 · ? 도움말'); return; }
+      if (e.key === '/' && !typing) { e.preventDefault(); document.getElementById('searchBox').focus(); return; }
+      if ((e.key === 't' || e.key === 'T') && !typing && !e.metaKey && !e.ctrlKey) { e.preventDefault(); toggleTheme(); return; }
+      if ((e.key === 'e' || e.key === 'E') && !typing && !e.metaKey && !e.ctrlKey) { e.preventDefault(); exportFeed(); return; }
+      if (e.key === 'Escape' && document.activeElement === document.getElementById('searchBox')) {
+        document.getElementById('searchBox').blur();
+      }
+    });
 
     const pills = document.getElementById('catPills');
     CATS.forEach(c => {
       const b = document.createElement('button');
-      b.textContent = c.label;
-      b.className = 'text-xs px-2 py-1 rounded-full border border-slate-300 dark:border-slate-700';
-      b.dataset.cat = c.id;
-      b.onclick = () => { activeCat = c.id; refreshPills(); loadEvents(); };
+      b.textContent = c.label; b.dataset.cat = c.id;
+      b.className = 'text-xs px-3 py-2 rounded-full card min-h-10';
+      b.onclick = () => { activeCat = c.id; refreshPills(); loadEvents(true); refreshActiveFilters(); };
       pills.appendChild(b);
     });
-    function refreshPills() {
+    function refreshPills(){
       [...pills.children].forEach(b => {
         const on = b.dataset.cat === activeCat;
-        b.className = 'text-xs px-2 py-1 rounded-full border ' + (on
-          ? 'bg-sky-600 text-white border-sky-600'
-          : 'border-slate-300 dark:border-slate-700');
+        b.style.background = on ? cssVar('--accent') : '';
+        b.style.color = on ? '#fff' : '';
       });
     }
     refreshPills();
 
-    function pnlClass(v) {
-      if (v == null || Number.isNaN(v)) return '';
-      return v > 0 ? 'up' : (v < 0 ? 'down' : '');
+    function renderMuteChips(){
+      const box = document.getElementById('muteChips'); box.innerHTML='';
+      MUTE_OPTS.forEach(cat => {
+        const b = document.createElement('button');
+        b.type='button'; b.textContent = cat;
+        b.className = 'chip text-[10px] px-2 py-1 rounded card' + (mutedCats.has(cat)?' on':'');
+        b.onclick = () => {
+          if (mutedCats.has(cat)) mutedCats.delete(cat); else mutedCats.add(cat);
+          localStorage.setItem(MUTE_KEY, JSON.stringify([...mutedCats]));
+          renderMuteChips(); renderFeed(feedCache, false); refreshActiveFilters();
+        };
+        box.appendChild(b);
+      });
+    }
+    renderMuteChips();
+
+    function makeChips(box, items, getActive, setActive, redraw){
+      box.innerHTML = '';
+      items.forEach(({id, label}) => {
+        const b = document.createElement('button');
+        b.type='button'; b.textContent = label; b.className='chip text-[10px] px-2 py-1 rounded card min-h-9';
+        if (getActive() === id) b.classList.add('on');
+        b.onclick = () => { setActive(id); makeChips(box, items, getActive, setActive, redraw); redraw(); refreshActiveFilters(); };
+        box.appendChild(b);
+      });
+    }
+    makeChips(document.getElementById('posSourceChips'),
+      [{id:'all',label:'전체'},{id:'auto_stop',label:'스탑'},{id:'deferred_sell',label:'이연'},{id:'external',label:'외부'}],
+      ()=>posSource, v=>{posSource=v;}, ()=>renderPositions(posCache||{positions:[]}));
+    makeChips(document.getElementById('posRiskChips'),
+      [{id:'all',label:'위험ALL'},{id:'critical',label:'치명'},{id:'warn',label:'주의'},{id:'ok',label:'양호'}],
+      ()=>posRisk, v=>{posRisk=v;}, ()=>renderPositions(posCache||{positions:[]}));
+    document.getElementById('posSort').onchange = (e)=>{ posSort = e.target.value; renderPositions(posCache||{positions:[]}); refreshActiveFilters(); };
+
+    document.querySelectorAll('[data-tab]').forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll('[data-tab]').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const feed = document.getElementById('panelFeed');
+        const pos = document.getElementById('panelPos');
+        const showFeed = btn.dataset.tab === 'feed';
+        feed.classList.toggle('hidden', !showFeed);
+        pos.classList.toggle('hidden', showFeed);
+      };
+    });
+
+    document.getElementById('pinnedOnly').onclick = (e) => {
+      pinnedOnly = !pinnedOnly;
+      e.currentTarget.style.background = pinnedOnly ? cssVar('--accent') : '';
+      e.currentTarget.style.color = pinnedOnly ? '#fff' : '';
+      loadEvents(true); refreshActiveFilters();
+    };
+
+    function refreshActiveFilters(){
+      const bits = [];
+      if (activeCat) bits.push('분류:'+activeCat);
+      if (tickerFilter) bits.push('종목:'+tickerFilter);
+      if (watchSet.size) bits.push('관심:'+watchSet.size);
+      if (pinnedOnly) bits.push('핀만');
+      if (posSource !== 'all') bits.push('소스:'+posSource);
+      if (posRisk !== 'all') bits.push('위험:'+posRisk);
+      if (mutedCats.size) bits.push('뮤트:'+[...mutedCats].join(','));
+      if (document.getElementById('hardHideMuted').checked) bits.push('뮤트숨김');
+      const q = document.getElementById('searchBox').value.trim();
+      if (q && q !== tickerFilter) bits.push('검색:'+q);
+      const box = document.getElementById('activeFilters');
+      if (!bits.length){ box.textContent = '활성 필터 없음'; return; }
+      box.innerHTML = '';
+      bits.forEach(t => {
+        const s = document.createElement('span');
+        s.className = 'chip on text-[10px] px-2 py-1 rounded';
+        s.textContent = t; box.appendChild(s);
+      });
+      const clear = document.createElement('button');
+      clear.type='button'; clear.textContent='필터 초기화'; clear.className='text-[10px] px-2 py-1 rounded card ml-auto';
+      clear.onclick = () => {
+        activeCat=''; tickerFilter=''; pinnedOnly=false; posSource='all'; posRisk='all';
+        document.getElementById('searchBox').value='';
+        document.getElementById('pinnedOnly').style.background='';
+        document.getElementById('pinnedOnly').style.color='';
+        refreshPills();
+        makeChips(document.getElementById('posSourceChips'),
+          [{id:'all',label:'전체'},{id:'auto_stop',label:'스탑'},{id:'deferred_sell',label:'이연'},{id:'external',label:'외부'}],
+          ()=>posSource, v=>{posSource=v;}, ()=>renderPositions(posCache||{positions:[]}));
+        makeChips(document.getElementById('posRiskChips'),
+          [{id:'all',label:'위험ALL'},{id:'critical',label:'치명'},{id:'warn',label:'주의'},{id:'ok',label:'양호'}],
+          ()=>posRisk, v=>{posRisk=v;}, ()=>renderPositions(posCache||{positions:[]}));
+        loadEvents(true); renderPositions(posCache||{positions:[]}); loadTickers(); refreshActiveFilters();
+      };
+      box.appendChild(clear);
     }
 
-    async function jget(url) {
+    function pnlClass(v){ if (v==null || Number.isNaN(v)) return ''; return v>0?'up':(v<0?'down':''); }
+    function fmtPct(v){ return v==null?'-':Number(v).toFixed(2)+'%'; }
+    function fmtWin(v){
+      if (v==null) return '-';
+      const n = Number(v);
+      return (n <= 1 ? n*100 : n).toFixed(1)+'%';
+    }
+    function eventId(ev){ return (ev.ts||'')+'|'+(ev.title||''); }
+    function ageLabel(sec){
+      if (sec==null) return '-';
+      if (sec < 60) return sec+'초 전';
+      if (sec < 3600) return Math.floor(sec/60)+'분 전';
+      if (sec < 86400) return Math.floor(sec/3600)+'시간 전';
+      return Math.floor(sec/86400)+'일 전';
+    }
+    function relTime(iso){
+      if (!iso) return '-';
+      const t = Date.parse(iso);
+      if (!t) return (iso||'').slice(11,19);
+      const sec = Math.max(0, Math.floor((Date.now()-t)/1000));
+      if (sec < 60) return sec+'초 전';
+      if (sec < 3600) return Math.floor(sec/60)+'분 전';
+      if (sec < 86400) return Math.floor(sec/3600)+'시간 전';
+      return Math.floor(sec/86400)+'일 전';
+    }
+    function emptyState(kind){
+      const label = kind==='pos' ? '포지션 없음' : '이벤트 없음';
+      return `<div class="empty-state"><svg width="56" height="40" viewBox="0 0 56 40" fill="none" aria-hidden="true">
+        <rect x="1" y="8" width="54" height="28" rx="6" stroke="currentColor" stroke-width="1.5"/>
+        <path d="M10 20h16M10 26h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        <circle cx="40" cy="22" r="5" stroke="currentColor" stroke-width="1.5"/>
+      </svg><div class="text-sm">${label}</div></div>`;
+    }
+    function parseHm(s){
+      const [h,m] = String(s||'09:00').split(':').map(Number);
+      return (h||0)*60+(m||0);
+    }
+    function refreshMarketClock(){
+      const now = new Date();
+      const kst = new Date(now.toLocaleString('en-US', {timeZone:'Asia/Seoul'}));
+      const day = kst.getDay();
+      const mins = kst.getHours()*60 + kst.getMinutes();
+      const start = parseHm(marketHours.start), end = parseHm(marketHours.end);
+      let status = '휴장', cls = 'status-pill';
+      if (day === 0 || day === 6) { status = '주말 휴장'; cls += ' warn'; }
+      else if (mins < start - 60) { status = '장전 대기'; cls += ' warn'; }
+      else if (mins < start) { status = '프리마켓'; cls += ' warn'; }
+      else if (mins <= end) { status = '장중'; cls += ' ok'; }
+      else if (mins <= end + 30) { status = '애프터'; cls += ' warn'; }
+      else { status = '장마감'; cls += ''; }
+      const hh = String(kst.getHours()).padStart(2,'0');
+      const mm = String(kst.getMinutes()).padStart(2,'0');
+      const ss = String(kst.getSeconds()).padStart(2,'0');
+      const el = document.getElementById('marketPill');
+      el.className = cls;
+      el.textContent = `${status} · ${hh}:${mm}:${ss}`;
+    }
+    setInterval(refreshMarketClock, 1000);
+    refreshMarketClock();
+
+    function setConnBanner(show, msg){
+      const b = document.getElementById('connBanner');
+      if (msg) b.innerHTML = msg + ' · <button type="button" id="reconnectBtn" class="underline font-semibold">다시 연결</button>';
+      b.classList.toggle('show', !!show);
+      document.getElementById('reconnectBtn')?.addEventListener('click', ()=>{ connectSSE(); setConnBanner(false); });
+    }
+    window.addEventListener('offline', ()=> setConnBanner(true, '오프라인'));
+    window.addEventListener('online', ()=> { setConnBanner(false); connectSSE(); });
+
+    function initReveal(){
+      const nodes = document.querySelectorAll('.reveal');
+      if (!('IntersectionObserver' in window)) { nodes.forEach(n=>n.classList.add('in')); return; }
+      const io = new IntersectionObserver((entries)=>{
+        entries.forEach(e=>{ if (e.isIntersecting){ e.target.classList.add('in'); io.unobserve(e.target); } });
+      }, {threshold: 0.08});
+      nodes.forEach(n=>io.observe(n));
+    }
+
+    document.querySelectorAll('[data-dock]').forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll('[data-dock]').forEach(b=>b.classList.remove('on'));
+        btn.classList.add('on');
+        const k = btn.dataset.dock;
+        if (k === 'theme') { toggleTheme(); return; }
+        if (k === 'feed') {
+          document.querySelector('[data-tab="feed"]')?.click();
+          document.getElementById('panelFeed')?.scrollIntoView({behavior:'smooth', block:'start'});
+        } else if (k === 'pos') {
+          document.querySelector('[data-tab="pos"]')?.click();
+          document.getElementById('panelPos')?.scrollIntoView({behavior:'smooth', block:'start'});
+        } else if (k === 'analytics') {
+          document.getElementById('analyticsCards')?.scrollIntoView({behavior:'smooth', block:'start'});
+        }
+      };
+    });
+
+    async function jget(url){
       const r = await fetch(url, {credentials:'same-origin'});
-      if (r.status === 401) { location.href = '/login'; throw new Error('401'); }
-      if (r.status === 429) throw new Error('429');
+      if (r.status===401){ location.href='/login'; throw new Error('401'); }
       return r.json();
     }
 
-    function renderFeed(events) {
+    function setTickerFilter(code){
+      tickerFilter = code || '';
+      document.getElementById('searchBox').value = tickerFilter;
+      loadEvents(true); loadTickers(); refreshActiveFilters();
+    }
+
+    function renderTickerChips(rows){
+      const box = document.getElementById('tickerChips'); box.innerHTML='';
+      const clear = document.createElement('button');
+      clear.type='button'; clear.textContent='종목필터 해제'; clear.className='chip text-[10px] px-2 py-1 rounded card';
+      if (!tickerFilter) clear.classList.add('on');
+      clear.onclick = ()=>setTickerFilter('');
+      box.appendChild(clear);
+      (rows||[]).slice(0,12).forEach(t => {
+        const wrap = document.createElement('span');
+        wrap.className = 'inline-flex items-center gap-0.5';
+        const star = document.createElement('button');
+        star.type='button'; star.className='star-btn text-[11px] px-1 rounded card' + (watchSet.has(t.code)?' on':'');
+        star.textContent = watchSet.has(t.code) ? '★' : '☆';
+        star.title = '관심 토글';
+        star.onclick = (e)=>{ e.stopPropagation(); toggleWatch(t.code); };
+        const b = document.createElement('button');
+        b.type='button';
+        b.className='chip text-[10px] px-2 py-1 rounded card tabular';
+        if (tickerFilter === t.code) b.classList.add('on');
+        b.textContent = `${t.code} ·${t.total} (B${t.BUY}/S${t.SELL}/T${t.STOP})`;
+        b.onclick = ()=>setTickerFilter(t.code);
+        wrap.appendChild(star); wrap.appendChild(b); box.appendChild(wrap);
+      });
+      renderWatchRow();
+    }
+
+    function renderFeed(events, flashNew){
+      feedCache = events || [];
       const box = document.getElementById('feed');
       box.innerHTML = '';
-      (events || []).forEach(ev => {
+      const hard = document.getElementById('hardHideMuted').checked;
+      let list = feedCache.slice();
+      if (pinnedOnly) list = list.filter(ev => pins.has(eventId(ev)));
+      let hadNew = false;
+      list.forEach(ev => {
+        const cat = (ev.category||'').toUpperCase();
+        const isMuted = mutedCats.has(cat) || (cat==='STOP' && mutedCats.has('SELL'));
+        if (hard && isMuted) return;
+        const id = eventId(ev);
         const card = document.createElement('details');
-        card.className = 'rounded-lg border border-slate-200 dark:border-slate-800 p-2';
+        card.className = 'rounded-lg card p-2' + (isMuted ? ' feed-muted' : '');
+        if (flashNew && ev.ts && ev.ts > lastEventTs) { card.classList.add('flash'); hadNew = true; }
+        if (lastVisit && ev.ts && ev.ts > lastVisit) card.style.borderColor = cssVar('--accent');
         const sum = document.createElement('summary');
-        sum.className = 'cursor-pointer text-sm';
-        sum.innerHTML = `<span class="text-slate-500 tabular">${(ev.ts||'').slice(11,19)}</span>
-          <span class="ml-2 text-xs px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800">${ev.category||''}</span>
-          <span class="ml-2 font-medium">${ev.title||''}</span>`;
+        sum.className = 'cursor-pointer text-sm flex flex-wrap gap-2 items-center';
+        const pinBtn = document.createElement('button');
+        pinBtn.type='button'; pinBtn.textContent = pins.has(id)?'핀해제':'핀';
+        pinBtn.className='text-[10px] px-2 py-1 rounded card';
+        pinBtn.onclick = (e)=>{ e.preventDefault(); e.stopPropagation();
+          if(pins.has(id)) pins.delete(id); else { if(pins.size>50){ const first=[...pins][0]; if(first) pins.delete(first);} pins.add(id); }
+          localStorage.setItem(PIN_KEY, JSON.stringify([...pins])); renderFeed(feedCache,false);
+        };
+        const copyBtn = document.createElement('button');
+        copyBtn.type='button'; copyBtn.textContent='복사'; copyBtn.className='text-[10px] px-2 py-1 rounded card';
+        copyBtn.onclick = async (e)=>{ e.preventDefault(); e.stopPropagation();
+          try { await navigator.clipboard.writeText(ev.body||''); copyBtn.textContent='완료'; setTimeout(()=>copyBtn.textContent='복사',800);} catch(_){}
+        };
+        const tickers = (ev.tickers||[]).slice(0,4).map(code => {
+          const a = document.createElement('button');
+          a.type='button'; a.textContent=code; a.className='text-[10px] px-1.5 py-0.5 rounded card tabular';
+          a.onclick=(e)=>{ e.preventDefault(); e.stopPropagation(); setTickerFilter(code); };
+          return a;
+        });
+        const timeEl = document.createElement('span');
+        timeEl.className = 'tabular text-xs'; timeEl.style.color='var(--muted)';
+        timeEl.textContent = relTime(ev.ts);
+        timeEl.title = (ev.ts||'').replace('T',' ').slice(0,19);
+        const catEl = document.createElement('span');
+        catEl.className = 'status-pill'; catEl.textContent = ev.category||'';
+        const title = document.createElement('span');
+        title.className = 'font-medium'; title.textContent = ev.title||'';
+        sum.appendChild(timeEl); sum.appendChild(catEl); sum.appendChild(title);
+        tickers.forEach(t=>sum.appendChild(t));
+        sum.appendChild(pinBtn); sum.appendChild(copyBtn);
         const pre = document.createElement('div');
-        pre.className = 'mono-feed mt-2 text-slate-700 dark:text-slate-300';
+        pre.className = 'mono-feed mt-2'; pre.style.color='var(--muted)';
         pre.textContent = ev.body || '';
         card.appendChild(sum); card.appendChild(pre); box.appendChild(card);
       });
-      if (!(events||[]).length) box.innerHTML = '<p class="text-sm text-slate-500">이벤트 없음</p>';
+      if (!box.children.length) box.innerHTML = emptyState('feed');
+      if (feedCache[0] && feedCache[0].ts) lastEventTs = feedCache[0].ts;
+      if (hadNew) beepSoft();
     }
 
-    function renderPositions(data) {
-      const body = document.getElementById('posBody');
-      body.innerHTML = '';
-      (data.positions||[]).forEach(p => {
+    function exportFeed(){
+      const hard = document.getElementById('hardHideMuted').checked;
+      let list = feedCache.slice();
+      if (pinnedOnly) list = list.filter(ev => pins.has(eventId(ev)));
+      list = list.filter(ev => {
+        const cat = (ev.category||'').toUpperCase();
+        const isMuted = mutedCats.has(cat);
+        return !(hard && isMuted);
+      });
+      const payload = list.map(ev => ({
+        ts: ev.ts, category: ev.category, title: ev.title,
+        tickers: ev.tickers||[], body: (ev.body||'').slice(0,4000),
+      }));
+      const stamp = new Date().toISOString().slice(0,19).replace(/[:T]/g,'-');
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {type:'application/json'});
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `dashboard-events-${stamp}.json`;
+      document.body.classList.add('exporting');
+      a.click();
+      setTimeout(()=>{ document.body.classList.remove('exporting'); URL.revokeObjectURL(a.href); }, 500);
+      toast(`이벤트 ${payload.length}건 내보내기 완료`);
+    }
+    document.getElementById('exportBtn').onclick = exportFeed;
+
+    function exportPositionsCsv(){
+      const list = filterPositions((posCache&&posCache.positions)||[]);
+      const header = ['code','name','source','status','pnl_pct','risk_level','holding_days','entry_price','hard_stop','tp1','mark_price'];
+      const lines = [header.join(',')];
+      list.forEach(p => {
+        lines.push(header.map(k => {
+          const v = p[k];
+          const s = v==null ? '' : String(v);
+          return /[",\n]/.test(s) ? '"'+s.replace(/"/g,'""')+'"' : s;
+        }).join(','));
+      });
+      const stamp = new Date().toISOString().slice(0,19).replace(/[:T]/g,'-');
+      const blob = new Blob([lines.join('\n')], {type:'text/csv;charset=utf-8'});
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `dashboard-positions-${stamp}.csv`;
+      document.body.classList.add('exporting');
+      a.click();
+      setTimeout(()=>{ document.body.classList.remove('exporting'); URL.revokeObjectURL(a.href); }, 500);
+      toast(`포지션 ${list.length}건 CSV 내보내기`);
+    }
+    document.getElementById('posCsvBtn').onclick = exportPositionsCsv;
+
+    function rangeBar(p){
+      const hard=Number(p.hard_stop||0), entry=Number(p.entry_price||0), mark=Number(p.mark_price||p.last_price||0), tp=Number(p.tp1||0);
+      const pts = [hard, entry, mark, tp].filter(x=>x>0);
+      if (!pts.length) return '<div class="text-xs" style="color:var(--muted)">구간 없음</div>';
+      const lo = Math.min(...pts), hi = Math.max(...pts);
+      const pct = v => hi===lo ? 50 : ((v-lo)/(hi-lo))*100;
+      const markEl = (v,label,color) => v>0 ? `<span class="range-mark" style="left:${pct(v)}%;background:${color}" title="${label} ${v}"></span>` : '';
+      const fillL = Math.min(pct(entry), pct(mark||entry));
+      const fillW = Math.abs(pct(mark||entry)-pct(entry));
+      return `<div class="range-track mb-1">
+        <div class="range-fill" style="left:${fillL}%;width:${fillW}%"></div>
+        ${markEl(hard,'하드',cssVar('--crit'))}
+        ${markEl(entry,'진입',cssVar('--text'))}
+        ${markEl(mark,'고가',cssVar('--accent'))}
+        ${markEl(tp,'TP1',cssVar('--ok'))}
+      </div>
+      <div class="text-[10px]" style="color:var(--muted)">H${hard||'-'} · E${entry||'-'} · HW${mark||'-'} · TP${tp||'-'}</div>`;
+    }
+
+    function filterPositions(list){
+      let out = list.slice();
+      if (posSource === 'auto_stop') out = out.filter(p => p.source === 'auto_stop');
+      else if (posSource === 'deferred_sell') out = out.filter(p => p.source === 'deferred_sell');
+      else if (posSource === 'external') out = out.filter(p => String(p.source||'').startsWith('external'));
+      if (posRisk !== 'all') out = out.filter(p => (p.risk_level||'none') === posRisk);
+      const order = {critical:0, warn:1, ok:2, none:3};
+      out.sort((a,b)=>{
+        if (posSort === 'pnl') return (Number(b.pnl_pct)||-999)-(Number(a.pnl_pct)||-999);
+        if (posSort === 'holding') return (Number(b.holding_days)||-1)-(Number(a.holding_days)||-1);
+        return (order[a.risk_level]??9)-(order[b.risk_level]??9);
+      });
+      return out;
+    }
+
+    function riskBadge(lvl){
+      const badge = lvl==='critical'?'치명':lvl==='warn'?'주의':lvl==='ok'?'양호':'-';
+      const badgeColor = lvl==='critical'?cssVar('--crit'):lvl==='warn'?cssVar('--warn'):lvl==='ok'?cssVar('--ok'):cssVar('--muted');
+      return {badge, badgeColor};
+    }
+
+    function renderAging(positions){
+      const auto = (positions||[]).filter(p => p.source === 'auto_stop');
+      const b0 = auto.filter(p => (p.holding_days??0) <= 3).length;
+      const b1 = auto.filter(p => (p.holding_days??0) >= 4 && (p.holding_days??0) <= 10).length;
+      const b2 = auto.filter(p => (p.holding_days??0) >= 11).length;
+      document.getElementById('agingSummary').textContent = `0–3:${b0} · 4–10:${b1} · 11+:${b2}`;
+      const box = document.getElementById('agingBuckets');
+      box.innerHTML = [
+        ['0–3일', b0], ['4–10일', b1], ['11일+', b2]
+      ].map(([lab,n]) => `<div class="card pad text-center"><div class="text-xs" style="color:var(--muted)">${lab}</div><div class="text-xl font-semibold tabular">${n}</div></div>`).join('');
+      const oldest = auto.slice().sort((a,b)=>(Number(b.holding_days)||0)-(Number(a.holding_days)||0)).slice(0,6);
+      const oldBox = document.getElementById('agingOldest');
+      oldBox.innerHTML = '<div class="text-xs font-semibold mb-1">오래된 스탑</div>';
+      if (!oldest.length){ oldBox.innerHTML += '<div class="text-xs" style="color:var(--muted)">없음</div>'; return; }
+      oldest.forEach(p => {
+        const el = document.createElement('div');
+        el.className = 'text-xs rounded card px-2 py-1 flex justify-between gap-2';
+        el.innerHTML = `<span>${p.name||''} <span style="color:var(--muted)">${p.code||''}</span></span>
+          <span class="tabular ${pnlClass(p.pnl_pct)}">${p.holding_days??'-'}일 · ${fmtPct(p.pnl_pct)}</span>`;
+        oldBox.appendChild(el);
+      });
+    }
+
+    function renderPositions(data){
+      posCache = data;
+      const list = filterPositions(data.positions||[]);
+      renderAging(data.positions||[]);
+      const body = document.getElementById('posBody'); body.innerHTML='';
+      const cards = document.getElementById('posCards'); cards.innerHTML='';
+      list.forEach(p => {
+        const lvl = p.risk_level||'none';
+        const {badge, badgeColor} = riskBadge(lvl);
         const tr = document.createElement('tr');
-        tr.className = 'border-t border-slate-100 dark:border-slate-800';
-        const hard = Number(p.hard_stop||0), entry = Number(p.entry_price||0), last = Number(p.last_price||0);
-        const tp = Number(p.tp1||0) || Number(p.trail_floor||0) || entry;
-        const lo = Math.min(hard||entry, entry, last||entry);
-        const hi = Math.max(tp||entry, entry, last||entry) || 1;
-        const pct = Math.max(0, Math.min(100, ((last-lo)/(hi-lo||1))*100));
-        tr.innerHTML = `<td class="py-2 pr-2 align-top">
-            <div class="font-medium">${p.name||''} <span class="text-slate-500">${p.code||''}</span></div>
-            <div class="text-xs text-slate-500">${p.source||''} · ${p.status||''}</div>
+        tr.style.borderTop = '1px solid var(--border)';
+        tr.innerHTML = `<td class="py-3 pr-2 align-top">
+            <div class="font-medium">${p.name||''} <span style="color:var(--muted)">${p.code||''}</span></div>
+            <div class="text-xs" style="color:var(--muted)">${p.source||''} · ${p.status||''} · ${p.holding_days??'-'}일</div>
           </td>
-          <td class="py-2 pr-2 align-top ${pnlClass(p.pnl_pct)}">${p.pnl_pct==null?'-':p.pnl_pct.toFixed(2)+'%'}</td>
-          <td class="py-2 align-top min-w-[9rem]">
-            <div class="h-2 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden"><div style="width:${pct}%" class="h-full bg-sky-500"></div></div>
-            <div class="text-[10px] text-slate-500 mt-1">H${hard||'-'} · E${entry||'-'} · L${last||'-'} · TP${p.tp1||'-'}</div>
+          <td class="py-3 pr-2 align-top ${pnlClass(p.pnl_pct)}">${fmtPct(p.pnl_pct)}
+            <div class="text-[10px]" style="color:var(--muted)">하드까지 ${fmtPct(p.dist_to_hard_pct)}</div>
+          </td>
+          <td class="py-3 align-top min-w-[10rem]">
+            <span class="text-[10px] px-1.5 py-0.5 rounded" style="background:${badgeColor};color:#fff">${badge}</span>
+            <div class="mt-1">${rangeBar(p)}</div>
           </td>`;
         body.appendChild(tr);
+
+        const card = document.createElement('div');
+        card.className = `card pad pos-card-${lvl==='critical'?'crit':lvl==='warn'?'warn':lvl==='ok'?'ok':'none'}`;
+        card.innerHTML = `<div class="flex justify-between gap-2">
+            <div><div class="font-medium text-sm">${p.name||''} <span style="color:var(--muted)">${p.code||''}</span></div>
+            <div class="text-[10px]" style="color:var(--muted)">${p.source||''} · ${p.holding_days??'-'}일</div></div>
+            <div class="text-right"><div class="${pnlClass(p.pnl_pct)} font-semibold tabular">${fmtPct(p.pnl_pct)}</div>
+            <span class="text-[10px] px-1.5 py-0.5 rounded" style="background:${badgeColor};color:#fff">${badge}</span></div>
+          </div><div class="mt-2">${rangeBar(p)}</div>`;
+        cards.appendChild(card);
       });
+      if (!list.length){
+        body.innerHTML = '';
+        cards.innerHTML = emptyState('pos');
+      }
       const w = document.getElementById('posWarn');
-      if (data.data_warning) { w.textContent = data.data_warning; w.classList.remove('hidden'); }
+      if (data.data_warning){ w.textContent=data.data_warning; w.classList.remove('hidden'); }
       else w.classList.add('hidden');
     }
 
-    async function loadOverview() {
+    function renderStrategyTable(){
+      const body = document.getElementById('strategyBody');
+      const empty = document.getElementById('strategyEmpty');
+      const rows = strategyCache.slice().sort((a,b)=>{
+        const k = strategySort.key;
+        const av = a[k], bv = b[k];
+        if (typeof av === 'string' || typeof bv === 'string') return strategySort.dir * String(av||'').localeCompare(String(bv||''));
+        return strategySort.dir * ((Number(av)||0)-(Number(bv)||0));
+      });
+      body.innerHTML = '';
+      if (!rows.length){ empty.classList.remove('hidden'); return; }
+      empty.classList.add('hidden');
+      rows.forEach(r => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td class="py-2 pr-2">${r.strategy||'-'}</td>
+          <td class="py-2 pr-2 text-right">${r.n??0}</td>
+          <td class="py-2 pr-2 text-right">${fmtWin(r.win_rate)}</td>
+          <td class="py-2 text-right ${pnlClass(r.total_pnl)}">${r.total_pnl==null?'-':Number(r.total_pnl).toLocaleString()}</td>`;
+        body.appendChild(tr);
+      });
+    }
+    document.querySelectorAll('[data-ssort]').forEach(btn => {
+      btn.onclick = (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const key = btn.dataset.ssort;
+        if (strategySort.key === key) strategySort.dir *= -1;
+        else { strategySort.key = key; strategySort.dir = key==='strategy' ? 1 : -1; }
+        renderStrategyTable();
+      };
+    });
+
+    async function loadOverview(){
       const d = await jget('/api/overview');
       const active = (d.bot&&d.bot.active)||'unknown';
       const badge = document.getElementById('botBadge');
-      badge.textContent = active === 'active' ? 'RUNNING' : 'STOPPED';
-      badge.className = 'text-xs px-2 py-0.5 rounded-full ' + (active==='active'
-        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-        : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300');
-      const m = d.memory||{};
+      const stopped = active !== 'active';
+      badge.className = 'status-pill ' + (stopped ? 'crit' : 'ok');
+      badge.innerHTML = stopped
+        ? 'STOPPED'
+        : '<span class="pulse-dot inline-block w-2 h-2 rounded-full" style="background:var(--ok)"></span>RUNNING';
+      const m=d.memory||{};
       document.getElementById('memPill').textContent = `RAM ${m.mem_available_mb||0}/${m.mem_total_mb||0}MB`;
-      document.getElementById('asOf').textContent = (d.as_of||'').replace('T',' ').slice(0,19);
-      document.getElementById('kpiStops').textContent = d.active_stop_count ?? 0;
+      const dep = document.getElementById('deployPill');
+      const timerActive = (d.autodeploy_timer&&d.autodeploy_timer.active)||'';
+      dep.className = 'status-pill ' + (d.last_deploy_category==='ERROR' ? 'crit' : 'ok');
+      dep.textContent = `배포 ${ageLabel(d.last_deploy_age_sec)} · timer ${timerActive||'-'}`;
+      const asOfText = (d.as_of||'').replace('T',' ').slice(0,19);
+      const asOfEl = document.getElementById('asOf');
+      asOfEl.textContent = asOfText;
+      if (asOfText && asOfText !== lastAsOfText){
+        asOfEl.classList.remove('asof-pulse'); void asOfEl.offsetWidth; asOfEl.classList.add('asof-pulse');
+        lastAsOfText = asOfText;
+      }
+      document.getElementById('kpiStops').textContent = `${d.active_stop_count??0} · ${d.gap_waiting||0}/${d.deferred_count||0}`;
       document.getElementById('kpiTrades').textContent = `${d.buys_today||0} / ${d.sells_today||0}`;
-      document.getElementById('kpiGuards').textContent = d.guard_blocks_today ?? 0;
-      document.getElementById('kpiBrief').textContent = d.latest_briefing || '-';
+      document.getElementById('kpiRisk').textContent = `${d.risk_critical||0} / ${d.risk_warn||0}`;
+      document.getElementById('kpiRiskCard').classList.toggle('kpi-crit', Number(d.risk_critical||0) > 0);
+      document.getElementById('briefHint').textContent = d.latest_briefing || '-';
+
+      const ops = document.getElementById('opsStrip');
+      ops.innerHTML = '<div class="text-xs font-semibold mb-1">운영 헬스</div>';
+      [
+        `봇 ${(d.bot&&d.bot.active)||'-'}`,
+        `대시보드 ${(d.dashboard_service&&d.dashboard_service.active)||'-'}`,
+        `자동배포 timer ${(d.autodeploy_timer&&d.autodeploy_timer.active)||'-'}`,
+        `자동배포 service ${(d.autodeploy_service&&d.autodeploy_service.active)||'-'}`,
+        `갭대기 ${d.gap_waiting||0} · 이연 ${d.deferred_count||0} · 외부 ${d.external_count||0}`,
+        `최근 배포 ${d.last_deploy_category||'-'} · ${ageLabel(d.last_deploy_age_sec)}`,
+      ].forEach(t => {
+        const el=document.createElement('div'); el.className='text-xs rounded card px-2 py-1'; el.textContent=t; ops.appendChild(el);
+      });
     }
 
-    async function loadEvents() {
-      const q = document.getElementById('searchBox').value.trim();
+    async function loadEvents(manual){
+      const q = document.getElementById('searchBox').value.trim() || tickerFilter;
       const u = new URL('/api/events', location.origin);
       if (activeCat) u.searchParams.set('category', activeCat);
       if (q) u.searchParams.set('q', q);
-      u.searchParams.set('limit', '80');
+      u.searchParams.set('limit','80');
       const d = await jget(u);
-      renderFeed(d.events||[]);
+      renderFeed(d.events||[], !manual);
     }
 
-    async function loadPositions() {
-      renderPositions(await jget('/api/positions'));
+    async function loadPositions(){
+      const d = await jget('/api/positions');
+      renderPositions(d);
+      document.getElementById('kpiRisk').textContent = `${d.risk_critical||0} / ${d.risk_warn||0}`;
+      document.getElementById('kpiRiskCard').classList.toggle('kpi-crit', Number(d.risk_critical||0) > 0);
     }
 
-    async function loadAnalytics() {
-      const d = await jget('/api/analytics?days=30');
-      const labels = (d.daily_pnl||[]).map(x=>x.date.slice(5));
-      const cum = (d.daily_pnl||[]).map(x=>x.cum_pnl);
-      const day = (d.daily_pnl||[]).map(x=>x.pnl);
-      if (pnlChart) pnlChart.destroy();
-      pnlChart = new Chart(document.getElementById('pnlChart'), {
-        type: 'line',
-        data: { labels, datasets: [
-          {label:'누적', data:cum, borderColor:'#0ea5e9', tension:.25, yAxisID:'y'},
-          {label:'일별', data:day, borderColor:'#94a3b8', tension:.25, yAxisID:'y1', borderDash:[4,4]},
-        ]},
-        options: {responsive:true, plugins:{legend:{labels:{boxWidth:10}}}, scales:{
-          y:{position:'left'}, y1:{position:'right', grid:{drawOnChartArea:false}}
-        }}
+    async function loadSchedule(){
+      const d = await jget('/api/schedule');
+      const mh = (d.jobs||[]).find(j => j.id === 'market_hours');
+      if (mh && mh.times && mh.times[0] && String(mh.times[0]).includes('-')){
+        const [a,b] = String(mh.times[0]).split('-');
+        if (a && b) marketHours = {start:a.trim(), end:b.trim()};
+      }
+      refreshMarketClock();
+      const box = document.getElementById('schedJobs'); box.innerHTML='';
+      (d.jobs||[]).forEach(j => {
+        const el = document.createElement('div');
+        el.className='rounded-lg card card-quiet px-2 py-2';
+        el.innerHTML = `<div class="font-medium">${j.label} <span class="status-pill ${j.enabled?'ok':''}">${j.enabled?'ON':'OFF'}</span></div>
+          <div class="text-xs tabular" style="color:var(--muted)">시각 ${(j.times||[]).join(', ')||'-'} · 최근 ${j.last_run?j.last_run.replace('T',' ').slice(0,16):'-'}</div>`;
+        box.appendChild(el);
       });
-      const reasons = d.guard_reasons||[];
-      if (guardChart) guardChart.destroy();
-      guardChart = new Chart(document.getElementById('guardChart'), {
-        type: 'bar',
-        data: { labels: reasons.map(r=> (r.reason||'').slice(0,18)), datasets:[{
-          label:'건수', data: reasons.map(r=>r.count), backgroundColor:'#64748b'
-        }]},
-        options: {indexAxis:'y', plugins:{legend:{display:false}}}
+      const dep = document.getElementById('deployStrip'); dep.innerHTML='<div class="text-xs font-semibold mb-1">배포 타임라인</div>';
+      (d.deploys||[]).forEach(x => {
+        const el=document.createElement('div'); el.className='text-xs rounded card px-2 py-1';
+        el.textContent = `${(x.ts||'').replace('T',' ').slice(5,16)} · ${x.category} · ${x.short_hash||'-'} · ${x.title||''}`;
+        dep.appendChild(el);
+      });
+      if (!(d.deploys||[]).length) dep.innerHTML += '<div class="text-xs" style="color:var(--muted)">배포 이벤트 없음</div>';
+    }
+
+    async function loadTickers(){
+      const d = await jget('/api/tickers?days=7');
+      renderTickerChips(d.tickers||[]);
+    }
+
+    function renderSpark(d){
+      const box = document.getElementById('sparkBars'); box.innerHTML='';
+      const buckets = d.buckets || [];
+      const max = Math.max(1, ...buckets.map(b => b.total||0));
+      buckets.slice(-24).forEach(b => {
+        const s = document.createElement('span');
+        const h = Math.max(2, Math.round(((b.total||0)/max)*36));
+        s.style.height = h+'px';
+        s.title = `${(b.hour||'').slice(11,16)} · ${b.total||0}`;
+        if ((b.ERROR||0) > 0) s.style.background = cssVar('--crit');
+        else if ((b.STOP||0) > 0) s.style.background = cssVar('--warn');
+        box.appendChild(s);
+      });
+      const t = d.totals || {};
+      document.getElementById('sparkTotals').textContent =
+        `B${t.BUY||0} S${t.SELL||0} T${t.STOP||0} E${t.ERROR||0}`;
+    }
+
+    function renderErrorBoard(titles){
+      const box = document.getElementById('errorBoard'); if (!box) return;
+      box.innerHTML = '';
+      if (!(titles||[]).length){
+        box.innerHTML = '<p class="text-xs" style="color:var(--muted)">최근 24시간 ERROR 없음</p>';
+        return;
+      }
+      titles.slice(0,8).forEach(g => {
+        const el = document.createElement('div');
+        el.className = 'card pad';
+        el.innerHTML = `<div class="font-medium text-sm truncate" title="${g.title||''}">${g.title||''}</div>
+          <div class="text-xs tabular mt-1" style="color:var(--muted)">${g.count||0}건</div>`;
+        box.appendChild(el);
       });
     }
 
-    function connectSSE() {
-      if (es) { es.close(); es = null; }
-      if (!document.getElementById('sseToggle').checked) return;
+    async function loadEventStats(){
+      const d = await jget('/api/event_stats?hours=24');
+      renderSpark(d);
+      renderErrorBoard(d.error_titles||[]);
+    }
+
+    function normWin(v){ if (v==null) return null; const n=Number(v); return n<=1?n*100:n; }
+    function setDelta(elId, cur, base, higherBetter){
+      const el = document.getElementById(elId); if (!el) return;
+      if (cur==null || base==null){ el.textContent='7↔30 -'; el.className='text-[10px] tabular delta-flat'; return; }
+      const diff = Number(cur) - Number(base);
+      const good = higherBetter ? diff > 0 : diff < 0;
+      const bad = higherBetter ? diff < 0 : diff > 0;
+      el.textContent = `Δ7 ${diff>0?'+':''}${diff.toFixed(1)}`;
+      el.className = 'text-[10px] tabular ' + (good?'delta-up':bad?'delta-down':'delta-flat');
+    }
+
+    async function loadCompare(){
+      if (!document.getElementById('compareToggle').checked){
+        ['dWin','dExp','dMdd'].forEach(id=>{ const el=document.getElementById(id); if(el){ el.textContent='-'; el.className='text-[10px] tabular delta-flat'; }});
+        return;
+      }
+      try {
+        if (!analyticsCache[7]) analyticsCache[7] = await jget('/api/analytics?days=7');
+        if (!analyticsCache[30]) analyticsCache[30] = await jget('/api/analytics?days=30');
+        const a7 = analyticsCache[7], a30 = analyticsCache[30];
+        setDelta('dWin', normWin(a7.win_rate), normWin(a30.win_rate), true);
+        setDelta('dExp', a7.expectancy, a30.expectancy, true);
+        setDelta('dMdd', a7.max_drawdown_pct, a30.max_drawdown_pct, false);
+      } catch(e){ toast('비교 로드 실패'); }
+    }
+    document.getElementById('compareToggle').onchange = ()=>{ clearTimeout(loadCompare._t); loadCompare._t=setTimeout(loadCompare, 200); };
+
+    function renderGuardBoard(skips){
+      const box = document.getElementById('guardBoard'); box.innerHTML='';
+      if (!(skips||[]).length){
+        box.innerHTML = '<p class="text-xs" style="color:var(--muted)">스킵/차단 이벤트 없음</p>';
+        return;
+      }
+      skips.slice(0,8).forEach(g => {
+        const el = document.createElement('div');
+        el.className = 'card pad';
+        el.innerHTML = `<div class="font-medium text-sm truncate" title="${g.reason||''}">${g.reason||''}</div>
+          <div class="text-xs tabular mt-1" style="color:var(--muted)">전체 ${g.count||0} · 오늘 ${g.today_count||0}</div>`;
+        box.appendChild(el);
+      });
+    }
+
+    let analyticsTimer=null;
+    async function loadAnalytics(){
+      const d = await jget('/api/analytics?days='+analyticsDays);
+      analyticsCache[analyticsDays] = d;
+      document.getElementById('aN').textContent = d.n_trips ?? 0;
+      document.getElementById('aWin').textContent = fmtWin(d.win_rate);
+      document.getElementById('aExp').textContent = d.expectancy==null?'-':Number(d.expectancy).toFixed(2)+'%';
+      document.getElementById('aMdd').textContent = d.max_drawdown_pct==null
+        ? (d.max_drawdown==null?'-':Number(d.max_drawdown).toLocaleString())
+        : Number(d.max_drawdown_pct).toFixed(1)+'%';
+      document.getElementById('aStreak').textContent = `W${d.win_streak||0} / L${d.loss_streak||0}`;
+      document.getElementById('kpiStats').textContent =
+        `${fmtWin(d.win_rate)} · MDD ${d.max_drawdown_pct==null?'-':Number(d.max_drawdown_pct).toFixed(0)+'%'} · W${d.win_streak||0}/L${d.loss_streak||0}`;
+      renderGuardBoard(d.guard_skips||[]);
+      strategyCache = d.by_strategy || [];
+      renderStrategyTable();
+
+      const labels=(d.daily_pnl||[]).map(x=>x.date.slice(5));
+      const cum=(d.daily_pnl||[]).map(x=>x.cum_pnl);
+      const day=(d.daily_pnl||[]).map(x=>x.pnl);
+      const accent=cssVar('--accent'), muted=cssVar('--muted');
+      if (pnlChart) {
+        pnlChart.data.labels=labels;
+        pnlChart.data.datasets[0].data=cum;
+        pnlChart.data.datasets[1].data=day;
+        pnlChart.data.datasets[0].borderColor=accent;
+        pnlChart.data.datasets[0].backgroundColor=accent+'55';
+        pnlChart.update('none');
+      } else {
+        const zeroPlugin = {
+          id:'zeroLine',
+          afterDraw(chart){
+            const y = chart.scales.y; if(!y) return;
+            const yy = y.getPixelForValue(0);
+            const {ctx, chartArea} = chart; if(!chartArea) return;
+            ctx.save(); ctx.beginPath(); ctx.moveTo(chartArea.left, yy); ctx.lineTo(chartArea.right, yy);
+            ctx.strokeStyle = muted; ctx.setLineDash([3,3]); ctx.stroke(); ctx.restore();
+          }
+        };
+        Chart.register(zeroPlugin);
+        pnlChart = new Chart(document.getElementById('pnlChart'), {
+          type:'line',
+          data:{ labels, datasets:[
+            {label:'누적', data:cum, borderColor:accent, backgroundColor:accent+'55', fill:true, tension:.25, yAxisID:'y'},
+            {label:'일별', data:day, borderColor:muted, borderDash:[4,4], tension:.25, yAxisID:'y1', pointRadius:0},
+          ]},
+          options:{responsive:true, plugins:{legend:{labels:{boxWidth:10}}},
+            scales:{ y:{position:'left', grid:{color:muted+'33'}}, y1:{position:'right', grid:{drawOnChartArea:false}} },
+          }
+        });
+      }
+      const reasons = (d.exit_reasons||d.guard_reasons||[]).slice(0,10);
+      const strat = d.by_strategy||[];
+      const gLabels = reasons.length ? reasons.map(r=>(r.reason||'').slice(0,16)) : strat.map(s=>s.strategy);
+      const gData = reasons.length ? reasons.map(r=>r.count) : strat.map(s=>s.n);
+      if (guardChart){ guardChart.data.labels=gLabels; guardChart.data.datasets[0].data=gData; guardChart.update('none'); }
+      else {
+        guardChart = new Chart(document.getElementById('guardChart'), {
+          type:'bar',
+          data:{ labels:gLabels, datasets:[{label:'건수', data:gData, backgroundColor:muted}]},
+          options:{indexAxis:'y', plugins:{legend:{display:false}}}
+        });
+      }
+    }
+
+    document.getElementById('dayToggle').onclick = (e) => {
+      const btn = e.target.closest('[data-days]'); if(!btn) return;
+      e.preventDefault(); e.stopPropagation();
+      analyticsDays = Number(btn.dataset.days);
+      [...document.getElementById('dayToggle').children].forEach(b=>{ b.style.background=''; b.style.color=''; });
+      btn.style.background=cssVar('--accent'); btn.style.color='#fff';
+      clearTimeout(analyticsTimer);
+      analyticsTimer = setTimeout(loadAnalytics, 200);
+    };
+
+    function connectSSE(){
+      if (es){ es.close(); es=null; }
+      if (!navigator.onLine){ setConnBanner(true, '오프라인'); return; }
+      if (!document.getElementById('sseToggle').checked) { setConnBanner(false); return; }
       es = new EventSource('/api/events/stream');
-      es.addEventListener('events', () => { loadEvents(); loadOverview(); });
-      es.onerror = () => {};
+      es.addEventListener('events', ()=>{
+        sseRetry = 0; setConnBanner(false);
+        loadEvents(false); loadOverview(); loadSchedule(); loadTickers();
+      });
+      es.onerror = ()=>{
+        sseRetry += 1;
+        setConnBanner(true, `SSE 재연결 대기 (${sseRetry})`);
+        try { es.close(); } catch(_){}
+        es = null;
+        if (document.getElementById('sseToggle').checked && navigator.onLine){
+          setTimeout(connectSSE, Math.min(15000, 1500 * sseRetry));
+        }
+      };
     }
     document.getElementById('sseToggle').onchange = connectSSE;
-    document.getElementById('searchBox').onkeydown = (e) => { if (e.key==='Enter') loadEvents(); };
+    document.getElementById('searchBox').onkeydown = (e)=>{ if(e.key==='Enter'){ tickerFilter=''; loadEvents(true); refreshActiveFilters(); } };
 
-    async function boot() {
-      await Promise.all([loadOverview(), loadEvents(), loadPositions(), loadAnalytics()]);
+    async function boot(){
+      await Promise.all([loadOverview(), loadEvents(true), loadPositions(), loadSchedule(), loadAnalytics(), loadTickers(), loadEventStats()]);
+      renderWatchRow();
+      refreshActiveFilters();
+      initReveal();
       connectSSE();
-      setInterval(() => { loadOverview(); if (!document.getElementById('sseToggle').checked) loadEvents(); }, 15000);
+      setInterval(()=>{ loadOverview(); loadPositions(); if(!document.getElementById('sseToggle').checked) loadEvents(false); }, 15000);
+      setInterval(loadEventStats, 60000);
+      setInterval(()=>{ if (feedCache.length) renderFeed(feedCache, false); }, 60000);
     }
     boot().catch(console.error);
   </script>

@@ -111,7 +111,14 @@ def index(request: Request) -> Response:
     user = _require_user(request)
     if not isinstance(user, str):
         return user
-    return templates.TemplateResponse(request, "index.html", {"username": user})
+    return templates.TemplateResponse(
+        request,
+        "index.html",
+        {
+            "username": user,
+            "session_max_age": auth.SESSION_MAX_AGE,
+        },
+    )
 
 
 @app.get("/api/overview")
@@ -174,3 +181,27 @@ def api_analytics(request: Request, days: int = 30) -> Response:
     if not isinstance(user, str):
         return user
     return JSONResponse(loader.load_analytics(days=days))
+
+
+@app.get("/api/schedule")
+def api_schedule(request: Request) -> Response:
+    user = _require_user(request)
+    if not isinstance(user, str):
+        return user
+    return JSONResponse(loader.load_schedule())
+
+
+@app.get("/api/tickers")
+def api_tickers(request: Request, days: int = 7) -> Response:
+    user = _require_user(request)
+    if not isinstance(user, str):
+        return user
+    return JSONResponse(loader.load_tickers(days=days))
+
+
+@app.get("/api/event_stats")
+def api_event_stats(request: Request, hours: int = 24) -> Response:
+    user = _require_user(request)
+    if not isinstance(user, str):
+        return user
+    return JSONResponse(loader.load_event_stats(hours=hours))

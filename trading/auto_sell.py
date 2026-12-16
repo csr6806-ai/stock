@@ -766,6 +766,14 @@ def _send_sell(host: str, ex: SellExecution) -> None:
     from utils.trade_strategy import strategy_scope
 
     code = ex.order.code
+    try:
+        from utils.stock_lookup import is_trading_halted
+
+        if is_trading_halted(code, host=host):
+            ex.error = "거래정지 종목 — 매도 주문 차단 (미체결·재주문 방지)"
+            return
+    except Exception as exc:
+        print(f"[auto_sell] 거래정지 확인 실패({code}): {exc}", flush=True)
     entry = auto_stop.remove_stop(code)
     ex.stop_registered = entry is not None
     try:

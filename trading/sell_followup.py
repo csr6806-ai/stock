@@ -120,6 +120,33 @@ def _place_aggressive_sell(host: str, stk_cd: str, qty: int, *, strategy: str) -
     return _norm_ord(str(result.get("ord_no") or ""))
 
 
+def _halted(host: str, stk_cd: str) -> bool:
+    try:
+        from utils.stock_lookup import is_trading_halted
+
+        return bool(is_trading_halted(stk_cd, host=host))
+    except Exception:
+        return False
+
+
+def _stop_on_halt(job: SellFollowupJob, *, key: str, row: dict | None = None) -> bool:
+    """거래정지면 미체결 매도 주문 취소 후 재주문하지 않는다. 처리했으면 True."""
+    if not _halted(job.host, job.stk_cd):
+        return False
+    label = f"{job.stk_nm or job.stk_cd}({job.stk_cd})"
+    if row is None:
+        row = _find_row(_fetch_oso(job.host), job.ord_no, job.stk_cd)
+    if row is not None:
+        _cancel(job.host, job.ord_no, job.stk_cd, row)
+    _notify(
+        f"{label} #{job.ord_no} 거래정지 — 미체결 매도 취소·재주문 중단 "
+        f"(정지 해제 후 수동/다음 진단에서 재시도)"
+    )
+    with _tracked_lock:
+        _tracked_ord.discard(key)
+    return True
+
+
 def _run_job(job: SellFollowupJob) -> None:
     from utils.order_session import current_session
 
@@ -130,6 +157,9 @@ def _run_job(job: SellFollowupJob) -> None:
     max_steps = int(cfg.get("max_steps", 5) or 5)
     label = f"{job.stk_nm or job.stk_cd}({job.stk_cd})"
     key = f"{_norm_ord(job.ord_no)}:{_norm_stk(job.stk_cd)}"
+
+    if _stop_on_halt(job, key=key):
+        return
 
     steps = 0
     while steps < max_steps:
@@ -160,10 +190,18 @@ def _run_job(job: SellFollowupJob) -> None:
                 _tracked_ord.discard(key)
             return
 
+        if _stop_on_halt(job, key=key, row=row):
+            return
+
         steps += 1
         if not _cancel(job.host, job.ord_no, job.stk_cd, row):
             continue
         time.sleep(0.4)
+        if _halted(job.host, job.stk_cd):
+            _notify(f"{label} 거래정지 확인 — 재주문 생략")
+            with _tracked_lock:
+                _tracked_ord.discard(key)
+            return
         new_no = _place_aggressive_sell(job.host, job.stk_cd, remain, strategy=job.strategy)
         if not new_no:
             _notify(f"{label} 미체결 {remain}주 재주문 실패 — 수동 확인 필요")
@@ -238,15 +276,21 @@ def reconcile_unfilled_sells(host: str) -> int:
         with _tracked_lock:
             if key in _tracked_ord:
                 continue
-        schedule_sell_followup(
-            SellFollowupJob(
-                host=host,
-                stk_cd=stk_cd,
-                stk_nm=str(row.get("stk_nm") or ""),
-                ord_no=ord_no,
-                ord_qty=remain,
-                strategy="sell_reconcile",
-            )
+        # 거래정지 미체결은 재주문 큐에 넣지 않고 취소만
+        job = SellFollowupJob(
+            host=host,
+            stk_cd=stk_cd,
+            stk_nm=str(row.get("stk_nm") or ""),
+            ord_no=ord_no,
+            ord_qty=remain,
+            strategy="sell_reconcile",
         )
+        if _halted(host, stk_cd):
+            with _tracked_lock:
+                _tracked_ord.add(key)
+            _stop_on_halt(job, key=key, row=row)
+            started += 1
+            continue
+        schedule_sell_followup(job)
         started += 1
     return started

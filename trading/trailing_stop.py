@@ -284,6 +284,19 @@ def _execute_sell(
         _restore_after_sell_fail(stk_cd, backoff_sec)
         return False
 
+    try:
+        from utils.stock_lookup import is_trading_halted
+
+        if is_trading_halted(stk_cd, host=host):
+            send_message(
+                f"[trst] {stk_nm}({stk_cd}) 거래정지 — 트레일링 매도 보류 "
+                f"(정지 해제 후 감시 재개)"
+            )
+            _restore_after_sell_fail(stk_cd, backoff_sec)
+            return False
+    except Exception as exc:
+        print(f"[trst] 거래정지 확인 실패: {exc}", flush=True)
+
     from trading.trade_log import register_order
     from utils.trade_strategy import strategy_scope
 
