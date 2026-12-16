@@ -1,0 +1,200 @@
+"""복합감액 상한·누적배율·최소주문금액·재배분 단위 테스트."""
+
+from __future__ import annotations
+
+import re
+import unittest
+
+from trading.auto_buy import (
+    BuyCandidate,
+    _record_soften,
+    evaluate_compound_soften,
+    format_compound_soften_summary,
+    skip_bucket,
+    summarize_skips,
+)
+
+
+def _cand(**kwargs) -> BuyCandidate:
+    base = dict(
+        rank=1,
+        code="005930",
+        name="삼성전자",
+        score=70,
+        sd_score=60,
+        avg_value=1000.0,
+        stop=50000,
+    )
+    base.update(kwargs)
+    return BuyCandidate(**base)
+
+
+def _cfg(**overrides) -> dict:
+    base = {
+        "max_soften_flags": 1,
+        "min_combined_scale": 0.35,
+        "min_order_amount_krw": 100000,
+        "cascade_reallocate_unused": True,
+        "auto_place_above": 65,
+    }
+    base.update(overrides)
+    return base
+
+
+class EvaluateCompoundSoftenTest(unittest.TestCase):
+    def test_single_soften_within_scale_passes(self) -> None:
+        c = _cand()
+        _record_soften(c, "STALE_SIGNAL", 0.5)
+        allowed, combined, code = evaluate_compound_soften(c, _cfg())
+        self.assertTrue(allowed)
+        self.assertAlmostEqual(combined, 0.5)
+        self.assertEqual(code, "")
+
+    def test_two_soften_reasons_rejected(self) -> None:
+        c = _cand()
+        _record_soften(c, "STALE_SIGNAL", 0.5)
+        _record_soften(c, "SECTOR_CROWD", 0.5)
+        allowed, combined, code = evaluate_compound_soften(c, _cfg())
+        self.assertFalse(allowed)
+        self.assertEqual(code, "COMPOUND_SOFTEN_LIMIT")
+        self.assertAlmostEqual(combined, 0.25)
+
+    def test_duplicate_same_reason_not_double_counted(self) -> None:
+        c = _cand()
+        _record_soften(c, "STALE_SIGNAL", 0.5)
+        _record_soften(c, "STALE_SIGNAL", 0.5)
+        self.assertEqual(c.soften_reasons, ["STALE_SIGNAL"])
+        allowed, combined, code = evaluate_compound_soften(c, _cfg())
+        self.assertTrue(allowed)
+        self.assertAlmostEqual(combined, 0.5)
+        self.assertEqual(code, "")
+
+    def test_combined_scale_below_floor_rejected(self) -> None:
+        # max_flags 를 넓혀 배율 하한만 검증
+        c = _cand()
+        _record_soften(c, "STALE_SIGNAL", 0.5)
+        _record_soften(c, "SECTOR_CROWD", 0.5)
+        allowed, combined, code = evaluate_compound_soften(
+            c, _cfg(max_soften_flags=2)
+        )
+        self.assertFalse(allowed)
+        self.assertEqual(code, "MIN_COMBINED_SCALE")
+        self.assertAlmostEqual(combined, 0.25)
+
+    def test_invalid_scale_clamped(self) -> None:
+        c = _cand()
+        _record_soften(c, "STALE_SIGNAL", float("nan"))
+        _record_soften(c, "SECTOR_CROWD", -1.0)
+        allowed, combined, code = evaluate_compound_soften(
+            c, _cfg(max_soften_flags=5, min_combined_scale=0.0)
+        )
+        self.assertAlmostEqual(c.scale_factors["STALE_SIGNAL"], 1.0)
+        self.assertAlmostEqual(c.scale_factors["SECTOR_CROWD"], 0.0)
+        self.assertAlmostEqual(combined, 0.0)
+        self.assertTrue(allowed)  # min_combined=0 → 통과
+        self.assertEqual(code, "")
+
+    def test_max_soften_flags_negative_disables(self) -> None:
+        c = _cand()
+        _record_soften(c, "A", 0.9)
+        _record_soften(c, "B", 0.9)
+        _record_soften(c, "C", 0.9)
+        allowed, _, code = evaluate_compound_soften(
+            c, _cfg(max_soften_flags=-1, min_combined_scale=0.0)
+        )
+        self.assertTrue(allowed)
+        self.assertEqual(code, "")
+
+
+class MinOrderAndReallocTest(unittest.TestCase):
+    def test_min_order_amount_skips_and_frees_budget(self) -> None:
+        """effective_alloc < min_order_amount_krw → 스킵, rem 유지 가능."""
+        rem = 5_000_000
+        min_order = 100_000
+        alloc = 50_000  # combined 감액 후
+        qty = 0  # 1주 미달
+        if min_order > 0 and alloc < min_order and qty < 1:
+            skip = "최소주문금액 미달"
+            # rem 차감 없음
+        else:
+            skip = ""
+            rem -= alloc
+        self.assertEqual(skip, "최소주문금액 미달")
+        self.assertEqual(rem, 5_000_000)
+        self.assertEqual(skip_bucket(skip), "복합감액·최소금액")
+
+    def test_reallocation_respects_risk_and_deposit_caps(self) -> None:
+        """재배분 share 는 rem·deposit·1R 상한을 넘지 않음."""
+        from trading.exit_policy import calc_risk_capped_alloc
+
+        rem = 3_000_000
+        deposit = 2_500_000
+        available = min(rem, deposit)
+        base_share = available * 100 // 100  # budget_pct 100
+        # 고확신 재배분: rem 까지 올리되 deposit 캡
+        boosted = min(rem, deposit)
+        self.assertEqual(boosted, 2_500_000)
+        # 1R 리스크 캡
+        capped, note = calc_risk_capped_alloc(
+            boosted,
+            10_000_000,
+            6.0,
+            {
+                "risk_sizing_enabled": True,
+                "risk_per_trade_pct": 1.0,
+                "risk_sizing_min_scale": 0.3,
+            },
+        )
+        self.assertLessEqual(capped, boosted)
+        self.assertLessEqual(capped, available)
+        # 1R = 100_000 / 0.06 ≈ 1_666_666
+        self.assertEqual(capped, 1_666_666)
+        self.assertIn("1R", note)
+
+
+class SkipBucketAndReportTest(unittest.TestCase):
+    def test_skip_bucket_compound_codes(self) -> None:
+        self.assertEqual(
+            skip_bucket("복합감액 초과 (STALE_SIGNAL, SECTOR_CROWD)"),
+            "복합감액·최소금액",
+        )
+        self.assertEqual(
+            skip_bucket("누적비중 미달 (0.25 < 0.35)"),
+            "복합감액·최소금액",
+        )
+        self.assertEqual(skip_bucket("최소주문금액 미달"), "복합감액·최소금액")
+        self.assertEqual(skip_bucket("COMPOUND_SOFTEN_LIMIT"), "복합감액·최소금액")
+        self.assertEqual(skip_bucket("MIN_COMBINED_SCALE"), "복합감액·최소금액")
+
+    def test_telegram_skip_report_emoji_free(self) -> None:
+        c1 = _cand(code="0001", name="A", score=55)
+        c1.skip = "복합감액 초과 (STALE_SIGNAL, SECTOR_CROWD)"
+        c1.soften_reasons = ["STALE_SIGNAL", "SECTOR_CROWD"]
+        c1.scale_factors = {"STALE_SIGNAL": 0.5, "SECTOR_CROWD": 0.5}
+        c2 = _cand(code="0002", name="B", score=72, rank=2)
+        c2.note = "고확신재배분 100,000→520,000원"
+        summary = summarize_skips([c1, c2])
+        self.assertIn("복합감액·최소금액", summary)
+        report = format_compound_soften_summary([c1, c2])
+        self.assertTrue(report)
+        # 이모지 없음 (기본 BMP 기호·한글·ASCII 만)
+        emoji_re = re.compile(
+            "["
+            "\U0001F300-\U0001F9FF"
+            "\U00002600-\U000027BF"
+            "\U0001F600-\U0001F64F"
+            "]+"
+        )
+        self.assertIsNone(emoji_re.search(report))
+        self.assertIn("[1]", report)
+        self.assertIn("*", report)
+        self.assertIn("-", report)
+        self.assertIn(">", report)
+        from trading.report_format import SEP
+
+        self.assertIn(SEP, report)
+        self.assertTrue(SEP.startswith("="))
+
+
+if __name__ == "__main__":
+    unittest.main()

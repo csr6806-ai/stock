@@ -270,7 +270,11 @@
     "target_budget_reclamp": true,
     "risk_sizing_enabled": true,
     "risk_per_trade_pct": 1.0,
-    "risk_sizing_min_scale": 0.3
+    "risk_sizing_min_scale": 0.3,
+    "max_soften_flags": 1,
+    "min_combined_scale": 0.35,
+    "min_order_amount_krw": 100000,
+    "cascade_reallocate_unused": true
   },
   "auto_buy_schedule": {
     "enabled": true,

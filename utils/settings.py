@@ -410,6 +410,15 @@ def get_auto_buy_settings() -> dict:
         "risk_sizing_enabled": bool(merged.get("risk_sizing_enabled", True)),
         "risk_per_trade_pct": max(0.0, float(merged.get("risk_per_trade_pct", 1.0))),
         "risk_sizing_min_scale": max(0.0, min(1.0, float(merged.get("risk_sizing_min_scale", 0.3)))),
+        # 복합 완화 상한 · cascade 재배분
+        "max_soften_flags": (
+            999
+            if int(merged.get("max_soften_flags", 1)) < 0
+            else max(0, int(merged.get("max_soften_flags", 1)))
+        ),
+        "min_combined_scale": max(0.0, min(1.0, float(merged.get("min_combined_scale", 0.35)))),
+        "min_order_amount_krw": max(0, int(merged.get("min_order_amount_krw", 100000))),
+        "cascade_reallocate_unused": bool(merged.get("cascade_reallocate_unused", True)),
     }
 
 
