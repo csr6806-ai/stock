@@ -357,48 +357,62 @@ def _patch_excerpt(e: Entry, base: Path | None = None, max_lines: int = 24) -> l
     return out
 
 
-def _two_line_source_summary(e: Entry) -> list[str]:
-    """변경 소스(파일) 요약 — 본문 최대 2줄."""
-    if not e.files:
-        return []
-    paths = [f.path for f in e.files]
-    head = f"* 소스 {len(e.files)}개 (+{e.added}/-{e.removed}줄)"
-    if len(paths) == 1:
-        return [head, f" - {paths[0]}"]
-    # 2줄: 첫 줄 헤더, 둘째 줄에 경로 압축 (초과분은 개수만)
-    shown = paths[:2]
-    extra = len(paths) - 2
-    joined = ", ".join(shown) + (f" 외 {extra}개" if extra > 0 else "")
-    if len(joined) > 160:
-        joined = joined[:159] + "…"
-    return [head, f" - {joined}"]
+def _norm_notice_bit(text: str) -> str:
+    """중복 판별용 정규화 (공백·말줄임 무시)."""
+    t = " ".join((text or "").replace("…", "").split()).casefold()
+    return t
 
 
-def _two_line_content_summary(e: Entry, *, base: Path | None = None) -> list[str]:
-    """변경 내용 요약 — 본문 최대 2줄 (요약·상세 우선, 없으면 diff 2줄)."""
+def _is_dup_notice_bit(candidate: str, seen: list[str], *, title: str = "") -> bool:
+    """이미 쓴 줄·제목과 같거나 한쪽이 다른 쪽을 포함하면 중복."""
+    c = _norm_notice_bit(candidate)
+    if not c or len(c) < 2:
+        return True
+    title_n = _norm_notice_bit(title)
+    if title_n and (c == title_n or c in title_n or title_n in c):
+        return True
+    for prev in seen:
+        p = _norm_notice_bit(prev)
+        if not p:
+            continue
+        if c == p or c in p or p in c:
+            return True
+    return False
+
+
+def _three_line_content_summary(e: Entry, *, base: Path | None = None) -> list[str]:
+    """변경 내용만 최대 3줄 (요약·상세 우선, 부족 시 diff). 소스 목록·중복 줄은 제외."""
     bits: list[str] = []
+    candidates: list[str] = []
     body = (e.summary or "").strip()
     if body:
-        bits.append(body)
+        candidates.append(body)
     for d in e.details or []:
         t = str(d).strip()
-        if t and t not in bits:
-            bits.append(t)
-        if len(bits) >= 2:
-            break
-    if len(bits) < 2:
-        for line in _patch_excerpt(e, base=base, max_lines=4):
+        if t:
+            candidates.append(t)
+    if len(candidates) < 3:
+        for line in _patch_excerpt(e, base=base, max_lines=12):
             if line == "…":
                 continue
             text = line.lstrip("+- ").strip() if line[:1] in "+-" else line.strip()
-            if text and text not in bits:
-                bits.append(text)
-            if len(bits) >= 2:
-                break
+            if text:
+                candidates.append(text)
+    for raw in candidates:
+        if _is_dup_notice_bit(raw, bits, title=e.title or ""):
+            continue
+        bits.append(raw)
+        if len(bits) >= 3:
+            break
+    if not bits and e.files:
+        # 설명·diff 없을 때만 파일 요약 1줄
+        paths = [f.path for f in e.files[:3]]
+        joined = ", ".join(paths) + (f" 외 {len(e.files) - 3}개" if len(e.files) > 3 else "")
+        bits = [f"파일 {len(e.files)}개: {joined}"]
     if not bits:
         return []
-    out = ["* 내용"]
-    for b in bits[:2]:
+    out: list[str] = []
+    for b in bits[:3]:
         if len(b) > 120:
             b = b[:119] + "…"
         out.append(f" - {b}")
@@ -410,16 +424,15 @@ def detect_notice_text(
     *,
     base: Path | None = None,
     max_files: int = 2,
-    max_diff_lines: int = 2,
+    max_diff_lines: int = 3,
 ) -> str:
-    """재기동·scan 자동 감지 텔레그램용: 제목 + 소스·내용 각 2줄 요약.
+    """재기동·scan 자동 감지 텔레그램용: 제목 + 변경 내용 최대 3줄(중복 제외).
 
-    max_files / max_diff_lines 는 하위 호환용(호출부)이며, 실제 표시는 소스·내용 각 2줄로 고정한다.
+    max_files / max_diff_lines 는 하위 호환용(호출부)이며, 실제 표시는 내용 3줄로 고정한다.
     """
-    del max_files, max_diff_lines  # 표시는 항상 2줄 요약
+    del max_files, max_diff_lines
     lines = [summary_line(e)]
-    lines += _two_line_source_summary(e)
-    lines += _two_line_content_summary(e, base=base)
+    lines += _three_line_content_summary(e, base=base)
     lines.append(f"> 상세: 변경이력 {e.id}")
     text = "\n".join(lines)
     if len(text) > 3500:
