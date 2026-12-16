@@ -357,33 +357,69 @@ def _patch_excerpt(e: Entry, base: Path | None = None, max_lines: int = 24) -> l
     return out
 
 
+def _two_line_source_summary(e: Entry) -> list[str]:
+    """변경 소스(파일) 요약 — 본문 최대 2줄."""
+    if not e.files:
+        return []
+    paths = [f.path for f in e.files]
+    head = f"* 소스 {len(e.files)}개 (+{e.added}/-{e.removed}줄)"
+    if len(paths) == 1:
+        return [head, f" - {paths[0]}"]
+    # 2줄: 첫 줄 헤더, 둘째 줄에 경로 압축 (초과분은 개수만)
+    shown = paths[:2]
+    extra = len(paths) - 2
+    joined = ", ".join(shown) + (f" 외 {extra}개" if extra > 0 else "")
+    if len(joined) > 160:
+        joined = joined[:159] + "…"
+    return [head, f" - {joined}"]
+
+
+def _two_line_content_summary(e: Entry, *, base: Path | None = None) -> list[str]:
+    """변경 내용 요약 — 본문 최대 2줄 (요약·상세 우선, 없으면 diff 2줄)."""
+    bits: list[str] = []
+    body = (e.summary or "").strip()
+    if body:
+        bits.append(body)
+    for d in e.details or []:
+        t = str(d).strip()
+        if t and t not in bits:
+            bits.append(t)
+        if len(bits) >= 2:
+            break
+    if len(bits) < 2:
+        for line in _patch_excerpt(e, base=base, max_lines=4):
+            if line == "…":
+                continue
+            text = line.lstrip("+- ").strip() if line[:1] in "+-" else line.strip()
+            if text and text not in bits:
+                bits.append(text)
+            if len(bits) >= 2:
+                break
+    if not bits:
+        return []
+    out = ["* 내용"]
+    for b in bits[:2]:
+        if len(b) > 120:
+            b = b[:119] + "…"
+        out.append(f" - {b}")
+    return out
+
+
 def detect_notice_text(
     e: Entry,
     *,
     base: Path | None = None,
-    max_files: int = 12,
-    max_diff_lines: int = 24,
+    max_files: int = 2,
+    max_diff_lines: int = 2,
 ) -> str:
-    """재기동·scan 자동 감지 텔레그램용: 제목 + 변경 파일 + diff 요약."""
+    """재기동·scan 자동 감지 텔레그램용: 제목 + 소스·내용 각 2줄 요약.
+
+    max_files / max_diff_lines 는 하위 호환용(호출부)이며, 실제 표시는 소스·내용 각 2줄로 고정한다.
+    """
+    del max_files, max_diff_lines  # 표시는 항상 2줄 요약
     lines = [summary_line(e)]
-    body = (e.summary or "").strip()
-    if body:
-        lines.append(f"* 요약: {body}")
-    if e.details:
-        lines.append("* 상세")
-        lines += [f" - {d}" for d in e.details[:8]]
-    if e.files:
-        lines.append(f"* 변경 파일 {len(e.files)}개 (+{e.added}/-{e.removed}줄)")
-        for f in e.files[:max_files]:
-            lines.append(
-                f" - [{STATUS_LABELS.get(f.status, f.status)}] {f.path} (+{f.added}/-{f.removed})"
-            )
-        if len(e.files) > max_files:
-            lines.append(f" - … 외 {len(e.files) - max_files}개")
-    excerpt = _patch_excerpt(e, base=base, max_lines=max_diff_lines)
-    if excerpt:
-        lines.append("* 변경 내용")
-        lines += [f" {x}" for x in excerpt]
+    lines += _two_line_source_summary(e)
+    lines += _two_line_content_summary(e, base=base)
     lines.append(f"> 상세: 변경이력 {e.id}")
     text = "\n".join(lines)
     if len(text) > 3500:

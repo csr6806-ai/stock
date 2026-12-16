@@ -73,10 +73,37 @@ class RecordTest(_Project):
         self.assertIn("> 코드 diff: 변경이력 diff 3", detail)
         notice = cl.detect_notice_text(entries[2], base=self.base)
         self.assertIn("trading/a.py", notice)
-        self.assertIn("* 변경 내용", notice)
+        self.assertIn("* 소스", notice)
+        self.assertIn("* 내용", notice)
         self.assertIn("> 상세: 변경이력 3", notice)
+        # 소스·내용 본문은 각 헤더 + 최대 2줄
+        src_block = notice.split("* 소스", 1)[1].split("* 내용", 1)[0]
+        content_block = notice.split("* 내용", 1)[1].split("> 상세", 1)[0]
+        self.assertLessEqual(len([ln for ln in src_block.splitlines() if ln.strip()]), 2)
+        self.assertLessEqual(len([ln for ln in content_block.splitlines() if ln.strip()]), 2)
         auto_brief = cl.summary_line(entries[2], brief=True)
         self.assertIn("trading/a.py", auto_brief)
+
+    def test_detect_notice_caps_source_and_content_to_two_lines(self) -> None:
+        self.record()
+        for name in ("b.py", "c.py", "d.py"):
+            (self.root / "trading" / name).write_text(f"{name}=1\n{name}=2\n", encoding="utf-8")
+        (self.root / "trading" / "a.py").write_text("A = 1\nB = 99\nC = 3\nD = 4\n", encoding="utf-8")
+        entry = self.record(
+            "다파일 변경",
+            summary="첫 요약 문장",
+            details=["상세1", "상세2", "상세3"],
+            kind=cl.KIND_MANUAL,
+        )
+        notice = cl.detect_notice_text(entry, base=self.base)
+        self.assertIn("외 2개", notice)  # 소스 경로 압축
+        self.assertIn("첫 요약 문장", notice)
+        self.assertIn("상세1", notice)
+        self.assertNotIn("상세3", notice)
+        content_lines = [
+            ln for ln in notice.split("* 내용", 1)[1].split("> 상세", 1)[0].splitlines() if ln.strip()
+        ]
+        self.assertEqual(len(content_lines), 2)
 
 
 class BriefingTest(_Project):
