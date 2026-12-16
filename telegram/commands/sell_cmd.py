@@ -14,7 +14,7 @@ from __future__ import annotations
 import threading
 
 from telegram.commands.recm_cmd import start_locked
-from telegram.confirm_select import NO_INPUTS, YES_INPUTS, parse_selection, pick, selection_hint
+from telegram.confirm_select import YES_INPUTS, normalize_confirm_text, parse_selection, pick, selection_hint
 from telegram.tel_send import send_html_blocks, send_message
 from trading import auto_sell
 from trading.ai_news_analyzer import news_line
@@ -127,7 +127,7 @@ def maybe_auto_execute_pending(host: str, result: DiagnosisResult, *, label: str
 def handle_sell_confirmation(text: str, *, other_pending: bool = False) -> bool:
     """승인 대기 중 입력 처리. True 면 이 입력은 여기서 끝, False 면 평소 명령 처리를 계속한다.
     y = 전체 매도 · 번호(1 / 1,3 / 1-2) = 해당 종목만 매도하고 나머지 취소 · n = 전체 취소."""
-    norm = text.strip().lower()
+    norm = normalize_confirm_text(text)
     if not auto_sell.has_pending():
         if norm in YES_INPUTS and not other_pending and auto_sell.recently_expired():
             send_message("승인 시간이 지나 매도 대기가 이미 취소됐습니다. auto sell 로 다시 진단해 주세요.")

@@ -27,6 +27,11 @@ def get_pending_commands() -> list[str] | None:
         return list(_pending_commands)
 
 
+def get_pending_original_text() -> str | None:
+    with _pending_lock:
+        return _pending_original_text
+
+
 def set_pending_commands(commands: list[str], original_text: str) -> None:
     with _pending_lock:
         global _pending_commands, _pending_original_text
@@ -41,11 +46,10 @@ def clear_pending_commands() -> None:
         _pending_original_text = None
 
 
-_CONFIRM_INPUTS = frozenset({"y", "ㅛ"})  # ㅛ = 한글 자판 상태에서 누른 y
-
-
 def is_execute_confirmation(text: str) -> bool:
-    return text.strip().lower() in _CONFIRM_INPUTS
+    from telegram.confirm_select import YES_INPUTS, normalize_confirm_text
+
+    return normalize_confirm_text(text) in YES_INPUTS
 
 
 def format_confirmation_prompt(commands: list[str], original_text: str) -> str:
@@ -61,10 +65,10 @@ def format_confirmation_prompt(commands: list[str], original_text: str) -> str:
             lines.append(f"{idx}. {cmd}")
     lines.append("")
     if len(commands) > 1:
-        lines.append("전체 실행: y (또는 ㅛ) · 일부만 실행: 번호 입력 (예: 1 또는 1,3)")
+        lines.append("전체 실행: y·예·네 · 일부만 실행: 번호 입력 (예: 1 또는 1,3)")
     else:
-        lines.append("실행하려면 y (또는 ㅛ) 를 입력하세요.")
-    lines.append("그 외 입력은 취소입니다.")
+        lines.append("실행하려면 y (또는 예·네·ㅛ) 를 입력하세요.")
+    lines.append("취소: n · 같은 요청을 다시 보내면 대기 유지 · 그 외 새 명령은 대기 취소 후 처리")
     return "\n".join(lines)
 
 

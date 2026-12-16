@@ -2,20 +2,18 @@
 
 from __future__ import annotations
 
-from telegram.confirm_select import NO_INPUTS, YES_INPUTS
+from telegram.confirm_select import NO_INPUTS, YES_INPUTS, normalize_confirm_text
 from telegram.elevate_implementer import start_implementation_thread
 from telegram.tel_send import send_message
 from utils.elevate_state import clear_pending, get_pending, load_state
 
 
 def _is_yes(text: str) -> bool:
-    norm = text.strip().lower()
-    return norm in YES_INPUTS or norm in ("승인", "ok", "ㅇㅋ")
+    return normalize_confirm_text(text) in YES_INPUTS
 
 
 def _is_no(text: str) -> bool:
-    norm = text.strip().lower()
-    return norm in NO_INPUTS or norm in ("취소", "거부", "skip")
+    return normalize_confirm_text(text) in NO_INPUTS
 
 
 def handle_elevate_confirmation(text: str) -> bool:

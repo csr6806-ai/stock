@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from kis.kis_pending_sell import clear_pending, execute_pending, has_pending, pending_snapshot
-from telegram.confirm_select import NO_INPUTS, YES_INPUTS, parse_selection, pick
+from telegram.confirm_select import NO_INPUTS, YES_INPUTS, normalize_confirm_text, parse_selection, pick
 from telegram.tel_send import send_message
 
 
 def handle_kis_sell_confirmation(text: str, *, other_pending: bool = False) -> bool:
     if not has_pending():
         return False
-    norm = text.strip().lower()
+    norm = normalize_confirm_text(text)
     if norm in NO_INPUTS:
         clear_pending()
         send_message("KIS 매도 대기를 취소했습니다.")

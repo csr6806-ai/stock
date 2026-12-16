@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from telegram.confirm_select import NO_INPUTS, YES_INPUTS, parse_selection, pick
+from telegram.confirm_select import NO_INPUTS, YES_INPUTS, normalize_confirm_text, parse_selection, pick
 from telegram.tel_send import send_message
 from trading import external_exit_pending as soft
 
@@ -11,7 +11,7 @@ def handle_soft_exit_confirmation(text: str, *, other_pending: bool = False) -> 
     """True 면 이 입력은 여기서 소비."""
     if not soft.has_pending():
         return False
-    norm = text.strip().lower()
+    norm = normalize_confirm_text(text)
     snap = soft.pending_snapshot()
     if snap is None:
         return False

@@ -15,11 +15,28 @@ from telegram.nl_command import (
     clear_pending_commands,
     format_confirmation_prompt,
     get_pending_commands,
+    get_pending_original_text,
     is_execute_confirmation,
     natural_language_to_commands,
     set_pending_commands,
 )
 from telegram.tel_send import send_message
+
+
+def _same_pending_request(text: str, original: str | None) -> bool:
+    """원문 재전송·미세 수정은 새 명령이 아니라 같은 승인 대기로 본다."""
+    if not original:
+        return False
+    a = " ".join(text.split()).casefold()
+    b = " ".join(original.split()).casefold()
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    # 짧은 원문은 포함 관계로 오인하지 않음
+    if len(a) >= 4 and len(b) >= 4 and (a in b or b in a):
+        return True
+    return False
 
 
 def handle_incoming_text(text: str) -> None:
@@ -43,17 +60,28 @@ def handle_incoming_text(text: str) -> None:
         if sel.kind == "invalid":
             send_message(f"{sel.error} (실행 대기는 유지됩니다)")
             return
-        clear_pending_commands()
+        if sel.kind == "none" and _same_pending_request(text, get_pending_original_text()):
+            send_message(
+                "같은 요청이 다시 들어와 실행 대기를 유지합니다.\n"
+                "실행: y (또는 예·네) · 취소: n"
+            )
+            return
         if sel.kind in ("all", "pick") or is_execute_confirmation(text):
+            clear_pending_commands()
             chosen = pick(pending, sel)[0] if sel.kind == "pick" else pending
             reply = dispatch_message("\n".join(chosen))
             if reply is None:
                 send_message("명령 실행 결과가 없습니다.")
             elif reply:
                 send_message(reply)
-        else:
+            return
+        if sel.kind == "cancel":
+            clear_pending_commands()
             send_message("명령 실행을 취소했습니다.")
-        return
+            return
+        # 승인 대기 중 다른 문장 → 대기만 취소하고 새 입력은 아래로 이어서 처리
+        clear_pending_commands()
+        send_message("이전 실행 확인 대기를 취소하고, 새 입력을 처리합니다.")
 
     reply = dispatch_message(text)
     if reply is not None:
