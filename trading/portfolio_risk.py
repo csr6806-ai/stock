@@ -9,8 +9,9 @@ Bear(equity_bear_pct)는 약세장 저가 매수 여력을 넓히고, Panic(equi
   시황  market_analyzer.get_market_status — KOSPI·KOSDAQ Market Score · Panic.
 
 [다계좌]
-  include_external_accounts=true 이면 한투·삼증 평가액을 섹터·주식비중 한도에 합산.
-  동일 종목은 sector_max_count 에서 1종목으로 계수, 평가액은 합산.
+  include_external_accounts=true 이면 한투·삼증 평가액을 시황 주식비중(equity) 한도에 합산.
+  sector_include_external=false(기본) 이면 섹터 과노출(종목 수·비중 hard/soft)은 키움만 본다.
+  sector_include_external=true 이면 섹터도 다계좌 합산(동일 종목 1회 계수·평가액 합산).
   업종 미확인(기타)은 명명 섹터 종목 수에 넣지 않음.
   리밸런싱 매도 후보는 키움(kt00004) 보유만 — 타사 is_external 절대 포함 금지.
   타사 로드 실패 시 FALLBACK_KIWOOM_ONLY (주문 차단 없음).
@@ -532,10 +533,11 @@ class PortfolioRiskManager:
             return decision
         label = name or code
 
-        # 1) 섹터 집중도 (다계좌 합산 · 동일 종목 1회 계수)
+        # 1) 섹터 집중도 — 기본은 키움만 (타사 제외). sector_include_external 시 다계좌 합산.
         sector = _norm_sector(self.sector_of(code))
         decision.sector = "" if sector == "기타" else sector
         scale = 1.0
+        use_ext_sector = bool(cfg.get("sector_include_external", False))
         if sector != "기타":
             members: dict[str, float] = {}
             kiwoom_sector = 0.0
@@ -544,10 +546,11 @@ class PortfolioRiskManager:
                 if _norm_sector(self.sector_of(p.code)) == sector:
                     members[p.code] = members.get(p.code, 0.0) + float(p.evaluation)
                     kiwoom_sector += float(p.evaluation)
-            for ep in ext:
-                if _norm_sector(ep.sector) == sector and not str(ep.code).startswith("NAME:"):
-                    members[ep.code] = members.get(ep.code, 0.0) + float(ep.eval_amount)
-                    ext_sector += float(ep.eval_amount)
+            if use_ext_sector:
+                for ep in ext:
+                    if _norm_sector(ep.sector) == sector and not str(ep.code).startswith("NAME:"):
+                        members[ep.code] = members.get(ep.code, 0.0) + float(ep.eval_amount)
+                        ext_sector += float(ep.eval_amount)
             pending_sector = 0.0
             for c, a in pending:
                 if _norm_sector(self.sector_of(c)) == sector:
@@ -555,19 +558,24 @@ class PortfolioRiskManager:
                     pending_sector += float(a)
             held = code in members
             count_after = len(members) if held else len(members) + 1
-            value_after = sum(members.values()) + (0 if held else 0) + amount
             # held 면 members 에 이미 평가액만 있고 주문액은 추가
             if held:
                 value_after = sum(members.values()) + amount
             else:
                 value_after = sum(members.values()) + amount
-            weight_after = value_after / total_base * 100.0
+            # 비중 분모: 타사 섹터 제외 시 키움 자산 기준, 합산 시 total_base
+            weight_base = total_base if use_ext_sector else max(kiwoom_total, 1.0)
+            weight_after = value_after / weight_base * 100.0
             max_n = int(cfg["sector_max_count"])
             hard = float(cfg["sector_hard_pct"])
             soft_pct = float(cfg["sector_soft_pct"])
             soft2 = float(cfg["sector_soft2_pct"])
             state = f"{sector} {count_after}종목·주문 후 비중 {weight_after:.1f}%"
-            breakdown = f"키움 {kiwoom_sector:,.0f}원 / 타사 {ext_sector:,.0f}원"
+            breakdown = (
+                f"키움 {kiwoom_sector:,.0f}원 / 타사 {ext_sector:,.0f}원"
+                if use_ext_sector
+                else f"키움 {kiwoom_sector:,.0f}원 (타사 제외)"
+            )
             if count_after > max_n or weight_after > hard:
                 why = f"{count_after}종목 > {max_n}" if count_after > max_n else f"비중 {weight_after:.1f}% > {hard:g}%"
                 decision.action, decision.allowed = ACTION_REJECT, 0
@@ -614,14 +622,16 @@ class PortfolioRiskManager:
             for p in portfolio.positions.values():
                 if _norm_sector(self.sector_of(p.code)) == sector:
                     members2[p.code] = members2.get(p.code, 0.0) + float(p.evaluation)
-            for ep in ext:
-                if _norm_sector(ep.sector) == sector and not str(ep.code).startswith("NAME:"):
-                    members2[ep.code] = members2.get(ep.code, 0.0) + float(ep.eval_amount)
+            if use_ext_sector:
+                for ep in ext:
+                    if _norm_sector(ep.sector) == sector and not str(ep.code).startswith("NAME:"):
+                        members2[ep.code] = members2.get(ep.code, 0.0) + float(ep.eval_amount)
             for c, a in pending:
                 if _norm_sector(self.sector_of(c)) == sector:
                     members2[c] = members2.get(c, 0.0) + float(a)
             value_chk = sum(members2.values()) + allowed
-            weight_chk = value_chk / total_base * 100.0
+            weight_base2 = total_base if use_ext_sector else max(kiwoom_total, 1.0)
+            weight_chk = value_chk / weight_base2 * 100.0
             hard = float(cfg["sector_hard_pct"])
             if weight_chk > hard:
                 decision.action, decision.allowed = ACTION_REJECT, 0
@@ -672,7 +682,13 @@ class PortfolioRiskManager:
             )
         elif bool(self.cfg.get("rebalance_sector_excess_enabled", True)):
             self._append_sector_rebalance_sells(
-                plan, portfolio, already_selling, score_by_code, ext=ext, total_base=total_base
+                plan,
+                portfolio,
+                already_selling,
+                score_by_code,
+                ext=ext,
+                total_base=total_base,
+                kiwoom_total=kiwoom_total,
             )
         # 안전장치: 타사 코드가 실수로 들어오면 제거
         plan.sells = [s for s in plan.sells if s.code in portfolio.positions]
@@ -741,9 +757,11 @@ class PortfolioRiskManager:
         *,
         ext: list[ExternalPosition],
         total_base: float,
+        kiwoom_total: float = 0.0,
     ) -> None:
-        """섹터 hard 초과 트리밍 — 비중은 다계좌 합산, 매도는 키움만."""
-        assets = float(total_base)
+        """섹터 hard 초과 트리밍 — 기본은 키움만, sector_include_external 시 다계좌 합산. 매도는 키움만."""
+        use_ext_sector = bool(self.cfg.get("sector_include_external", False))
+        assets = float(total_base) if use_ext_sector else max(float(kiwoom_total or 0), 1.0)
         if assets <= 0:
             return
         hard = float(self.cfg.get("sector_hard_pct", 30.0))
@@ -760,15 +778,16 @@ class PortfolioRiskManager:
             if sector == "기타":
                 continue
             groups.setdefault(sector, []).append(p)
-        for ep in ext:
-            sector = _norm_sector(ep.sector)
-            if sector == "기타" or str(ep.code).startswith("NAME:"):
-                continue
-            ext_by_sector[sector] = ext_by_sector.get(sector, 0.0) + float(ep.eval_amount)
+        if use_ext_sector:
+            for ep in ext:
+                sector = _norm_sector(ep.sector)
+                if sector == "기타" or str(ep.code).startswith("NAME:"):
+                    continue
+                ext_by_sector[sector] = ext_by_sector.get(sector, 0.0) + float(ep.eval_amount)
 
         for sector, positions in groups.items():
             kiwoom_val = float(sum(p.evaluation for p in positions))
-            sector_value = kiwoom_val + float(ext_by_sector.get(sector, 0.0))
+            sector_value = kiwoom_val + (float(ext_by_sector.get(sector, 0.0)) if use_ext_sector else 0.0)
             sector_pct = sector_value / assets * 100.0
             if sector_pct < hard + min_excess_pct:
                 continue

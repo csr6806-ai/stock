@@ -143,6 +143,7 @@
     "rebalance_block_same_sector_swap": true,
     "rebalance_sector_excess_enabled": true,
     "include_external_accounts": true,
+    "sector_include_external": false,
     "external_accounts_scope": ["한투", "삼증"],
     "external_cache_ttl_sec": 180,
     "external_fail_mode": "kiwoom_only"

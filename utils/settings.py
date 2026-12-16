@@ -961,6 +961,8 @@ def get_portfolio_risk() -> dict:
         block.get("rebalance_sector_excess_enabled", True)
     )
     block["include_external_accounts"] = bool(block.get("include_external_accounts", True))
+    # 섹터 과노출(종목 수·비중)은 기본 키움만 — 타사(한투·삼증) 제외
+    block["sector_include_external"] = bool(block.get("sector_include_external", False))
     scope = block.get("external_accounts_scope", ["한투", "삼증"])
     if not isinstance(scope, list) or not scope:
         scope = ["한투", "삼증"]
