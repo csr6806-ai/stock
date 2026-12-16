@@ -33,9 +33,31 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BASE_DIR = ROOT / "logs" / "changes"
 NOTICES_REL = "config/data/change_notices.jsonl"
-TRACK_DIRS = ("api", "kis", "trading", "telegram", "utils", "realtime", "overseas", "tests", "scripts", ".cursor/rules")
-TRACK_FILES = ("main.py", "command_guide.md", "config/data/settings-default.json", "config/config.example.py", ".gitignore")
-TRACK_SUFFIXES = (".py", ".md", ".mdc")
+TRACK_DIRS = (
+    "api",
+    "kis",
+    "trading",
+    "telegram",
+    "utils",
+    "realtime",
+    "overseas",
+    "tests",
+    "scripts",
+    ".cursor/rules",
+    "web",
+    "supabase",
+    "docs",
+    "dashboard",
+)
+TRACK_FILES = (
+    "main.py",
+    "command_guide.md",
+    "config/data/settings-default.json",
+    "config/config.example.py",
+    ".gitignore",
+    "project_structure_guide.md",
+)
+TRACK_SUFFIXES = (".py", ".md", ".mdc", ".sql", ".ts", ".tsx", ".css", ".mjs", ".json")
 
 KIND_HISTORY, KIND_BASELINE, KIND_MANUAL, KIND_AUTO = "history", "baseline", "manual", "auto"
 KIND_LABELS = {KIND_HISTORY: "과거 작업", KIND_BASELINE: "기준", KIND_MANUAL: "수정", KIND_AUTO: "자동 감지"}

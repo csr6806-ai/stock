@@ -63,6 +63,16 @@ manifest.json
 dev_prompts/*.md
 !dev_prompts/.gitkeep
 
+# --- Next.js 웹 대시보드 (web/) ------------------------------------------------
+web/node_modules/
+web/.next/
+web/out/
+web/.vercel/
+web/.env
+web/.env.local
+web/.env.*.local
+!web/.env.example
+
 # --- 파이썬 · 도구 임시 파일 ---------------------------------------------------
 __pycache__/
 *.pyc

@@ -1,0 +1,99 @@
+# ai-stock 웹 대시보드 (Supabase + Vercel)
+
+apple-shop 과 **같은 인프라 패턴**만 이식했습니다. 결제·쇼핑몰 UI는 포함하지 않습니다.  
+기존 `dashboard/` FastAPI 는 로컬/서버 프로세스용으로 유지하고, **공개 도메인의 정본은 `web/` Next.js** 입니다.
+
+## 아키텍처
+
+| 역할 | 구성 |
+|------|------|
+| DB/Auth | **별도** Supabase 프로젝트 (Postgres + RLS) |
+| 웹 | Next.js App Router → **Vercel** |
+| 실시간 | SSE 대신 **4초 polling** (`/api/overview` 등) |
+| 수집·봇 | 기존 Python (`main.py`) → `utils.supabase_sync` 로 upsert |
+
+FastAPI+uvicorn+SSE 는 Vercel 서버리스에 올리지 않습니다.
+
+## 1) Supabase SQL
+
+1. apple-shop 과 **다른** Supabase 프로젝트 생성
+2. SQL Editor에서 순서대로 실행:
+   - `supabase/schema.sql`
+   - `supabase/grants.sql`
+3. Project Settings → API 에서 URL / anon / **service_role** 확인
+
+민감 테이블은 anon SELECT 를 막았고, Next API·Python 워커만 `service_role` 로 접근합니다.
+
+## 2) 로컬 env
+
+```bash
+cd web
+cp .env.example .env.local
+# 값 채우기 (아래 “필요한 키” 참고)
+npm install
+npm run dev
+```
+
+점검: `http://localhost:3000/api/setup/status` (시크릿 값은 안 나옴)
+
+## 3) Vercel 배포
+
+```bash
+cd web
+npx vercel login
+npx vercel link          # Root Directory = web
+npm run sync:vercel-env  # .env.local → Vercel env
+# Vercel 대시보드에서 Redeploy
+```
+
+Production URL 을 `NEXT_PUBLIC_SITE_URL` 에 넣고 다시 `sync:vercel-env` → Redeploy.
+
+커스텀 도메인: Vercel → Domains → DNS(CNAME/A) 연결 후 동일하게 `NEXT_PUBLIC_SITE_URL` 갱신.
+
+## 4) Python 워커 적재
+
+Oracle/로컬 봇 환경에:
+
+```bash
+export SUPABASE_URL=https://xxxx.supabase.co
+export SUPABASE_SERVICE_ROLE_KEY=eyJ...   # service_role 만
+python -m utils.supabase_sync status
+python -m utils.supabase_sync push
+```
+
+- `push`: overview / positions / analytics 스냅샷 + 최근 이벤트
+- 텔레그램 이벤트 기록 시 `record_dashboard_event` 가 설정돼 있으면 단건도 best-effort 전송
+
+스케줄 예: 1~5분마다 `push` (cron / systemd timer).
+
+## 필요한 키 (사용자가 준비)
+
+채팅에 붙여넣지 말고, `web/.env.local` · Vercel env · 봇 서버 env 에만 넣으세요.
+
+| 키 | 어디서 | 용도 |
+|----|--------|------|
+| `NEXT_PUBLIC_SUPABASE_URL` | Supabase → Settings → API → Project URL | 공개 URL |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | API → `anon` / `publishable` | 공개 키 (설정 점검) |
+| `SUPABASE_SERVICE_ROLE_KEY` | API → `service_role` | **비밀**. Next 서버·Python 워커만 |
+| `NEXT_PUBLIC_SITE_URL` | Vercel 배포 URL 또는 커스텀 도메인 | 사이트 기준 URL |
+| `ADMIN_PASSWORD` | 직접 정한 비밀번호 | 대시보드 로그인 |
+
+선택: 봇 서버에 `SUPABASE_URL`(또는 `NEXT_PUBLIC_SUPABASE_URL` 동일 값) + `SUPABASE_SERVICE_ROLE_KEY`.
+
+## API 계약 (기존 FastAPI와 맞춤)
+
+로그인 쿠키 필요 (`/api/admin/login`).
+
+- `GET /api/overview`
+- `GET /api/positions`
+- `GET /api/events?category=&q=&limit=`
+- `GET /api/analytics?days=30`
+- `GET /api/setup/status` (비로그인 가능, 시크릿 미노출)
+
+## 완료 체크
+
+- [ ] schema + grants 실행
+- [ ] `.env.local` + `sync:vercel-env` + Redeploy
+- [ ] `/api/setup/status` 에서 configured=true
+- [ ] `python -m utils.supabase_sync push` 후 대시보드에 overview/positions/events 표시
+- [ ] service_role / ADMIN_PASSWORD 가 git·클라이언트에 없음

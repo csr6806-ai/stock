@@ -217,6 +217,13 @@ def record_dashboard_event(
                     EVENTS_PATH.write_text("\n".join(lines[-MAX_EVENTS:]) + "\n", encoding="utf-8")
             except OSError:
                 pass
+        # Supabase 동기화(설정 시에만). 실패해도 로컬 기록은 유지.
+        try:
+            from utils.supabase_sync import push_event_best_effort
+
+            push_event_best_effort(row)
+        except Exception:
+            pass
     except Exception:
         pass
 
