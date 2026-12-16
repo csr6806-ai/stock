@@ -74,32 +74,55 @@ def inquire_balance_raw(*, ctx_fk: str = "", ctx_nk: str = "", tr_cont: str = ""
     )
 
 
+def _ctx_keys(payload: dict) -> tuple[str, str]:
+    """연속조회 키 — 명세상 body 루트 ctx_area_fk100/nk100 (output2 요약에는 없음)."""
+    fk = str(payload.get("ctx_area_fk100") or payload.get("CTX_AREA_FK100") or "").strip()
+    nk = str(payload.get("ctx_area_nk100") or payload.get("CTX_AREA_NK100") or "").strip()
+    if fk or nk:
+        return fk, nk
+    out2 = payload.get("output2")
+    if isinstance(out2, list) and out2 and isinstance(out2[0], dict):
+        fk = str(out2[0].get("ctx_area_fk100") or "").strip()
+        nk = str(out2[0].get("ctx_area_nk100") or "").strip()
+    elif isinstance(out2, dict):
+        fk = str(out2.get("ctx_area_fk100") or "").strip()
+        nk = str(out2.get("ctx_area_nk100") or "").strip()
+    return fk, nk
+
+
 def inquire_balance_all() -> dict:
-    """연속 조회로 output1 전부 합침 (output2 는 첫 페이지)."""
+    """연속 조회로 output1 전부 합침 (output2 는 첫 페이지).
+
+    실전 최대 50건·모의 최대 20건/회 — tr_cont=M|F 이면 body 루트 연속키로 다음 페이지.
+    """
+    import time
+
     merged: dict = {}
     rows: list[dict] = []
+    seen_keys: set[tuple[str, str]] = set()
     ctx_fk, ctx_nk, tr_cont = "", "", ""
     for _ in range(10):
         payload = inquire_balance_raw(ctx_fk=ctx_fk, ctx_nk=ctx_nk, tr_cont=tr_cont)
         if not merged:
             merged = dict(payload)
-            part = payload.get("output1") or []
-            if isinstance(part, dict):
-                part = [part]
-            rows.extend(part)
-        else:
-            part = payload.get("output1") or []
-            if isinstance(part, dict):
-                part = [part]
-            rows.extend(part)
-        cont = str(payload.get("_tr_cont") or "")
+        part = payload.get("output1") or []
+        if isinstance(part, dict):
+            part = [part]
+        rows.extend(part)
+        cont = str(payload.get("_tr_cont") or "").strip().upper()
         if cont not in ("M", "F"):
             break
-        out2 = payload.get("output2")
-        if isinstance(out2, list) and out2:
-            ctx_fk = str(out2[0].get("ctx_area_fk100") or "")
-            ctx_nk = str(out2[0].get("ctx_area_nk100") or "")
+        next_fk, next_nk = _ctx_keys(payload)
+        key = (next_fk, next_nk)
+        if not next_fk and not next_nk:
+            # 연속 플래그만 있고 키가 없으면 같은 페이지 재요청만 반복 → 중단
+            break
+        if key in seen_keys:
+            break
+        seen_keys.add(key)
+        ctx_fk, ctx_nk = next_fk, next_nk
         tr_cont = "N"
+        time.sleep(0.05)
     merged["output1"] = rows
     return merged
 
