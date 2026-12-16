@@ -110,7 +110,13 @@ class DashboardAuthApiTest(unittest.TestCase):
             follow_redirects=False,
         )
         with mock.patch.dict("os.environ", {}, clear=False):
-            for path in ("/api/overview", "/api/events", "/api/positions", "/api/analytics"):
+            for path in (
+                "/api/overview",
+                "/api/events",
+                "/api/positions",
+                "/api/analytics",
+                "/api/schedule",
+            ):
                 payload = self.client.get(path).text
                 for val in secrets.values():
                     self.assertNotIn(val, payload)
@@ -190,6 +196,96 @@ class DashboardEventsClassifyTest(unittest.TestCase):
         self.assertEqual(classify_category("자동 매수 체결"), "BUY")
         self.assertEqual(classify_category("손절 발동"), "STOP")
         self.assertIn("005930", extract_tickers("종목 005930 매수"))
+
+
+class DashboardUpgradeLoadersTest(unittest.TestCase):
+    def test_risk_fields_and_schedule_shape(self) -> None:
+        from dashboard import data_loader as loader
+
+        risk = loader._risk_fields(entry=10000, hard=9700, tp1=10500, mark=9800)
+        self.assertEqual(risk["risk_level"], "critical")  # 1% to hard
+        self.assertIsNotNone(risk["dist_to_hard_pct"])
+        self.assertEqual(risk["mark_basis"], "high_water_or_entry")
+
+        warn = loader._risk_fields(entry=10000, hard=9700, tp1=10500, mark=9900)
+        self.assertEqual(warn["risk_level"], "warn")
+
+        ok = loader._risk_fields(entry=10000, hard=9000, tp1=11000, mark=10000)
+        self.assertEqual(ok["risk_level"], "ok")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_data = Path(tmp) / "config" / "data"
+            fake_data.mkdir(parents=True)
+            (fake_data / "auto_stops.json").write_text(
+                json.dumps(
+                    {
+                        "items": [
+                            {
+                                "stk_cd": "005930",
+                                "stk_nm": "삼성전자",
+                                "qty": 1,
+                                "status": "active",
+                                "entry_price": 10000,
+                                "hard_floor": 9700,
+                                "stop_price": 9800,
+                                "tp1": 10500,
+                                "tp2": 11000,
+                                "high_water": 9800,
+                                "registered_at": "2026-12-01T09:00:00",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch("dashboard.data_loader._DATA", fake_data):
+                pos = loader.load_positions()
+            self.assertEqual(pos["risk_critical"], 1)
+            self.assertEqual(pos["positions"][0]["risk_level"], "critical")
+            self.assertIn("dist_to_hard_pct", pos["positions"][0])
+
+        sched = loader.load_schedule()
+        self.assertIn("jobs", sched)
+        self.assertIn("deploys", sched)
+        self.assertIsInstance(sched["jobs"], list)
+        analytics = loader.load_analytics(days=7)
+        for key in ("expectancy", "exit_reasons", "by_strategy", "n_trips", "daily_pnl"):
+            self.assertIn(key, analytics)
+
+    def test_schedule_api_requires_auth_and_returns_jobs(self) -> None:
+        from dashboard import auth
+        from fastapi.testclient import TestClient
+        from dashboard.app import app
+
+        username = "dashuser"
+        password = "correct-horse-battery"
+        env = mock.patch.dict(
+            "os.environ",
+            {
+                "DASHBOARD_USERNAME": username,
+                "DASHBOARD_PASSWORD_HASH": auth.hash_password(password),
+                "DASHBOARD_SECRET_KEY": "test-secret-key-not-for-prod",
+            },
+            clear=False,
+        )
+        env.start()
+        try:
+            auth._fail_log.clear()
+            client = TestClient(app)
+            self.assertEqual(client.get("/api/schedule").status_code, 401)
+            client.post(
+                "/login",
+                data={"username": username, "password": password},
+                follow_redirects=False,
+            )
+            r = client.get("/api/schedule")
+            self.assertEqual(r.status_code, 200)
+            body = r.json()
+            self.assertIn("jobs", body)
+            self.assertIn("deploys", body)
+        finally:
+            env.stop()
+            auth._fail_log.clear()
 
 
 if __name__ == "__main__":

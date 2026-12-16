@@ -174,3 +174,11 @@ def api_analytics(request: Request, days: int = 30) -> Response:
     if not isinstance(user, str):
         return user
     return JSONResponse(loader.load_analytics(days=days))
+
+
+@app.get("/api/schedule")
+def api_schedule(request: Request) -> Response:
+    user = _require_user(request)
+    if not isinstance(user, str):
+        return user
+    return JSONResponse(loader.load_schedule())
