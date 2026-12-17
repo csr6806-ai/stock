@@ -268,6 +268,23 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_v20_controls_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            ".err-banner.soft { padding-left",
+            "#feedLimitBtn { font-variant-numeric:tabular-nums",
+            "#winRingTxt { font-variant-numeric:tabular-nums",
+            "hdr-more-in",
+            "#versionChip { border-color",
+            "e.key==='x'",
+            "e.key==='z'",
+            "e.key==='q'",
+            "e.key==='k'",
+            "e.key==='j'",
+            "Shift+C",
+        ):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()

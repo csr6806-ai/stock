@@ -199,6 +199,16 @@
     #analyticsMeta:hover { text-decoration:underline; text-underline-offset:2px; cursor:pointer; }
     .bottom-tabs { border-top:1px solid color-mix(in srgb, var(--accent-2) 40%, #334155); }
     .help-panel h2 { letter-spacing:-0.02em; }
+
+    /* v20 */
+    .err-banner.soft { padding-left:.85rem; letter-spacing:.02em; }
+    #feedLimitBtn { font-variant-numeric:tabular-nums; }
+    #winRingTxt { font-variant-numeric:tabular-nums; }
+    @keyframes hdr-more-in { from{ opacity:.35; transform:translateY(-6px);} to{ opacity:1; transform:none;} }
+    .hdr-more.open .hdr-more-panel { animation: hdr-more-in .16s ease-out; }
+    #versionChip { border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: color-mix(in srgb, var(--accent) 85%, #0f172a); }
+    html.dark #versionChip { color: color-mix(in srgb, var(--accent-2) 80%, #e2e8f0); }
+    @media (prefers-reduced-motion:reduce){ .hdr-more.open .hdr-more-panel { animation:none!important; } }
   </style>
 </head>
 <body class="min-h-full bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -206,7 +216,7 @@
     <div class="max-w-7xl mx-auto px-3 sm:px-4 py-2.5 flex flex-wrap items-center gap-2 justify-between">
       <div class="flex items-center gap-2 flex-wrap">
         <span class="font-semibold tracking-tight">ai-stock</span>
-        <span id="versionChip" class="text-xs px-2 py-0.5 rounded-full border border-teal-500/40 text-teal-700 dark:text-teal-300 tabular" title="대시보드 UI 버전 (더블클릭 복사)">{{ ui_version_label }}</span>
+        <span id="versionChip" class="text-xs px-2 py-0.5 rounded-full border tabular" title="대시보드 UI 버전 (더블클릭 복사)">{{ ui_version_label }}</span>
         <span id="botBadge" class="text-xs px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800">…</span>
         <span id="memPill" class="hidden sm:inline text-xs px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 tabular">MEM</span>
       </div>
@@ -334,6 +344,7 @@
         <li><kbd>1</kbd>/<kbd>o</kbd> 개요 · <kbd>2</kbd> 복기 · <kbd>3</kbd> 분석 · <kbd>c</kbd> 카테고리 · <kbd>b</kbd> 브리핑</li>
         <li><kbd>e</kbd> 펼침 · <kbd>w</kbd> 접기 · <kbd>y</kbd> 복기일 · <kbd>u</kbd> 분석일 · <kbd>n</kbd> 확인</li>
         <li><kbd>d</kbd> 밀도 · <kbd>l</kbd> 건수 · <kbd>Shift+C</kbd> URL · <kbd>/</kbd> 검색 · <kbd>h</kbd> 도움말</li>
+        <li><kbd>x</kbd> 검색클리어 · <kbd>z</kbd> 빈섹션 · <kbd>q</kbd> PnL필터 · <kbd>k</kbd> 종목필터 · <kbd>j</kbd> 정렬</li>
       </ul>
     </div>
   </div>
@@ -825,6 +836,11 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       else if(e.key==='p'||e.key==='P'||e.key==='s'||e.key==='S'){ e.preventDefault(); const s=document.getElementById('sseToggle'); s.checked=!s.checked; paintSseLabel(); connectSSE(); updateHealth(); savePrefs(); used=true; }
       else if(e.key==='f'||e.key==='F'){ e.preventDefault(); setFrozen(!frozen); used=true; }
       else if(e.key==='/' && !e.shiftKey){ e.preventDefault(); const es=document.getElementById('eventSearch'); if(es){ setTab('overview'); es.focus(); es.select(); } used=true; }
+      else if(e.key==='x'||e.key==='X'){ e.preventDefault(); const es=document.getElementById('eventSearch'); if(es){ es.value=''; savePrefs(); loadEvents(); flash('검색 초기화'); } used=true; }
+      else if(e.key==='z'||e.key==='Z'){ e.preventDefault(); hideEmptyReview=!hideEmptyReview; savePrefs(); const heb=document.getElementById('hideEmptyReviewBtn'); if(heb) heb.textContent=hideEmptyReview?'빈숨김':'빈섹션'; if(activeTab==='review') loadReview(); flash(hideEmptyReview?'빈섹션 숨김':'빈섹션 표시'); used=true; }
+      else if(e.key==='q'||e.key==='Q'){ e.preventDefault(); posPnlFilter=posPnlFilter==='all'?'profit':posPnlFilter==='profit'?'loss':'all'; paintPosPnl(); renderPositions(lastPositions); savePrefs(); used=true; }
+      else if(e.key==='k'||e.key==='K'){ e.preventDefault(); const ps=document.getElementById('posSearch'); if(ps){ setTab('overview'); ps.focus(); ps.select(); } used=true; }
+      else if(e.key==='j'||e.key==='J'){ e.preventDefault(); posSort=posSort==='pnl_asc'?'pnl_desc':posSort==='pnl_desc'?'default':'pnl_asc'; savePrefs(); paintPosSort(); renderPositions(lastPositions); used=true; }
       else if(e.key==='h'||e.key==='H'){ e.preventDefault(); const ho=document.getElementById('helpOverlay'); if(ho && ho.classList.contains('is-open')) closeHelp(); else openHelp(); used=true; }
       else if(e.key==='?' || (e.key==='/' && e.shiftKey)){ e.preventDefault(); openHelp(); }
       else if(e.key==='Escape'){ closeBrief(); closeHelp(); }
