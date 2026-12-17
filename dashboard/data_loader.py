@@ -333,6 +333,99 @@ def load_overview() -> dict:
     )
 
 
+def _trip_exit_detail(trip: Any) -> dict[str, Any]:
+    """청산 1건 요약 — 종목코드 제외."""
+    exit_t = getattr(trip, "exit_time", None)
+    if isinstance(exit_t, datetime):
+        exit_at = exit_t.astimezone(_KST).strftime("%m-%d %H:%M")
+    else:
+        exit_at = str(exit_t or "")[:16]
+    try:
+        pnl_pct = float(getattr(trip, "pnl_pct", 0) or 0)
+    except (TypeError, ValueError):
+        pnl_pct = 0.0
+    try:
+        hold_days = float(getattr(trip, "hold_days", 0) or 0)
+    except (TypeError, ValueError):
+        hold_days = 0.0
+    cat = str(getattr(trip, "exit_category", "") or "기타")
+    reason = str(getattr(trip, "exit_reason", "") or "")
+    reason_short = reason.split(" · ")[0][:80] if reason else cat
+    return {
+        "name": str(getattr(trip, "name", "") or "-"),
+        "exit_at": exit_at,
+        "exit_category": cat,
+        "exit_reason": reason_short,
+        "pnl_pct": round(pnl_pct, 2),
+        "hold_days": round(hold_days, 1),
+        "result": "profit" if pnl_pct > 0 else ("loss" if pnl_pct < 0 else "flat"),
+        "next_action": _closed_trade_next_action(pnl_pct, cat, reason_short),
+    }
+
+
+def _closed_trade_next_action(pnl_pct: float, category: str, reason: str) -> str:
+    """청산 결과 기준 다음 행동 한 줄."""
+    blob = f"{category} {reason}".lower()
+    if pnl_pct > 0:
+        if "익절" in category or "tp" in blob or "take" in blob:
+            return "익절 패턴 유지 — 같은 청산 규칙을 우선 적용하세요."
+        if "손절" in category or "stop" in blob:
+            return "손절인데 수익 — 청산 규칙·호가 슬리피지를 점검하세요."
+        return "수익 청산 — 진입 점수·섹터 조합을 기록해 재사용하세요."
+    if pnl_pct < 0:
+        if "손절" in category or "stop" in blob or "이탈" in reason:
+            return "손절 확정 — 진입 타이밍·R:R을 줄이거나 추격을 낮추세요."
+        if "가드" in category or "스킵" in reason or "차단" in reason:
+            return "가드/차단 관련 손실 — 해당 가드 조건을 복기하세요."
+        return "손실 청산 — 같은 섹터 연속 진입을 피하고 신호 품질을 올리세요."
+    return "보합 청산 — 비용·슬리피지만 남았는지 확인하세요."
+
+
+def _followup_next_action(kind: str, status: str, row: dict[str, Any]) -> str:
+    """추격·재주문·유예 판정별 다음 행동."""
+    st = str(status or "")
+    if kind == "buy":
+        if st == "cancelled_rr":
+            return "R:R 부족으로 추격 취소 — 신호 직후 진입하거나 추격 한도를 낮추세요."
+        if st == "cancelled_stale":
+            return "신호 노후화로 취소 — 다음엔 더 빨리 판단하세요."
+        if st in ("cancelled_vwap", "cancelled_safety", "cancelled"):
+            return "가드 취소 — 해당 가드가 과한지 이벤트 피드에서 사유를 확인하세요."
+        if st == "amended":
+            chase = row.get("chase_pct")
+            try:
+                if chase is not None and float(chase) >= 1.0:
+                    return "높은 추격 정정 — 괴리가 큰 종목은 패스하는 편이 낫습니다."
+            except (TypeError, ValueError):
+                pass
+            return "추격 정정 성공 — 체결 후 손익을 청산 복기에서 확인하세요."
+        if st == "filled":
+            return "추격 없이 체결 — 양호. 청산 결과를 함께 보세요."
+        if st == "exhausted":
+            return "추격 한도 초과 — 미체결로 끝남. 재진입 여부를 판단하세요."
+    if kind == "sell":
+        if st == "reorder_failed":
+            return "매도 재주문 실패 — 호가·잔량을 확인하고 수동 매도를 검토하세요."
+        if st == "reordered":
+            return "재주문 실행 — 체결 여부를 피드에서 확인하세요."
+        if st == "exhausted":
+            return "재주문 한도 초과 — 잔여 수량을 장중에 직접 처리하세요."
+        if st == "filled":
+            return "매도 체결 — 실현 손익을 청산 복기에서 확인하세요."
+        if st == "session_end":
+            return "장종료로 미체결 — 익일 시초 대응을 준비하세요."
+    if kind == "defer":
+        if st == "invalidated_rebound":
+            return "반등으로 유예 무효 — 손절 계획을 다시 세우세요."
+        if st in ("escalated_sell", "escalated_drop"):
+            return "긴급 매도 전환 — 체결·슬리피지를 확인하세요."
+        if st == "executed":
+            return "유예 후 실행 — 계획가 대비 괴리를 확인하세요."
+        if st == "budget_deferred":
+            return "예산 보류 — 가용 예수금·비중을 점검하세요."
+    return "판정 기록 — 같은 패턴이 반복되면 설정을 조정하세요."
+
+
 def load_analytics(*, days: int = 30) -> dict:
     warnings: list[str] = []
     daily: list[dict] = []
@@ -342,6 +435,8 @@ def load_analytics(*, days: int = 30) -> dict:
     total_pnl = None
     n_trips = 0
     guard_reasons: list[dict] = []
+    liquidation_reasons: list[dict] = []
+    exit_details: list[dict] = []
     try:
         from trading.trade_review import review_trades, trip_stats
 
@@ -369,19 +464,29 @@ def load_analytics(*, days: int = 30) -> dict:
         for day in sorted(by_day):
             cum += by_day[day]
             daily.append({"date": day, "pnl": round(by_day[day], 0), "cum_pnl": round(cum, 0)})
-        # exit category as proxy for guard/skip-ish reasons when available
         reason_counts: dict[str, int] = {}
         for t in trips:
             cat = str(getattr(t, "exit_category", "") or getattr(t, "exit_reason", "") or "기타")
             reason_counts[cat] = reason_counts.get(cat, 0) + 1
-        guard_reasons = [
-            {"reason": k, "count": v}
+        liquidation_reasons = [
+            {"reason": k, "count": v, "kind": "liquidation"}
             for k, v in sorted(reason_counts.items(), key=lambda x: -x[1])[:12]
         ]
+        guard_reasons = list(liquidation_reasons)
+        def _exit_sort_key(t: Any) -> datetime:
+            et = getattr(t, "exit_time", None)
+            if isinstance(et, datetime):
+                return et.replace(tzinfo=None) if et.tzinfo else et
+            return datetime.min
+
+        # 최근 청산 상세 (최신순)
+        sorted_trips = sorted(trips, key=_exit_sort_key, reverse=True)
+        exit_details = [_trip_exit_detail(t) for t in sorted_trips[:20]]
     except Exception as exc:
         warnings.append(f"analytics:{type(exc).__name__}")
 
     # Supplement guard skips from recent dashboard events
+    guard_skips: list[dict] = []
     try:
         from utils.dashboard_events import load_dashboard_events
 
@@ -394,7 +499,9 @@ def load_analytics(*, days: int = 30) -> dict:
                 key = title[:60] or "스킵/차단"
                 skip_counts[key] = skip_counts.get(key, 0) + 1
         for k, v in sorted(skip_counts.items(), key=lambda x: -x[1])[:8]:
-            guard_reasons.append({"reason": k, "count": v})
+            item = {"reason": k, "count": v, "kind": "guard"}
+            guard_skips.append(item)
+            guard_reasons.append(item)
     except Exception:
         pass
 
@@ -408,6 +515,9 @@ def load_analytics(*, days: int = 30) -> dict:
             "total_pnl": total_pnl,
             "daily_pnl": daily,
             "guard_reasons": guard_reasons[:15],
+            "liquidation_reasons": liquidation_reasons[:12],
+            "guard_skips": guard_skips[:8],
+            "exit_details": exit_details,
             "data_warning": "; ".join(warnings) if warnings else "",
             "as_of": datetime.now(_KST).isoformat(timespec="seconds"),
         }
@@ -428,21 +538,25 @@ def _slim_review_row(row: dict, *, keep: tuple[str, ...]) -> dict:
 
 
 def load_trade_review(*, days: int = 7) -> dict:
-    """매수 추격·매도 재주문·유예매도 복기 스냅샷 (웹 대시보드용)."""
+    """매수 추격·매도 재주문·유예매도 + 청산 손익 복기 스냅샷 (웹 대시보드용)."""
     days = max(1, min(int(days or 7), 30))
     warnings: list[str] = []
     buy: dict[str, Any] = {}
     sell: dict[str, Any] = {}
     deferred: dict[str, Any] = {}
     lines: list[str] = []
+    closed_trades: list[dict] = []
+    lessons: list[str] = []
 
     try:
         from trading.trade_review import (
             format_deferred_sell_review_block,
             format_followup_review_block,
+            review_trades,
             summarize_buy_followup_outcomes,
             summarize_deferred_sell_outcomes,
             summarize_sell_followup_outcomes,
+            trip_stats,
         )
 
         buy_raw = summarize_buy_followup_outcomes(days=days)
@@ -472,29 +586,84 @@ def load_trade_review(*, days: int = 7) -> dict:
             "detail",
         )
 
-        def _pack(summary: dict, keep: tuple[str, ...], limit: int = 25) -> dict:
-            records = [
-                _slim_review_row(r, keep=keep)
-                for r in (summary.get("records") or [])
-                if isinstance(r, dict)
-            ]
+        def _pack(summary: dict, keep: tuple[str, ...], kind: str, limit: int = 25) -> dict:
+            records = []
+            for r in summary.get("records") or []:
+                if not isinstance(r, dict):
+                    continue
+                slim = _slim_review_row(r, keep=keep)
+                slim["next_action"] = _followup_next_action(kind, str(r.get("status") or ""), r)
+                records.append(slim)
             out = {k: v for k, v in summary.items() if k != "records"}
             out["records"] = list(reversed(records[-limit:]))
             return out
 
-        buy = _pack(buy_raw, buy_keep)
-        sell = _pack(sell_raw, sell_keep)
-        deferred = _pack(deferred_raw, defer_keep)
+        buy = _pack(buy_raw, buy_keep, "buy")
+        sell = _pack(sell_raw, sell_keep, "sell")
+        deferred = _pack(deferred_raw, defer_keep, "defer")
 
         lines = format_followup_review_block(
             days=days, buy_summary=buy_raw, sell_summary=sell_raw
         ) + format_deferred_sell_review_block(deferred_raw, days=days)
+
+        # 청산 완료 매매 — 손익·다음 행동
+        review = review_trades(days=days)
+        trips = getattr(review, "trips", None) or []
+
+        def _exit_sort_key(t: Any) -> datetime:
+            et = getattr(t, "exit_time", None)
+            if isinstance(et, datetime):
+                return et.replace(tzinfo=None) if et.tzinfo else et
+            return datetime.min
+
+        sorted_trips = sorted(trips, key=_exit_sort_key, reverse=True)
+        closed_trades = [_trip_exit_detail(t) for t in sorted_trips[:25]]
+        stats = None
+        try:
+            stats = trip_stats(trips)
+        except Exception:
+            stats = None
+        if stats and int(getattr(stats, "n", 0) or 0) > 0:
+            wr = getattr(stats, "win_rate", None)
+            avg = getattr(stats, "avg_pct", None)
+            lessons.append(
+                f"최근 {days}일 청산 {stats.n}건"
+                + (f" · 승률 {wr:.0f}%" if wr is not None else "")
+                + (f" · 평균 {avg:+.2f}%" if avg is not None else "")
+            )
+        if closed_trades:
+            wins = sum(1 for t in closed_trades if t.get("result") == "profit")
+            losses = sum(1 for t in closed_trades if t.get("result") == "loss")
+            if not stats:
+                lessons.append(f"최근 {days}일 청산 {len(closed_trades)}건 (수익 {wins} · 손실 {losses})")
+            if losses > wins:
+                lessons.append("손실 건이 더 많습니다. 손절·추격 가드를 우선 점검하세요.")
+            elif wins > losses:
+                lessons.append("수익 건이 우세합니다. 익절 사유 패턴을 유지하세요.")
+        if int(buy.get("cancelled") or 0) > 0:
+            lessons.append(
+                f"매수 추격 가드취소 {buy.get('cancelled')}건 — R:R·노후화·VWAP 사유를 카드에서 확인하세요."
+            )
+        if int(sell.get("reorder_failed") or 0) > 0:
+            lessons.append("매도 재주문 실패가 있습니다. 미체결 잔량을 수동 확인하세요.")
+        if int(deferred.get("invalidated_rebound") or 0) > 0:
+            lessons.append("유예매도 반등무효가 있습니다. 손절 계획을 다시 세우세요.")
+        if not lessons:
+            lessons.append("아직 복기할 청산·추격 기록이 적습니다. 기간을 늘리거나 sync 후 다시 보세요.")
     except Exception as exc:
         warnings.append(f"trade_review:{type(exc).__name__}")
+
+    guide = (
+        "복기는 ‘끝난 매매의 손익’과 ‘추격·재주문·유예가 잘 됐는지’를 보는 화면입니다. "
+        "수익이면 같은 패턴을 유지하고, 손실·가드취소면 아래 다음 행동 안내를 따라 조정하세요."
+    )
 
     return scrub_secrets(
         {
             "days": days,
+            "guide": guide,
+            "lessons": lessons[:8],
+            "closed_trades": closed_trades,
             "buy": buy,
             "sell": sell,
             "deferred": deferred,
