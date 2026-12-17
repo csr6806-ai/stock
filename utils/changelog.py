@@ -240,13 +240,27 @@ def match_change_notice(
     return None
 
 
+_SKIP_DIR_PARTS = {
+    "__pycache__",
+    "node_modules",
+    ".next",
+    ".venv",
+    "venv",
+    ".git",
+    ".vercel",
+}
+
+
 def tracked_files(root: Path | None = None) -> list[str]:
     root = root or ROOT
     out: set[str] = set()
     for d in TRACK_DIRS:
         for p in (root / d).rglob("*"):
-            if p.is_file() and p.suffix in TRACK_SUFFIXES and "__pycache__" not in p.parts:
-                out.add(p.relative_to(root).as_posix())
+            if not p.is_file() or p.suffix not in TRACK_SUFFIXES:
+                continue
+            if any(part in _SKIP_DIR_PARTS for part in p.parts):
+                continue
+            out.add(p.relative_to(root).as_posix())
     out.update(f for f in TRACK_FILES if (root / f).is_file())
     return sorted(out)
 

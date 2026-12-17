@@ -389,6 +389,8 @@
     "chase_hard_pct": 25.0,
     "rr_cost_buffer_pct": 0.3,
     "rr_max_atr_mult": 4.0,
+    "rr_atr_soft_slack_pct": 3.0,
+    "rr_atr_hard_slack_pct": 10.0,
     "near_miss_soften": true,
     "liquidity_near_miss_pct": 0.1,
     "rr_near_miss": 0.2,

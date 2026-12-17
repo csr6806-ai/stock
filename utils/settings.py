@@ -844,6 +844,17 @@ def get_entry_guard() -> dict:
     except (TypeError, ValueError):
         block["rr_max_atr_mult"] = 4.0
     try:
+        block["rr_atr_soft_slack_pct"] = max(0.0, float(block.get("rr_atr_soft_slack_pct", 3.0)))
+    except (TypeError, ValueError):
+        block["rr_atr_soft_slack_pct"] = 3.0
+    try:
+        soft_slack = float(block["rr_atr_soft_slack_pct"])
+        block["rr_atr_hard_slack_pct"] = max(
+            soft_slack, float(block.get("rr_atr_hard_slack_pct", 10.0))
+        )
+    except (TypeError, ValueError):
+        block["rr_atr_hard_slack_pct"] = max(float(block.get("rr_atr_soft_slack_pct", 3.0) or 3.0), 10.0)
+    try:
         block["rr_near_miss"] = max(0.0, float(block.get("rr_near_miss", 0.2)))
     except (TypeError, ValueError):
         block["rr_near_miss"] = 0.2
