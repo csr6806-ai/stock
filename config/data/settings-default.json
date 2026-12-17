@@ -125,6 +125,8 @@
   "portfolio_risk": {
     "enabled": true,
     "sector_max_count": 3,
+    "sector_soft_count": 2,
+    "sector_soft_scale": 0.6,
     "sector_hard_pct": 30.0,
     "sector_soft_pct": 20.0,
     "sector_soft2_pct": 25.0,
@@ -136,6 +138,7 @@
     "equity_panic_pct": 50.0,
     "rebalance_enabled": true,
     "rebalance_min_excess_pct": 2.0,
+    "rebalance_min_sell_krw": 100000,
     "rebalance_min_score_diff": 10,
     "rebalance_protect_score": 60,
     "rebalance_protect_return_pct": -3.0,
