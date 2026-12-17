@@ -417,6 +417,12 @@ def get_auto_buy_settings() -> dict:
             else max(0, int(merged.get("max_soften_flags", 1)))
         ),
         "min_combined_scale": max(0.0, min(1.0, float(merged.get("min_combined_scale", 0.35)))),
+        # 플래그 개수·배율 하한에서 제외(배정 곱에는 포함). 기본: Gemini 경계
+        "orthogonal_soften_flags": (
+            [str(x).strip() for x in merged.get("orthogonal_soften_flags", ["GEMINI_BORDER"]) if str(x).strip()]
+            if isinstance(merged.get("orthogonal_soften_flags", ["GEMINI_BORDER"]), (list, tuple))
+            else ["GEMINI_BORDER"]
+        ),
         "min_order_amount_krw": max(0, int(merged.get("min_order_amount_krw", 100000))),
         "cascade_reallocate_unused": bool(merged.get("cascade_reallocate_unused", True)),
     }

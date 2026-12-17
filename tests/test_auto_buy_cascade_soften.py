@@ -6,7 +6,10 @@ import re
 import unittest
 
 from trading.auto_buy import (
+    ENTRY_SOFT_TAG,
     BuyCandidate,
+    _format_soften_labels,
+    _record_entry_soft,
     _record_soften,
     evaluate_compound_soften,
     format_compound_soften_summary,
@@ -33,6 +36,7 @@ def _cfg(**overrides) -> dict:
     base = {
         "max_soften_flags": 1,
         "min_combined_scale": 0.35,
+        "orthogonal_soften_flags": ["GEMINI_BORDER"],
         "min_order_amount_krw": 100000,
         "cascade_reallocate_unused": True,
         "auto_place_above": 65,
@@ -104,6 +108,66 @@ class EvaluateCompoundSoftenTest(unittest.TestCase):
         )
         self.assertTrue(allowed)
         self.assertEqual(code, "")
+
+    def test_entry_soft_bundles_near_miss_tags(self) -> None:
+        """산일전기류: LIQ+RR 세부 태그는 ENTRY_SOFT 1회만 배율."""
+        c = _cand()
+        _record_entry_soft(c, 0.5, ["NEAR_MISS_LIQ", "NEAR_MISS_RR"])
+        self.assertEqual(c.soften_reasons, [ENTRY_SOFT_TAG])
+        self.assertAlmostEqual(c.scale_factors[ENTRY_SOFT_TAG], 0.5)
+        self.assertEqual(c.soften_details, ["NEAR_MISS_LIQ", "NEAR_MISS_RR"])
+        allowed, combined, code = evaluate_compound_soften(c, _cfg())
+        self.assertTrue(allowed)
+        self.assertAlmostEqual(combined, 0.5)
+        self.assertEqual(code, "")
+
+    def test_preflight_merges_into_entry_soft_not_multiplied(self) -> None:
+        c = _cand()
+        _record_entry_soft(c, 0.5, ["NEAR_MISS_LIQ", "NEAR_MISS_BOOK"])
+        _record_entry_soft(c, 0.5, ["PREFLIGHT_DRIFT"])
+        self.assertEqual(c.soften_reasons, [ENTRY_SOFT_TAG])
+        self.assertAlmostEqual(c.scale_factors[ENTRY_SOFT_TAG], 0.5)
+        self.assertIn("PREFLIGHT_DRIFT", c.soften_details)
+        allowed, combined, code = evaluate_compound_soften(c, _cfg())
+        self.assertTrue(allowed)
+        self.assertAlmostEqual(combined, 0.5)
+
+    def test_gemini_orthogonal_with_entry_soft_passes(self) -> None:
+        """GEMINI_BORDER 는 플래그·하한에서 제외 → 가드 soft 1개와 공존."""
+        c = _cand()
+        _record_soften(c, "GEMINI_BORDER", 0.5)
+        _record_entry_soft(
+            c, 0.5, ["NEAR_MISS_LIQ", "NEAR_MISS_RR", "NEAR_MISS_BOOK", "NEAR_MISS_VWAP"]
+        )
+        allowed, combined, code = evaluate_compound_soften(c, _cfg())
+        self.assertTrue(allowed)
+        self.assertEqual(code, "")
+        self.assertAlmostEqual(combined, 0.25)  # 배정은 0.5×0.5
+        labels = _format_soften_labels(c)
+        self.assertTrue(any(ENTRY_SOFT_TAG in x for x in labels))
+        self.assertTrue(any("GEMINI_BORDER" in x for x in labels))
+
+    def test_legacy_near_miss_tags_collapse_to_one_flag(self) -> None:
+        """예전에 항목별 기록된 NEAR_MISS_* 도 플래그 1개로 접음."""
+        c = _cand()
+        _record_soften(c, "NEAR_MISS_LIQ", 0.5)
+        _record_soften(c, "NEAR_MISS_RR", 0.5)
+        _record_soften(c, "PREFLIGHT_DRIFT", 0.5)
+        allowed, combined, code = evaluate_compound_soften(c, _cfg())
+        self.assertTrue(allowed)
+        self.assertEqual(code, "")
+        # 배정 곱은 레거시 scale_factors 곱(0.125)이지만 하한은 ENTRY 접힘 min 기준
+        self.assertAlmostEqual(combined, 0.125)
+
+    def test_gemini_plus_entry_plus_stale_still_rejected(self) -> None:
+        c = _cand()
+        _record_soften(c, "GEMINI_BORDER", 0.5)
+        _record_entry_soft(c, 0.5, ["NEAR_MISS_LIQ"])
+        _record_soften(c, "STALE_SIGNAL", 0.5)
+        allowed, combined, code = evaluate_compound_soften(c, _cfg())
+        self.assertFalse(allowed)
+        self.assertEqual(code, "COMPOUND_SOFTEN_LIMIT")
+        self.assertAlmostEqual(combined, 0.125)
 
 
 class MinOrderAndReallocTest(unittest.TestCase):

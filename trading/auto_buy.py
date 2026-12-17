@@ -134,6 +134,7 @@ class BuyCandidate:
     cond_seqs: list[str] = field(default_factory=list)  # 조건검색식 출처
     soften_reasons: list[str] = field(default_factory=list)  # 복합감액 사유 태그
     scale_factors: dict[str, float] = field(default_factory=dict)  # 사유별 배율
+    soften_details: list[str] = field(default_factory=list)  # ENTRY_SOFT 세부 (NEAR_MISS_* 등, 배율 미적용)
 
     @property
     def ordered(self) -> bool:
@@ -236,6 +237,14 @@ class AutoBuyResult:
         return sum(c.amount for c in self.ranked if c.ordered)
 
 
+# 가드 soft 묶음 태그 — soft_passes / preflight 는 이 한 장으로만 배율 적용
+ENTRY_SOFT_TAG = "ENTRY_SOFT"
+# 플래그 개수·배율 하한 검사에서 제외 (배정 곱에는 포함) — AI 경계는 가드 soft 와 독립
+_DEFAULT_ORTHOGONAL_SOFTEN = frozenset({"GEMINI_BORDER"})
+# 레거시·세부 태그를 ENTRY_SOFT 버킷으로 접기
+_ENTRY_SOFT_ALIASES = frozenset({"ENTRY_SOFT", "PREFLIGHT_DRIFT"})
+
+
 def _clamp_scale(scale: float | None) -> float:
     """Invalid/NaN → 1.0, scale<=0 → 0.0, else clamp to [0, 1]."""
     try:
@@ -260,11 +269,95 @@ def _record_soften(c: BuyCandidate, reason: str, scale: float) -> None:
     c.scale_factors[tag] = clamped
 
 
+def _soft_detail_tag(sp: object) -> str:
+    """GuardCheck → 표시용 세부 태그 (배율에는 쓰지 않음)."""
+    tag = (getattr(sp, "tag", "") or "").strip()
+    if tag:
+        return tag
+    key = (getattr(sp, "key", "") or "").strip().lower()
+    if key in ("plan", "rr"):
+        return "NEAR_MISS_RR"
+    if key in ("liquidity", "volume"):
+        return "NEAR_MISS_LIQ"
+    if key in ("drift", "preflight"):
+        return "PREFLIGHT_DRIFT"
+    return f"NEAR_MISS_{key.upper()}" if key else "NEAR_MISS"
+
+
+def _record_entry_soft(c: BuyCandidate, scale: float, details: list[str] | None = None) -> None:
+    """가드 soft 를 ENTRY_SOFT 한 장으로 기록. 세부 태그는 soften_details 만."""
+    for d in details or []:
+        t = str(d or "").strip()
+        if t and t not in c.soften_details:
+            c.soften_details.append(t)
+    prev = c.scale_factors.get(ENTRY_SOFT_TAG)
+    # 이미 있으면 더 작은(강한) 배율 유지 — preflight 가 이어서 와도 ×0.25 되지 않음
+    if prev is not None:
+        scale = min(_clamp_scale(prev), _clamp_scale(scale))
+    _record_soften(c, ENTRY_SOFT_TAG, scale)
+
+
+def _orthogonal_soften_flags(cfg: dict) -> frozenset[str]:
+    raw = cfg.get("orthogonal_soften_flags")
+    if raw is None:
+        return _DEFAULT_ORTHOGONAL_SOFTEN
+    if isinstance(raw, str):
+        items = [raw]
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        items = list(raw)
+    else:
+        return _DEFAULT_ORTHOGONAL_SOFTEN
+    out = {str(x).strip() for x in items if str(x).strip()}
+    return frozenset(out) if out else _DEFAULT_ORTHOGONAL_SOFTEN
+
+
+def _is_entry_soft_family(tag: str) -> bool:
+    t = (tag or "").strip()
+    if not t:
+        return False
+    if t in _ENTRY_SOFT_ALIASES or t.startswith("NEAR_MISS_"):
+        return True
+    return False
+
+
+def _bucket_soften_reasons(
+    reasons: list[str], orthogonal: frozenset[str]
+) -> tuple[list[str], list[str]]:
+    """표시용 전체 태그 / 플래그·하한 검사용(직교 제외·ENTRY 계열 1개로 접기)."""
+    unique = list(dict.fromkeys(r for r in reasons if r))
+    counted: list[str] = []
+    entry_seen = False
+    for r in unique:
+        if r in orthogonal:
+            continue
+        if _is_entry_soft_family(r):
+            if not entry_seen:
+                counted.append(ENTRY_SOFT_TAG)
+                entry_seen = True
+            continue
+        counted.append(r)
+    return unique, counted
+
+
+def _format_soften_labels(c: BuyCandidate) -> list[str]:
+    """스킵 메시지용 — ENTRY_SOFT 에 세부 태그를 붙여 표시."""
+    labels: list[str] = []
+    details = list(dict.fromkeys(c.soften_details or []))
+    for r in list(dict.fromkeys(c.soften_reasons or [])):
+        if r == ENTRY_SOFT_TAG and details:
+            labels.append(f"{ENTRY_SOFT_TAG}({', '.join(details)})")
+        else:
+            labels.append(r)
+    return labels
+
+
 def evaluate_compound_soften(
     c: BuyCandidate, settings: dict | None = None
 ) -> tuple[bool, float, str]:
     """복합 완화 게이트.
 
+    - GEMINI_BORDER 등 orthogonal 태그는 플래그 개수·배율 하한에서 제외(배정 곱에는 포함).
+    - NEAR_MISS_* / PREFLIGHT_DRIFT / ENTRY_SOFT 는 플래그 1개(ENTRY_SOFT)로 접음.
     Returns (allowed, combined_scale, code). code is "" when allowed,
     else COMPOUND_SOFTEN_LIMIT / MIN_COMBINED_SCALE.
     """
@@ -281,8 +374,9 @@ def evaluate_compound_soften(
         min_combined = 0.35
     min_combined = max(0.0, min(1.0, min_combined))
 
-    unique_reasons = list(dict.fromkeys(c.soften_reasons or []))
-    soften_count = len(unique_reasons)
+    orthogonal = _orthogonal_soften_flags(cfg)
+    _, counted = _bucket_soften_reasons(list(c.soften_reasons or []), orthogonal)
+    soften_count = len(counted)
     factors = c.scale_factors or {}
     if not factors:
         combined = 1.0
@@ -291,9 +385,25 @@ def evaluate_compound_soften(
         combined = float(math.prod(scales)) if scales else 1.0
         combined = max(0.0, min(1.0, combined))
 
+    # 하한 검사는 직교 제외·ENTRY 계열 접은 배율만 (Gemini×ENTRY=0.25 가 하한에 막히지 않게)
+    counted_scales: list[float] = []
+    entry_scale: float | None = None
+    for tag, raw in factors.items():
+        s = _clamp_scale(raw)
+        if tag in orthogonal:
+            continue
+        if _is_entry_soft_family(tag):
+            entry_scale = s if entry_scale is None else min(entry_scale, s)
+            continue
+        counted_scales.append(s)
+    if entry_scale is not None:
+        counted_scales.append(entry_scale)
+    counted_prod = float(math.prod(counted_scales)) if counted_scales else 1.0
+    counted_prod = max(0.0, min(1.0, counted_prod))
+
     if soften_count > max_flags:
         return False, combined, "COMPOUND_SOFTEN_LIMIT"
-    if combined < min_combined:
+    if counted_prod < min_combined:
         return False, combined, "MIN_COMBINED_SCALE"
     return True, combined, ""
 
@@ -698,24 +808,15 @@ async def cascade_orders(
                 c.note = format_rr_detail(c.guard.rr_report)
             c.qty = 0
             continue
-        # A8: 유동성·RR 근접완화 — scale_factors 에만 기록 (combined_scale 로 일괄 적용)
+        # A8: 유동성·RR 등 soft_passes → ENTRY_SOFT 1회 감액 (항목마다 곱하지 않음)
         if c.guard.soft_passes:
             from utils.settings import get_entry_guard
 
             soft_scale = max(0.1, min(1.0, float(get_entry_guard().get("near_miss_scale", 0.5))))
             labels = "·".join(x.label for x in c.guard.soft_passes)
-            for sp in c.guard.soft_passes:
-                tag = (getattr(sp, "tag", "") or "").strip()
-                if not tag:
-                    key = (getattr(sp, "key", "") or "").strip().lower()
-                    if key in ("plan", "rr"):
-                        tag = "NEAR_MISS_RR"
-                    elif key in ("liquidity", "volume"):
-                        tag = "NEAR_MISS_LIQ"
-                    else:
-                        tag = "NEAR_MISS_RR"
-                _record_soften(c, tag, soft_scale)
-            note = f"근접완화 {labels} 배정×{soft_scale:g}"
+            details = [_soft_detail_tag(sp) for sp in c.guard.soft_passes]
+            _record_entry_soft(c, soft_scale, details)
+            note = f"근접완화 {labels} 배정×{soft_scale:g}({ENTRY_SOFT_TAG})"
             c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             c.gemini_scale = min(c.gemini_scale, soft_scale)
         # A10: 주문 직전 preflight — 드리프트·microstructure 재검증
@@ -743,8 +844,12 @@ async def cascade_orders(
             if pf.soft_passes:
                 pf_scale = max(0.1, min(1.0, float(eg_cfg.get("preflight_soft_scale", 0.5))))
                 labels = "·".join(x.label for x in pf.soft_passes)
-                _record_soften(c, "PREFLIGHT_DRIFT", pf_scale)
-                note = f"preflight근접 {labels} ×{pf_scale:g}"
+                details = [_soft_detail_tag(sp) for sp in pf.soft_passes]
+                if "PREFLIGHT_DRIFT" not in details:
+                    details.append("PREFLIGHT_DRIFT")
+                # ENTRY_SOFT 에 합류 — 별도 PREFLIGHT 배율 곱 없음
+                _record_entry_soft(c, pf_scale, details)
+                note = f"preflight근접 {labels} ×{pf_scale:g}({ENTRY_SOFT_TAG})"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             if fresh_px > 0:
                 c.price = fresh_px
@@ -756,9 +861,9 @@ async def cascade_orders(
         # 복합감액 게이트 — 스킵 시 rem 유지
         allowed, combined_scale, soft_code = evaluate_compound_soften(c, buy_cfg)
         if not allowed:
-            unique = list(dict.fromkeys(c.soften_reasons or []))
+            labels = _format_soften_labels(c)
             if soft_code == "COMPOUND_SOFTEN_LIMIT":
-                c.skip = f"복합감액 초과 ({', '.join(unique)})"
+                c.skip = f"복합감액 초과 ({', '.join(labels)})"
             else:
                 c.skip = f"누적비중 미달 ({combined_scale:.2f} < {min_combined:.2f})"
             c.qty = 0
