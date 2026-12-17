@@ -1,7 +1,8 @@
 # ai-stock 웹 대시보드 (Supabase + Vercel)
 
 apple-shop 과 **같은 인프라 패턴**만 이식했습니다. 결제·쇼핑몰 UI는 포함하지 않습니다.  
-기존 `dashboard/` FastAPI 는 로컬/서버 프로세스용으로 유지하고, **공개 도메인의 정본은 `web/` Next.js** 입니다.
+운영 정본 UI는 Oracle **`dashboard/` FastAPI** 입니다(`dashboard/version.py` 의 `v…` 표기, git pull 후 대시보드/봇 **재기동** 필요).  
+`web/` Next.js(Vercel)는 보조 배포면으로 유지합니다.
 
 ## 아키텍처
 

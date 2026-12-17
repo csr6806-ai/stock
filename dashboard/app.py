@@ -12,12 +12,22 @@ from fastapi.templating import Jinja2Templates
 
 from dashboard import auth
 from dashboard import data_loader as loader
+from dashboard.version import DASHBOARD_UI_VERSION, dashboard_version_label
 from utils.dashboard_events import event_file_mtime, load_dashboard_events
 
 ROOT = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(ROOT / "templates"))
 
 app = FastAPI(title="ai-stock dashboard", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+def _tpl(request: Request, name: str, *, status_code: int = 200, **ctx) -> Response:
+    base = {
+        "ui_version": DASHBOARD_UI_VERSION,
+        "ui_version_label": dashboard_version_label(),
+    }
+    base.update(ctx)
+    return templates.TemplateResponse(request, name, base, status_code=status_code)
 
 
 def _client_ip(request: Request) -> str:
@@ -45,7 +55,7 @@ def _require_user(request: Request) -> str | JSONResponse | RedirectResponse:
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok"}
+    return {"status": "ok", "ui_version": DASHBOARD_UI_VERSION}
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -53,11 +63,7 @@ def login_page(request: Request) -> Response:
     if _current_user(request):
         return RedirectResponse(url="/", status_code=303)
     configured = auth.auth_configured()
-    return templates.TemplateResponse(
-        request,
-        "login.html",
-        {"error": "", "configured": configured},
-    )
+    return _tpl(request, "login.html", error="", configured=configured)
 
 
 @app.post("/login")
@@ -75,13 +81,11 @@ async def login_submit(
         accept = request.headers.get("accept", "")
         if "application/json" in accept:
             return JSONResponse({"detail": "invalid credentials"}, status_code=401)
-        return templates.TemplateResponse(
+        return _tpl(
             request,
             "login.html",
-            {
-                "error": "아이디 또는 비밀번호가 올바르지 않습니다.",
-                "configured": auth.auth_configured(),
-            },
+            error="아이디 또는 비밀번호가 올바르지 않습니다.",
+            configured=auth.auth_configured(),
             status_code=401,
         )
     auth.clear_login_failures(ip)
@@ -111,7 +115,7 @@ def index(request: Request) -> Response:
     user = _require_user(request)
     if not isinstance(user, str):
         return user
-    return templates.TemplateResponse(request, "index.html", {"username": user})
+    return _tpl(request, "index.html", username=user)
 
 
 @app.get("/api/overview")
