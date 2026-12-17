@@ -113,6 +113,32 @@ class ScheduleMaxDepositTest(unittest.TestCase):
             saved = json.loads(settings.read_text(encoding="utf-8"))
             self.assertEqual(saved["auto_buy_schedule"]["budget"], 0)
 
+    def test_legacy_hourly_15_migrates_to_30min(self) -> None:
+        from utils import settings as st
+        import json
+        import tempfile
+        from pathlib import Path
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = Path(__file__).resolve().parent.parent / "config" / "data" / "settings-default.json"
+            default = root / "settings-default.json"
+            settings = root / "settings.json"
+            shutil.copy(src, default)
+            raw = json.loads(default.read_text(encoding="utf-8"))
+            # 구 기본(매시 :15)을 settings 에만 남겨 승격 확인
+            raw["auto_buy_schedule"]["schedule"] = list(st._LEGACY_AUTO_BUY_SCHEDULE)
+            settings.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+            with mock.patch.multiple(st, DEFAULT_FILE=default, SETTINGS_FILE=settings):
+                cfg = st.get_auto_buy_schedule()
+            self.assertEqual(cfg["schedule"], list(st._DEFAULT_AUTO_BUY_SCHEDULE_30M))
+            saved = json.loads(settings.read_text(encoding="utf-8"))
+            self.assertEqual(
+                saved["auto_buy_schedule"]["schedule"],
+                list(st._DEFAULT_AUTO_BUY_SCHEDULE_30M),
+            )
+
     def test_watch_real_skips_hantu_sync_dry_run_tg(self) -> None:
         """정기 한투 점검은 KIS watch real만 — check_drift dry-run TG 없음."""
         from telegram import exit_scheduler as es
