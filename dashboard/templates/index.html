@@ -260,6 +260,15 @@
     #kpiBriefBtn { transition: transform .15s ease; }
     #kpiBriefBtn:hover { transform:translateY(-2px); }
     @media (prefers-reduced-motion:reduce){ #kpiBriefBtn:hover { transform:none; } }
+
+    /* v27 */
+    #reviewExpandAllBtn { letter-spacing:-0.02em; }
+    #reviewCollapseAllBtn { letter-spacing:-0.02em; }
+    #copyReviewBtn:hover { border-color:var(--accent-2)!important; }
+    #posPnlFilterBtn:hover { border-color:var(--accent-2)!important; }
+    #guard30Btn { transition: transform .15s ease; }
+    #guard30Btn:hover { transform:translateY(-2px); }
+    @media (prefers-reduced-motion:reduce){ #guard30Btn:hover { transform:none; } }
   </style>
 </head>
 <body class="min-h-full bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -402,6 +411,7 @@
         <li><kbd>[</kbd> 검색 · <kbd>]</kbd> 종목필터 · <kbd>-</kbd> 포지션CSV · <kbd>=</kbd> 확인 · <kbd>'</kbd> 브리핑</li>
         <li><kbd>`</kbd> 버전복사 · <kbd>Shift+X</kbd> 종목클리어 · <kbd>Shift+Z</kbd> 복기클리어 · <kbd>Shift+Q</kbd> PnL리셋 · <kbd>Shift+.</kbd> 피드</li>
         <li><kbd>\</kbd> 복기JSON · <kbd>Shift+A</kbd> 액센트리셋 · <kbd>Shift+F</kbd> 동결해제 · <kbd>Shift+D</kbd> 밀도리셋 · <kbd>Shift+L</kbd> 건수리셋</li>
+        <li><kbd>Shift+Y</kbd> 복기1일 · <kbd>Shift+U</kbd> 분석7일 · <kbd>Shift+T</kbd> 상대시각 · <kbd>Shift+M</kbd> 토스트ON · <kbd>Shift+J</kbd> 정렬리셋</li>
       </ul>
     </div>
   </div>
@@ -881,13 +891,17 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       else if(e.key==='r'||e.key==='R'){ e.preventDefault(); doRefresh(false); used=true; }
       else if((e.key==='c'||e.key==='C') && e.shiftKey){ e.preventDefault(); navigator.clipboard.writeText(location.href).then(()=>flash('URL 복사됨')).catch(()=>flash('복사 실패: 권한/차단')); used=true; }
       else if(e.key==='c'||e.key==='C'){ e.preventDefault(); const ids=CATS.map(x=>x.id); const i=Math.max(0, ids.indexOf(activeCat)); activeCat=ids[(i+1)%ids.length]; refreshPills(); savePrefs(); setTab('overview'); loadEvents(); used=true; }
+      else if((e.key==='m'||e.key==='M') && e.shiftKey){ e.preventDefault(); toastMuted=false; paintMute(); savePrefs(); flash('토스트 ON'); used=true; }
       else if(e.key==='m'||e.key==='M'){ e.preventDefault(); toastMuted=!toastMuted; paintMute(); savePrefs(); flash(toastMuted?'토스트 OFF':'토스트 ON'); used=true; }
+      else if((e.key==='t'||e.key==='T') && e.shiftKey){ e.preventDefault(); feedTimeMode='relative'; document.getElementById('timeModeBtn').textContent='절대시각'; savePrefs(); renderFeed(lastEvents); flash('상대시각'); used=true; }
       else if(e.key==='t'||e.key==='T'){ e.preventDefault(); feedTimeMode=feedTimeMode==='relative'?'absolute':'relative'; document.getElementById('timeModeBtn').textContent=feedTimeMode==='relative'?'절대시각':'상대시각'; savePrefs(); renderFeed(lastEvents); used=true; }
       else if((e.key==='d'||e.key==='D') && e.shiftKey){ e.preventDefault(); feedDensity='comfortable'; paintDensity(); savePrefs(); renderFeed(lastEvents); flash('밀도 여유'); used=true; }
       else if(e.key==='d'||e.key==='D'){ e.preventDefault(); feedDensity=feedDensity==='compact'?'comfortable':'compact'; paintDensity(); savePrefs(); renderFeed(lastEvents); used=true; }
       else if((e.key==='l'||e.key==='L') && e.shiftKey){ e.preventDefault(); feedLimit=FEED_LIMITS[0]; paintFeedLimit(); savePrefs(); loadEvents(); flash('건수 '+feedLimit); used=true; }
       else if(e.key==='l'||e.key==='L'){ e.preventDefault(); feedLimit=FEED_LIMITS[(FEED_LIMITS.indexOf(feedLimit)+1)%FEED_LIMITS.length]; paintFeedLimit(); savePrefs(); loadEvents(); used=true; }
+      else if((e.key==='y'||e.key==='Y') && e.shiftKey){ e.preventDefault(); reviewDays=REVIEW_DAYS[0]; buySel=[]; sellSel=[]; deferSel=[]; refreshReviewDays(); savePrefs(); setTab('review'); loadReview(); flash('복기 1일'); used=true; }
       else if(e.key==='y'||e.key==='Y'){ e.preventDefault(); reviewDays=REVIEW_DAYS[(REVIEW_DAYS.indexOf(reviewDays)+1)%REVIEW_DAYS.length]; buySel=[]; sellSel=[]; deferSel=[]; refreshReviewDays(); savePrefs(); setTab('review'); loadReview(); used=true; }
+      else if((e.key==='u'||e.key==='U') && e.shiftKey){ e.preventDefault(); analyticsDays=ANALYTICS_DAYS[0]; refreshAnalyticsDays(); savePrefs(); setTab('analytics'); loadAnalytics(); flash('분석 7일'); used=true; }
       else if(e.key==='u'||e.key==='U'){ e.preventDefault(); analyticsDays=ANALYTICS_DAYS[(ANALYTICS_DAYS.indexOf(analyticsDays)+1)%ANALYTICS_DAYS.length]; refreshAnalyticsDays(); savePrefs(); setTab('analytics'); loadAnalytics(); used=true; }
       else if((e.key==='e'||e.key==='E') && e.shiftKey){ e.preventDefault(); setTab('review'); document.querySelectorAll('#panel-review details.review-item').forEach(d=>d.open=true); used=true; }
       else if(e.key==='e'||e.key==='E'){ e.preventDefault(); feedExpanded=true; document.querySelectorAll('#feed details').forEach(d=>d.open=true); savePrefs(); used=true; }
@@ -909,6 +923,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       else if((e.key==='q'||e.key==='Q') && e.shiftKey){ e.preventDefault(); posPnlFilter='all'; paintPosPnl(); renderPositions(lastPositions); savePrefs(); flash('PnL전체'); used=true; }
       else if(e.key==='q'||e.key==='Q'){ e.preventDefault(); posPnlFilter=posPnlFilter==='all'?'profit':posPnlFilter==='profit'?'loss':'all'; paintPosPnl(); renderPositions(lastPositions); savePrefs(); used=true; }
       else if(e.key==='k'||e.key==='K'){ e.preventDefault(); const ps=document.getElementById('posSearch'); if(ps){ setTab('overview'); ps.focus(); ps.select(); } used=true; }
+      else if((e.key==='j'||e.key==='J') && e.shiftKey){ e.preventDefault(); posSort='default'; savePrefs(); paintPosSort(); renderPositions(lastPositions); flash('정렬 기본'); used=true; }
       else if(e.key==='j'||e.key==='J'){ e.preventDefault(); posSort=posSort==='pnl_asc'?'pnl_desc':posSort==='pnl_desc'?'default':'pnl_asc'; savePrefs(); paintPosSort(); renderPositions(lastPositions); used=true; }
       else if(e.key==='i'||e.key==='I'){ e.preventDefault(); const rs=document.getElementById('reviewSearch'); if(rs){ setTab('review'); rs.focus(); rs.select(); } used=true; }
       else if(e.key==='v'||e.key==='V'){ e.preventDefault(); toggleTheme(); used=true; }
