@@ -142,6 +142,11 @@
     .bot-stopped { background:#9f1239!important; color:#fff!important; }
     main h2.text-sm { letter-spacing:-0.02em; }
     @media (prefers-reduced-motion:reduce){ .fab-top:active { transform:none; } }
+
+    /* v12 */
+    .poll-urgent { background:color-mix(in srgb, var(--accent-2) 28%, transparent)!important; color:inherit; }
+    #positionsCard thead th { position:sticky; top:0; background:inherit; z-index:1; backdrop-filter:blur(4px); }
+    #feed details[open] { box-shadow:0 6px 16px rgba(0,0,0,.16); }
   </style>
 </head>
 <body class="min-h-full bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -272,7 +277,7 @@
   <button id="scrollTopFab" type="button" class="fab-top hidden" aria-label="맨 위로">↑</button>
   <div id="briefDrawer" class="drawer-bg hidden" role="presentation">
     <aside class="drawer-panel" role="dialog" aria-modal="true" aria-label="브리핑 상세" onclick="event.stopPropagation()">
-      <div class="flex justify-between items-center mb-3"><h2 class="font-semibold">최근 브리핑</h2><button id="closeBriefBtn" type="button" class="px-2 py-1 rounded-lg border border-slate-600 min-h-11">닫기</button></div>
+      <div class="flex justify-between items-center mb-3"><h2 class="font-semibold">최근 브리핑</h2><button id="closeBriefBtn" type="button" class="px-2 py-1 rounded-lg border border-slate-600 min-h-11 min-w-11">닫기</button></div>
       <pre id="briefBody" class="mono-feed mb-4">-</pre>
       <h3 class="text-sm font-semibold mb-2">관련 SCHEDULE</h3>
       <div id="briefSchedule" class="space-y-2 text-sm"></div>
@@ -297,7 +302,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
 
     function loadPrefs(){ try{ return JSON.parse(localStorage.getItem(PREF_KEY)||'{}'); }catch(_){ return {}; } }
     function savePrefs(){
-      const p={tab:activeTab,reviewDays,analyticsDays,category:activeCat,feedTimeMode,feedDensity,sse:document.getElementById('sseToggle').checked,toastMuted,feedLimit,pollMs:POLL_MS,accentTheme,posPnlFilter,frozen,lastSeenAt,searchHistory,hideEmptyReview,healthAbs};
+      const p={tab:activeTab,reviewDays,analyticsDays,category:activeCat,feedTimeMode,feedDensity,sse:document.getElementById('sseToggle').checked,toastMuted,feedLimit,pollMs:POLL_MS,accentTheme,posPnlFilter,frozen,lastSeenAt,searchHistory,hideEmptyReview,healthAbs,eventSearch:(document.getElementById('eventSearch')||{}).value||''};
       localStorage.setItem(PREF_KEY, JSON.stringify(p));
       const sp=new URLSearchParams(location.search);
       sp.set('tab', activeTab);
@@ -335,7 +340,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     function paintFreeze(){ const b=document.getElementById('freezeBtn'); if(b){ b.textContent=frozen?'동결ON':'동결'; b.classList.toggle('btn-active', frozen); } }
     function setFrozen(v){ frozen=!!v; paintFreeze(); savePrefs(); if(frozen){ if(es){ es.close(); es=null; } if(pollTimer){ clearInterval(pollTimer); pollTimer=null; } showFreezeBanner(); } else { hideErrBanner(); connectSSE(); restartPollTimer(); updateHealth(); } }
     function showFreezeBanner(){ const b=document.getElementById('errBanner'); const t=document.getElementById('errBannerText'); if(t) t.textContent='동결 중 — 자동 갱신이 멈춰 있습니다.'; if(b){ b.classList.add('show','soft'); } const r=document.getElementById('errBannerRetry'); if(r) r.textContent='동결 해제'; }
-    function markSeenNow(){ lastSeenAt=Date.now(); savePrefs(); renderFeed(lastEvents); flash('확인 처리'); }
+    function markSeenNow(silent){ lastSeenAt=Date.now(); savePrefs(); renderFeed(lastEvents); if(!silent) flash('확인 처리'); }
     function pushSearchHistory(q){
       q=String(q||'').trim(); if(!q) return;
       searchHistory=[q, ...searchHistory.filter(x=>x!==q)].slice(0,5);
@@ -661,7 +666,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       try{ await navigator.clipboard.writeText(text); flash('포지션 요약 복사'); }catch(err){ flash('복사 실패: 권한/차단'); }
     };
     document.getElementById('sseToggle').onchange=()=>{ connectSSE(); updateHealth(); };
-    document.getElementById('eventSearch').oninput=()=>{ clearTimeout(eventSearchTimer); eventSearchTimer=setTimeout(()=>{ const q=document.getElementById('eventSearch').value.trim(); if(q) pushSearchHistory(q); loadEvents(); },300); };
+    document.getElementById('eventSearch').oninput=()=>{ clearTimeout(eventSearchTimer); eventSearchTimer=setTimeout(()=>{ const q=document.getElementById('eventSearch').value.trim(); if(q) pushSearchHistory(q); savePrefs(); loadEvents(); },300); };
     document.getElementById('posSearch').oninput=()=>renderPositions(lastPositions);
     document.getElementById('timeModeBtn').onclick=()=>{ feedTimeMode=feedTimeMode==='relative'?'absolute':'relative'; document.getElementById('timeModeBtn').textContent=feedTimeMode==='relative'?'절대시각':'상대시각'; savePrefs(); renderFeed(lastEvents); };
     document.getElementById('densityBtn').onclick=()=>{ feedDensity=feedDensity==='compact'?'comfortable':'compact'; document.getElementById('densityBtn').textContent=feedDensity==='compact'?'여유':'밀집'; savePrefs(); renderFeed(lastEvents); };
@@ -687,7 +692,10 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const q=document.getElementById('posSearch').value.trim().toLowerCase();
       let rows=(lastPositions.positions||[]).filter(p=>!q||String(p.name||'').toLowerCase().includes(q));
       if(posStatus) rows=rows.filter(p=>String(p.status||'')===posStatus);
-      const lines=['name,pnl_pct,stage,status']; rows.forEach(p=>{ lines.push(`"${String(p.name||'').replaceAll('"','""')}",${p.pnl_pct==null?'':Number(p.pnl_pct).toFixed(2)},${p.stage??''},"${String(p.status||'').replaceAll('"','""')}"`); });
+      if(posPnlFilter==='profit') rows=rows.filter(p=>p.pnl_pct!=null && Number(p.pnl_pct)>0);
+      if(posPnlFilter==='loss') rows=rows.filter(p=>p.pnl_pct!=null && Number(p.pnl_pct)<0);
+      const note=`# filter status=${posStatus||'all'}; pnl=${posPnlFilter}; q=${q||'-'}; sort=${posSort}`;
+      const lines=[note,'name,pnl_pct,stage,status']; rows.forEach(p=>{ lines.push(`"${String(p.name||'').replaceAll('"','""')}",${p.pnl_pct==null?'':Number(p.pnl_pct).toFixed(2)},${p.stage??''},"${String(p.status||'').replaceAll('"','""')}"`); });
       const csv=lines.join('\n'); if(/\b\d{6}\b/.test(csv)) return;
       const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})); a.download='positions.csv'; a.click(); URL.revokeObjectURL(a.href);
     };
@@ -705,9 +713,9 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       if(t && t.id==='eventSearch' && e.key==='Escape'){ e.preventDefault(); t.value=''; loadEvents(); return; }
       if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.isContentEditable)) return;
       let used=false;
-      if(e.key==='1'){ setTab('overview'); used=true; }
-      else if(e.key==='2'){ setTab('review'); used=true; }
-      else if(e.key==='3'){ setTab('analytics'); used=true; }
+      if(e.key==='1'||e.code==='Digit1'){ setTab('overview'); used=true; }
+      else if(e.key==='2'||e.code==='Digit2'){ setTab('review'); used=true; }
+      else if(e.key==='3'||e.code==='Digit3'){ setTab('analytics'); used=true; }
       else if(e.key==='r'||e.key==='R'){ e.preventDefault(); doRefresh(false); used=true; }
       else if(e.key==='p'||e.key==='P'){ e.preventDefault(); const s=document.getElementById('sseToggle'); s.checked=!s.checked; connectSSE(); updateHealth(); used=true; }
       else if(e.key==='f'||e.key==='F'){ e.preventDefault(); setFrozen(!frozen); used=true; }
@@ -735,6 +743,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       if(Array.isArray(prefs.searchHistory)) searchHistory=prefs.searchHistory.filter(x=>typeof x==='string').slice(0,5);
       if(typeof prefs.hideEmptyReview==='boolean') hideEmptyReview=prefs.hideEmptyReview;
       if(typeof prefs.healthAbs==='boolean') healthAbs=prefs.healthAbs;
+      if(typeof prefs.eventSearch==='string' && prefs.eventSearch){ const es=document.getElementById('eventSearch'); if(es) es.value=prefs.eventSearch; }
       applyAccent(); paintMute(); paintFeedLimit(); paintPollBtn(); paintPosPnl(); paintFreeze(); paintSearchChips();
 
       if(typeof prefs.sse==='boolean') document.getElementById('sseToggle').checked=prefs.sse;
@@ -750,10 +759,15 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         const el=document.getElementById('asOf'); const at=document.getElementById('asOfText'); if(el && el.title){ const v='갱신 '+relativeAsOf(el.title); if(at) at.textContent=v; else el.textContent=v; }
         const sseOn=document.getElementById('sseToggle').checked;
         const left=sseOn?null:Math.max(0, Math.ceil((POLL_MS-(nowMs-lastFetchMs))/1000));
-        document.getElementById('pollPill').textContent=sseOn?'SSE on':`next ${left??'-'}s`;
+        const pp=document.getElementById('pollPill'); pp.textContent=sseOn?'SSE on':`next ${left??'-'}s`; pp.classList.toggle('poll-urgent', !sseOn && left!=null && left<=5);
         updateHealth();
       },1000);
     }
+    document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='hidden') markSeenNow(true); });
+    (document.getElementById('healthStrip')||{}).ondblclick=async()=>{
+      const text=(document.getElementById('healthStrip')?.innerText||'').trim();
+      try{ await navigator.clipboard.writeText(text); flash('health 복사'); }catch(err){ flash('복사 실패: 권한/차단'); }
+    };
     boot().catch(console.error);
   </script>
 </body>
