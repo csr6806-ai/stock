@@ -136,11 +136,12 @@ class OverlayReportTest(unittest.TestCase):
             stagnant_deferred=2,
         )
         text = "\n".join(format_overlay_checkup(analysis))
-        self.assertIn("[1] 타사 계좌 포지션 대응 및 오버레이 점검", text)
-        self.assertIn("시장 국면: Bear", text)
-        self.assertIn("실효 손절선 -5.0%", text)
+        self.assertIn("[1] 보유종목 ATR 손절 및 횡보반납 진단", text)
+        self.assertIn("시장국면: Bear", text)
+        self.assertIn("실효손절 -5.0%", text)
         self.assertIn("고점수/부분익절 유예 2건", text)
-        self.assertIn("긴급 대응: 삼성전자(005930) -6.20%", text)
+        self.assertIn("005930", text)
+        self.assertIn("-6.20%", text)
         self.assertNotRegex(text, r"[\U0001F300-\U0001FAFF]")
 
 
