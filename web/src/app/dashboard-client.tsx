@@ -154,6 +154,10 @@ export function DashboardClient() {
   const [positions, setPositions] = useState<Position[]>([]);
   const [posWarn, setPosWarn] = useState("");
   const [events, setEvents] = useState<EventRow[]>([]);
+  const [eventsWarn, setEventsWarn] = useState("");
+  const [eventsLoading, setEventsLoading] = useState(true);
+  const [eventsBootstrapped, setEventsBootstrapped] = useState(false);
+  const [expandedBodies, setExpandedBodies] = useState<Record<string, boolean>>({});
   const [analytics, setAnalytics] = useState<Analytics>({});
   const [review, setReview] = useState<Review>({});
   const [category, setCategory] = useState("");
@@ -162,7 +166,9 @@ export function DashboardClient() {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const refresh = useCallback(async () => {
+    const showSpinner = !eventsBootstrapped;
     try {
+      if (showSpinner) setEventsLoading(true);
       const [oRes, pRes, eRes, aRes, rRes] = await Promise.all([
         fetch("/api/overview"),
         fetch("/api/positions"),
@@ -176,20 +182,24 @@ export function DashboardClient() {
       }
       const o = (await oRes.json()) as Overview;
       const p = (await pRes.json()) as { positions?: Position[]; data_warning?: string };
-      const e = (await eRes.json()) as { events?: EventRow[] };
+      const e = (await eRes.json()) as { events?: EventRow[]; data_warning?: string };
       const a = (await aRes.json()) as Analytics;
       const rv = (await rRes.json()) as Review;
       setOverview(o);
       setPositions(Array.isArray(p.positions) ? p.positions : []);
       setPosWarn(p.data_warning || "");
       setEvents(Array.isArray(e.events) ? e.events : []);
+      setEventsWarn(e.data_warning && e.data_warning !== "empty" ? e.data_warning : "");
       setAnalytics(a);
       setReview(rv);
       setError("");
+      setEventsBootstrapped(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "refresh failed");
+    } finally {
+      if (showSpinner) setEventsLoading(false);
     }
-  }, [category, q, router]);
+  }, [category, q, router, eventsBootstrapped]);
 
   useEffect(() => {
     void refresh();
@@ -320,8 +330,8 @@ export function DashboardClient() {
           </section>
 
           <section className="grid-2" style={{ marginBottom: "0.9rem" }}>
-            <div className="card">
-              <div className="panel-tools">
+            <div className="card feed-card">
+              <div className="panel-tools sticky-filters">
                 {CATS.map((c) => (
                   <button
                     key={c.id || "all"}
@@ -343,21 +353,72 @@ export function DashboardClient() {
                   onChange={(e) => setQ(e.target.value)}
                 />
               </div>
-              <div className="feed">
-                {events.length === 0 ? (
-                  <p className="muted">이벤트 없음 (워커 sync 후 표시)</p>
+              <div className="feed" aria-busy={eventsLoading}>
+                {eventsLoading && events.length === 0 ? (
+                  <div className="feed-empty">
+                    <p className="muted">이벤트 불러오는 중…</p>
+                  </div>
+                ) : events.length === 0 ? (
+                  <div className="feed-empty">
+                    <p style={{ margin: "0 0 0.35rem", fontWeight: 600 }}>표시할 이벤트 없음</p>
+                    <p className="muted" style={{ margin: 0 }}>
+                      {category || q
+                        ? "필터·검색 조건을 넓혀 보세요."
+                        : "워커에서 `python -m utils.supabase_sync push` 후 이벤트가 채워집니다."}
+                    </p>
+                    {(category || q) && (
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ marginTop: "0.65rem" }}
+                        onClick={() => {
+                          setCategory("");
+                          setQ("");
+                        }}
+                      >
+                        필터 초기화
+                      </button>
+                    )}
+                    {eventsWarn ? <p className="warn">{eventsWarn}</p> : null}
+                  </div>
                 ) : (
-                  events.map((ev, i) => (
-                    <div key={`${ev.ts}-${i}`} className={`feed-item ${ev.category || ""}`}>
-                      <div className="muted tabular">
-                        {(ev.ts || "").slice(0, 19)} · {ev.category || "-"}
+                  events.map((ev, i) => {
+                    const key = `${ev.ts}-${i}`;
+                    const expanded = !!expandedBodies[key];
+                    const body = (ev.body || "").slice(0, 800);
+                    const long = body.length > 120 || body.split("\n").length > 2;
+                    return (
+                      <div key={key} className={`feed-item ${ev.category || ""}`}>
+                        <div className="muted tabular">
+                          {(ev.ts || "").slice(0, 19)} · {ev.category || "-"}
+                        </div>
+                        <div style={{ fontWeight: 600 }}>{ev.title || "(제목 없음)"}</div>
+                        {body ? (
+                          <>
+                            <pre
+                              className={`feed-body muted ${expanded ? "expanded" : "clamped"}`}
+                            >
+                              {body}
+                            </pre>
+                            {long ? (
+                              <button
+                                type="button"
+                                className="btn btn-link"
+                                onClick={() =>
+                                  setExpandedBodies((prev) => ({
+                                    ...prev,
+                                    [key]: !expanded,
+                                  }))
+                                }
+                              >
+                                {expanded ? "접기" : "더 보기"}
+                              </button>
+                            ) : null}
+                          </>
+                        ) : null}
                       </div>
-                      <div style={{ fontWeight: 600 }}>{ev.title || "(제목 없음)"}</div>
-                      {ev.body ? (
-                        <pre className="feed-body muted">{ev.body.slice(0, 400)}</pre>
-                      ) : null}
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
