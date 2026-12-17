@@ -337,6 +337,13 @@ th {
   font-weight: 700;
 }
 
+.version-pill {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: color-mix(in srgb, var(--accent-2) 85%, white);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+
 .tab-bar {
   display: flex;
   flex-wrap: wrap;
@@ -667,6 +674,14 @@ button.kpi-card.kpi-sell::before {
 
 .login-hero-inner {
   width: min(440px, 100%);
+}
+
+.login-version {
+  margin: -0.35rem 0 0.85rem;
+  font-size: 0.95rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  color: color-mix(in srgb, var(--accent-2) 80%, white);
 }
 
 .login-brand {

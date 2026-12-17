@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useRouter } from "next/navigation";
 import { formatRelativeAsOf } from "@/lib/relative-time";
+import { dashboardVersionLabel } from "@/lib/dashboard-version";
 import {
   defaultPrefs,
   loadPrefs,
@@ -655,6 +656,9 @@ export function DashboardClient() {
         <header className="dash-header">
           <div className="dash-brand">
             <strong className="brand-mark">ai-stock</strong>
+            <span className="pill version-pill" title="대시보드 UI 버전">
+              {dashboardVersionLabel()}
+            </span>
             <span className="pill">{botLabel}</span>
             <span className="pill tabular hide-mobile">
               MEM {mem.mem_available_mb ?? "-"}/{mem.mem_total_mb ?? "-"} MB

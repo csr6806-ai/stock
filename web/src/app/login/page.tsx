@@ -2,6 +2,7 @@
 
 import { FormEvent, useState } from "react";
 import { useRouter } from "next/navigation";
+import { dashboardVersionLabel } from "@/lib/dashboard-version";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -36,6 +37,9 @@ export default function LoginPage() {
     <main className="login-hero">
       <div className="login-hero-inner">
         <h1 className="login-brand">ai-stock</h1>
+        <p className="login-version" aria-label="대시보드 UI 버전">
+          {dashboardVersionLabel()}
+        </p>
         <p className="login-lead">실시간 매매 모니터 · 복기 · 운영 상태를 한 화면에서.</p>
         <form className="login-form" onSubmit={onSubmit}>
           <label className="muted" htmlFor="password">

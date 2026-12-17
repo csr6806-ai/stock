@@ -46,6 +46,9 @@ npm run sync:vercel-env  # .env.local → Vercel env
 # Vercel 대시보드에서 Redeploy
 ```
 
+`main` 머지 후 **Vercel Production이 자동 배포**합니다. 웹 UI 변경은 텔레그램 `restart` / Oracle 봇 재기동이 필요 없습니다(봇·매매 프로세스와 별개).  
+헤더·로그인에 표시되는 UI 버전은 `web/src/lib/dashboard-version.ts` 의 `DASHBOARD_UI_VERSION`(현재 `v1.0`)이며, 대시보드 팩/핫픽스마다 minor를 올립니다.
+
 Production URL 을 `NEXT_PUBLIC_SITE_URL` 에 넣고 다시 `sync:vercel-env` → Redeploy.
 
 커스텀 도메인: Vercel → Domains → DNS(CNAME/A) 연결 후 동일하게 `NEXT_PUBLIC_SITE_URL` 갱신.
