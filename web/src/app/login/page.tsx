@@ -33,15 +33,13 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="shell" style={{ maxWidth: 420, paddingTop: "12vh" }}>
-      <div className="card">
-        <h1 style={{ margin: "0 0 0.35rem", fontSize: "1.35rem" }}>ai-stock</h1>
-        <p className="muted" style={{ marginTop: 0 }}>
-          관리자 비밀번호로 대시보드에 접속합니다.
-        </p>
-        <form onSubmit={onSubmit} style={{ display: "grid", gap: "0.75rem" }}>
+    <main className="login-hero">
+      <div className="login-hero-inner">
+        <h1 className="login-brand">ai-stock</h1>
+        <p className="login-lead">실시간 매매 모니터 · 복기 · 운영 상태를 한 화면에서.</p>
+        <form className="login-form" onSubmit={onSubmit}>
           <label className="muted" htmlFor="password">
-            비밀번호
+            관리자 비밀번호
           </label>
           <input
             id="password"
@@ -53,7 +51,7 @@ export default function LoginPage() {
           />
           {error ? <p className="warn">{error}</p> : null}
           <button className="btn primary" type="submit" disabled={loading}>
-            {loading ? "확인 중…" : "로그인"}
+            {loading ? "확인 중…" : "대시보드 입장"}
           </button>
         </form>
       </div>
