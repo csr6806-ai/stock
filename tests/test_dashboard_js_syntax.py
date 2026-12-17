@@ -218,6 +218,24 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_v17_controls_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        login = (INDEX.parent / "login.html").read_text(encoding="utf-8")
+        for needle in (
+            "#errBannerRetry",
+            "#posBody tr:focus-within",
+            "#analyticsDays .pill-accent-on",
+            ".drawer-panel::before",
+            "e.key==='d'",
+            "검색 초기화",
+            "e.key==='a'",
+            "e.key==='g'",
+            "e.key==='s'",
+        ):
+            self.assertIn(needle, html, needle)
+        self.assertIn("login-version-chip", login)
+        self.assertIn("letter-spacing", login)
+
 
 if __name__ == "__main__":
     unittest.main()
