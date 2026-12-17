@@ -7,7 +7,7 @@
   (`scripts/cloud_update.sh` 가 `dashboard/` 변경 시 `ai-stock-dashboard` 재시작)
 """
 
-DASHBOARD_UI_VERSION = "1.2"
+DASHBOARD_UI_VERSION = "1.3"
 
 
 def dashboard_version_label(version: str = DASHBOARD_UI_VERSION) -> str:

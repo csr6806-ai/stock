@@ -1,0 +1,37 @@
+"""Ensure FastAPI dashboard inline JS parses (node --check).
+python -m pytest tests/test_dashboard_js_syntax.py -q
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+INDEX = ROOT / "dashboard" / "templates" / "index.html"
+
+
+class DashboardJsSyntaxTest(unittest.TestCase):
+    def test_inline_script_parses(self) -> None:
+        if not shutil.which("node"):
+            self.skipTest("node not installed")
+        html = INDEX.read_text(encoding="utf-8")
+        m = re.search(r"<script>\s*(.*?)\s*</script>\s*</body>", html, re.S)
+        self.assertIsNotNone(m, "inline script not found")
+        js = m.group(1)
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
+            f.write(js)
+            path = f.name
+        try:
+            r = subprocess.run(["node", "--check", path], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        finally:
+            Path(path).unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
