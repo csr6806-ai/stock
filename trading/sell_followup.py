@@ -6,15 +6,71 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
 
 from telegram.tel_send import send_message
 from utils.settings import get_sell_followup_settings
 
 _tracked_lock = threading.Lock()
 _tracked_ord: set[str] = set()
+_OUTCOME_PATH = Path(__file__).resolve().parent.parent / "logs" / "review" / "sell_followup_outcomes.jsonl"
+
+
+def record_sell_followup_outcome(
+    *,
+    status: str,
+    code: str = "",
+    name: str = "",
+    action: str = "",
+    qty: int = 0,
+    steps: int = 0,
+    detail: str = "",
+) -> None:
+    """매도 미체결 재주문 판정 append (사후 복기용)."""
+    row = {
+        "at": datetime.now().isoformat(timespec="seconds"),
+        "date": f"{datetime.now():%Y-%m-%d}",
+        "side": "sell",
+        "status": status,  # filled|reordered|reorder_failed|exhausted|session_end
+        "action": str(action or status),
+        "code": str(code or ""),
+        "name": str(name or ""),
+        "qty": int(qty or 0),
+        "steps": int(steps or 0),
+        "detail": str(detail or "")[:240],
+    }
+    try:
+        _OUTCOME_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with _OUTCOME_PATH.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        print(f"[sell_followup] outcome log: {exc}", flush=True)
+
+
+def load_sell_followup_outcomes(*, days: int = 7, max_items: int = 300) -> list[dict]:
+    if not _OUTCOME_PATH.is_file():
+        return []
+    since = (datetime.now() - timedelta(days=max(1, days))).strftime("%Y-%m-%d")
+    out: list[dict] = []
+    try:
+        for line in _OUTCOME_PATH.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("date") or "") < since:
+                continue
+            out.append(row)
+    except OSError:
+        return []
+    return out[-max_items:]
 
 
 @dataclass
@@ -141,6 +197,15 @@ def _run_job(job: SellFollowupJob) -> None:
 
         session = current_session()
         if session is None:
+            record_sell_followup_outcome(
+                status="session_end",
+                code=job.stk_cd,
+                name=job.stk_nm,
+                action="SESSION_END",
+                qty=job.ord_qty,
+                steps=steps,
+                detail=f"#{job.ord_no} 장종료 감시종료",
+            )
             _notify(f"{label} #{job.ord_no} 장 종료 — 미체결 매도 감시 종료 (주문 유지)")
             return
         if not session.continuous:
@@ -149,6 +214,15 @@ def _run_job(job: SellFollowupJob) -> None:
         rows = _fetch_oso(job.host)
         row = _find_row(rows, job.ord_no, job.stk_cd)
         if row is None:
+            record_sell_followup_outcome(
+                status="filled",
+                code=job.stk_cd,
+                name=job.stk_nm,
+                action="FILLED",
+                qty=job.ord_qty,
+                steps=steps,
+                detail=f"#{job.ord_no} 체결·소멸",
+            )
             _notify(f"{label} #{job.ord_no} 체결(또는 소멸)로 판단 — 감시 종료")
             with _tracked_lock:
                 _tracked_ord.discard(key)
@@ -156,6 +230,15 @@ def _run_job(job: SellFollowupJob) -> None:
 
         remain = _parse_int(row.get("oso_qty", "0"))
         if remain <= 0:
+            record_sell_followup_outcome(
+                status="filled",
+                code=job.stk_cd,
+                name=job.stk_nm,
+                action="FILLED",
+                qty=job.ord_qty,
+                steps=steps,
+                detail=f"#{job.ord_no} 잔량 0",
+            )
             with _tracked_lock:
                 _tracked_ord.discard(key)
             return
@@ -166,10 +249,28 @@ def _run_job(job: SellFollowupJob) -> None:
         time.sleep(0.4)
         new_no = _place_aggressive_sell(job.host, job.stk_cd, remain, strategy=job.strategy)
         if not new_no:
+            record_sell_followup_outcome(
+                status="reorder_failed",
+                code=job.stk_cd,
+                name=job.stk_nm,
+                action="REORDER_FAILED",
+                qty=remain,
+                steps=steps,
+                detail=f"#{job.ord_no} 재주문 실패",
+            )
             _notify(f"{label} 미체결 {remain}주 재주문 실패 — 수동 확인 필요")
             with _tracked_lock:
                 _tracked_ord.discard(key)
             return
+        record_sell_followup_outcome(
+            status="reordered",
+            code=job.stk_cd,
+            name=job.stk_nm,
+            action="REORDER",
+            qty=remain,
+            steps=steps,
+            detail=f"#{job.ord_no}→#{new_no} 최유리·SOR",
+        )
         _notify(
             f"{label} {sec:.0f}초 미체결 → 취소 후 최유리·SOR 재주문 #{new_no} ({remain}주, {steps}/{max_steps})"
         )
@@ -179,6 +280,15 @@ def _run_job(job: SellFollowupJob) -> None:
         with _tracked_lock:
             _tracked_ord.add(key)
 
+    record_sell_followup_outcome(
+        status="exhausted",
+        code=job.stk_cd,
+        name=job.stk_nm,
+        action="MAX_STEPS",
+        qty=job.ord_qty,
+        steps=max_steps,
+        detail=f"재주문 한도 초과 #{job.ord_no}",
+    )
     _notify(f"{label} 미체결 재주문 한도({max_steps}) 초과 — 남은 주문 #{job.ord_no} 확인")
 
 

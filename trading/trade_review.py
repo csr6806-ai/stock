@@ -29,6 +29,7 @@
   [주포 수급 복기] : 청산 건마다 ka10059 일별 수급으로 smart_money_tracker 주포를 재구성 (attach_smart_money).
                      주포평단괴리 = 진입가 ÷ 진입 전날까지 60거래일 주포 평단가(순매수일 VWAP) − 1 (체결 시점에 알 수 있던 값만)
                      보유중수급   = 진입일~청산일 주포 순매수 수량 누적 → 유지(≥0) / 감소 / 이탈(순매도 ≥ 진입 전 누적 × 30%)
+  [미체결 추격·재주문 복기] : buy_followup / sell_followup 영속 로그(jsonl) — 추격 가드 취소·정정·매도 재주문 집계.
   진입을 찾으려고 복기 기간보다 ENTRY_LOOKBACK_DAYS 일 앞의 체결까지 읽는다.
 """
 
@@ -1055,6 +1056,136 @@ def format_deferred_sell_review_block(
     return lines
 
 
+def summarize_buy_followup_outcomes(
+    records: list[dict] | None = None,
+    *,
+    days: int = 1,
+) -> dict:
+    """매수 미체결 추격정정 판정 집계."""
+    from trading.buy_followup import load_buy_followup_outcomes
+
+    rows = list(records) if records is not None else load_buy_followup_outcomes(days=days)
+
+    def _count(*statuses: str) -> int:
+        return sum(1 for r in rows if str(r.get("status") or "") in statuses)
+
+    amended = [r for r in rows if str(r.get("status") or "") == "amended"]
+    cancelled = _count(
+        "cancelled_stale", "cancelled_rr", "cancelled_vwap", "cancelled_safety", "cancelled"
+    )
+    chase_vals = []
+    rr_vals = []
+    for r in amended:
+        try:
+            if r.get("chase_pct") is not None:
+                chase_vals.append(float(r["chase_pct"]))
+        except (TypeError, ValueError):
+            pass
+        try:
+            if r.get("effective_rr") is not None:
+                rr_vals.append(float(r["effective_rr"]))
+        except (TypeError, ValueError):
+            pass
+    blocked = 0.0
+    for r in rows:
+        try:
+            blocked += float(r.get("blocked_notional") or 0)
+        except (TypeError, ValueError):
+            pass
+    return {
+        "total": len(rows),
+        "amended": len(amended),
+        "cancelled": cancelled,
+        "cancelled_stale": _count("cancelled_stale"),
+        "cancelled_rr": _count("cancelled_rr"),
+        "cancelled_vwap": _count("cancelled_vwap"),
+        "cancelled_safety": _count("cancelled_safety"),
+        "filled": _count("filled"),
+        "exhausted": _count("exhausted"),
+        "avg_chase_pct": round(sum(chase_vals) / len(chase_vals), 2) if chase_vals else None,
+        "avg_rr": round(sum(rr_vals) / len(rr_vals), 2) if rr_vals else None,
+        "blocked_notional": round(blocked, 0),
+        "records": rows,
+    }
+
+
+def summarize_sell_followup_outcomes(
+    records: list[dict] | None = None,
+    *,
+    days: int = 1,
+) -> dict:
+    """매도 미체결 재주문 판정 집계."""
+    from trading.sell_followup import load_sell_followup_outcomes
+
+    rows = list(records) if records is not None else load_sell_followup_outcomes(days=days)
+
+    def _count(status: str) -> int:
+        return sum(1 for r in rows if str(r.get("status") or "") == status)
+
+    return {
+        "total": len(rows),
+        "filled": _count("filled"),
+        "reordered": _count("reordered"),
+        "reorder_failed": _count("reorder_failed"),
+        "exhausted": _count("exhausted"),
+        "session_end": _count("session_end"),
+        "records": rows,
+    }
+
+
+def format_followup_review_block(
+    *,
+    days: int = 1,
+    buy_summary: dict | None = None,
+    sell_summary: dict | None = None,
+) -> list[str]:
+    """[미체결 추격·재주문 복기] — 매수 추격가드 + 매도 재주문. 이벤트 0이면 빈 리스트."""
+    buy = buy_summary if buy_summary is not None else summarize_buy_followup_outcomes(days=days)
+    sell = sell_summary if sell_summary is not None else summarize_sell_followup_outcomes(days=days)
+    if int(buy.get("total") or 0) <= 0 and int(sell.get("total") or 0) <= 0:
+        return []
+    lines = [
+        "====================",
+        "[1] 미체결 추격·재주문 복기",
+    ]
+    if int(buy.get("total") or 0) > 0:
+        avg_chase = buy.get("avg_chase_pct")
+        avg_rr = buy.get("avg_rr")
+        chase_bit = f", 평균 추격 {avg_chase:+.2f}%" if avg_chase is not None else ""
+        rr_bit = f", 평균 R:R {avg_rr:.2f}" if avg_rr is not None else ""
+        lines += [
+            (
+                f"* 매수 추격: {buy['total']}건 "
+                f"(정정 {buy['amended']} / 가드취소 {buy['cancelled']} / 체결 {buy['filled']})"
+            ),
+            (
+                f"- 가드취소 상세: R:R {buy['cancelled_rr']} · 노후화 {buy['cancelled_stale']}"
+                f" · VWAP {buy['cancelled_vwap']} · VI {buy['cancelled_safety']}"
+                f"{chase_bit}{rr_bit}"
+            ),
+        ]
+        if buy.get("blocked_notional"):
+            lines.append(f"- 차단 추격 명목: {int(buy['blocked_notional']):,}원")
+    if int(sell.get("total") or 0) > 0:
+        lines += [
+            (
+                f"* 매도 재주문: {sell['total']}건 "
+                f"(체결 {sell['filled']} / 재주문 {sell['reordered']}"
+                f" / 실패 {sell['reorder_failed']} / 한도초과 {sell['exhausted']})"
+            ),
+        ]
+    tips = []
+    if buy.get("cancelled"):
+        tips.append(f"매수 고점추격 {buy['cancelled']}건 차단")
+    if sell.get("reordered"):
+        tips.append(f"매도 미체결 {sell['reordered']}건 재주문")
+    if sell.get("reorder_failed"):
+        tips.append("매도 재주문 실패 — 수동 확인")
+    lines.append("> 요약: " + (", ".join(tips) if tips else "미체결 followup 집계"))
+    lines.append("====================")
+    return lines
+
+
 def format_mfe_mae_block(review: TradeReview) -> list[str]:
     """장마감 청산 효율 및 MFE/MAE 복기 (이모지 없음)."""
     from trading.report_format import SEP
@@ -1466,6 +1597,7 @@ def format_review_report(review: TradeReview, signals: list[dict], *, returns_no
 
     days = (review.end - review.start).days + 1
     defer_block = format_deferred_sell_review_block(days=max(1, days))
+    followup_block = format_followup_review_block(days=max(1, days))
     lines = [
         *format_mfe_mae_block(review),
         "",
@@ -1476,6 +1608,8 @@ def format_review_report(review: TradeReview, signals: list[dict], *, returns_no
     ]
     if defer_block:
         lines += [*defer_block, ""]
+    if followup_block:
+        lines += [*followup_block, ""]
     lines += section_title(2, f"매매 복기 (최근 {days}일 · {mode_label_from_tag(review.mode_tag)})")
     stats = trip_stats(review.trips)
     lines.append(

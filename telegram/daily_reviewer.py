@@ -367,22 +367,25 @@ def format_briefing(b: Briefing, now: datetime | None = None) -> list[str]:
     now = now or datetime.now()
     head = section_title(1, f"AI-Stock 데일리 시스템 브리핑 ({now:%m/%d %H:%M})")
     defer_lines: list[str] = []
+    followup_lines: list[str] = []
     try:
-        from trading.trade_review import format_deferred_sell_review_block
+        from trading.trade_review import format_deferred_sell_review_block, format_followup_review_block
 
         defer_lines = format_deferred_sell_review_block(days=1)
+        followup_lines = format_followup_review_block(days=1)
     except Exception as exc:
-        print(f"{LOG} deferred review: {exc}", flush=True)
+        print(f"{LOG} deferred/followup review: {exc}", flush=True)
+    review_extra = (*(defer_lines + [SEP] if defer_lines else []), *(followup_lines + [SEP] if followup_lines else []))
     if b.skipped:
         skip_parts = [*head]
-        if defer_lines:
-            skip_parts += defer_lines + [SEP]
+        if review_extra:
+            skip_parts += list(review_extra)
         skip_parts += [f"* SKIP — {b.skipped}", f"> {b.evidence}" if b.evidence else "> 현황 수집 전 실패"]
         return ["\n".join(skip_parts)]
     d = b.data
     body = [
         *head,
-        *(defer_lines + [SEP] if defer_lines else []),
+        *review_extra,
         "[매매 복기 고도화 제안]",
         f"* 주제: {d['review_topic']}",
         "* 다면 검토",
