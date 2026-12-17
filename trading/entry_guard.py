@@ -26,6 +26,8 @@
 심각 차단: 시간·Panic·Bear 한도·호가 스프레드·장 초반 한도·실손실 재진입·상한가·
 계획 실현불가(목표가≤현재가·상한가 초과)·실질RR < rr_hard_min·당일 급등 chase_hard_pct 이상·
 자본잠식(PBR<0)·심각 적자(ROE≤−10 & PER≤0)·초소형주·신용과열(≥hard_credit_ratio_pct).
+ATR 목표폭 소폭 초과(기본 ≤+3%p, 또는 ≤+10%p 이면서 실질RR≥min_rr)는 자동 경로에서 ½배정 soft
+(그 이상은 하드 차단 유지). 목표가≤현재가·상한가 초과는 soft 불가.
 조회는 됐지만 필드가 빈 항목(모의투자 체결강도·호가·재무 미제공 등)은 '확인 불가'로 표시만 하고 통과시킨다.
 분봉·체결강도·호가·재무/신용 조회 실패는 자동 경로에서 fail-open.
 """
@@ -430,6 +432,9 @@ class RRLevelReport:
     target_pct: float = 0.0
     stop_pct: float = 0.0
     atr_cap_pct: float | None = None
+    # True: 방향·상한가는 OK 인데 ATR×N 목표폭만 초과 → 자동 soft 후보
+    atr_overshoot_only: bool = False
+    atr_overshoot_pct: float = 0.0  # target_pct - atr_cap_pct (양수면 초과)
     max_entry_for_rr: int = 0
     target_for_rr: int = 0
     target_for_rr_pct: float = 0.0
@@ -595,23 +600,30 @@ def analyze_rr_levels(
     report.target_pct = (t / p - 1.0) * 100.0
     report.stop_pct = (s / p - 1.0) * 100.0
 
-    # 도달 가능성
+    # 도달 가능성 (방향·상한가 = hard, ATR 목표폭 = soft 후보 가능)
     reasons: list[str] = []
-    ok_target = t > p
-    if not ok_target:
+    direction_ok = t > p
+    if not direction_ok:
         reasons.append("목표가 ≤ 현재가")
     upper = int(upper_limit or 0)
+    upper_ok = True
     if upper > 0 and t > upper:
-        ok_target = False
+        upper_ok = False
         reasons.append(f"목표가 {t:,} > 상한가 {upper:,}")
     atr_cap = None
+    atr_ok = True
     if report.atr_pct is not None and atr_mult > 0:
         atr_cap = report.atr_pct * atr_mult
         report.atr_cap_pct = atr_cap
         if report.target_pct > atr_cap + 1e-9:
-            ok_target = False
-            reasons.append(f"목표폭 {report.target_pct:+.1f}% > ATR×{atr_mult:g} 상한 {atr_cap:+.1f}%")
-    report.feasible = ok_target and p > s
+            atr_ok = False
+            report.atr_overshoot_pct = report.target_pct - atr_cap
+            reasons.append(
+                f"목표폭 {report.target_pct:+.1f}% > ATR×{atr_mult:g} 상한 {atr_cap:+.1f}%"
+            )
+    hard_ok = direction_ok and upper_ok and p > s
+    report.atr_overshoot_only = hard_ok and not atr_ok
+    report.feasible = hard_ok and atr_ok
     if report.feasible:
         if atr_cap is not None:
             report.feasible_note = f"OK (목표폭 {report.target_pct:+.1f}% <= ATR {atr_mult:g}배 상한 {atr_cap:+.1f}%)"
@@ -699,6 +711,31 @@ def format_rr_detail(report: RRLevelReport) -> str:
     return "\n".join(lines)
 
 
+def _atr_overshoot_softable(report: RRLevelReport, cfg: dict, *, min_rr: float) -> bool:
+    """ATR 목표폭만 소폭 초과일 때 자동 soft 허용 여부.
+
+    - soft_slack(기본 3%p) 이내: 허용
+    - soft_slack ~ hard_slack(기본 10%p): 실질RR ≥ min_rr 이면 허용
+    - hard_slack 초과: 거부 (허황 목표 하드 차단)
+    """
+    if not report.atr_overshoot_only:
+        return False
+    try:
+        soft_slack = max(0.0, float(cfg.get("rr_atr_soft_slack_pct", 3.0)))
+    except (TypeError, ValueError):
+        soft_slack = 3.0
+    try:
+        hard_slack = max(soft_slack, float(cfg.get("rr_atr_hard_slack_pct", 10.0)))
+    except (TypeError, ValueError):
+        hard_slack = max(soft_slack, 10.0)
+    overshoot = float(report.atr_overshoot_pct or 0.0)
+    if overshoot <= soft_slack + 1e-9:
+        return True
+    if overshoot > hard_slack + 1e-9:
+        return False
+    return report.net_rr + 1e-9 >= float(min_rr)
+
+
 def check_plan(
     plan: dict | None,
     price: int,
@@ -748,8 +785,32 @@ def check_plan(
         report.summary = f"실질 손익비 {report.net_rr:.2f} ≥ {min_rr:g} · 실현 가능성 충족"
         return GuardCheck("plan", "계획", True, detail, rr_report=report)
 
-    # 실현 가능성 실패는 무조건 차단
+    # 실현 가능성 실패
     if not report.feasible:
+        # ATR 목표폭만 소폭 초과 + 자동 경로 → ½배정 soft (방향·상한 실패는 계속 하드)
+        atr_soft = (
+            auto_soften
+            and prem_ok
+            and report.net_rr + 1e-9 >= rr_hard
+            and _atr_overshoot_softable(report, cfg, min_rr=min_rr)
+        )
+        if atr_soft:
+            over = report.atr_overshoot_pct
+            cap = report.atr_cap_pct
+            report.verdict = "soft"
+            report.summary = (
+                f"ATR 목표폭 +{over:.1f}%p 초과완화"
+                f"(상한 {cap:+.1f}% · 목표 {report.target_pct:+.1f}%) → ½배정"
+            )
+            return GuardCheck(
+                "plan",
+                "계획",
+                True,
+                f"{detail} · 자동완화(ATR 소폭 초과 +{over:.1f}%p → ½배정)",
+                soft=True,
+                rr_report=report,
+                tag="NEAR_MISS_ATR",
+            )
         report.verdict = "block"
         report.summary = report.feasible_note or "실현 가능성 미충족"
         return GuardCheck("plan", "계획", False, detail, rr_report=report, severe=True)

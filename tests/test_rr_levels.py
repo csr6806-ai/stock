@@ -97,8 +97,42 @@ class CheckPlanStrictTest(unittest.TestCase):
 
     def test_infeasible_always_blocks_even_if_not_strict(self) -> None:
         cfg = {**CFG, "rr_strict": False}
-        plan = {"entry": 50000, "stop": 48000, "target": 60000}  # +20% vs atr cap
+        plan = {"entry": 50000, "stop": 48000, "target": 60000}  # +20% vs atr cap 8%
         chk = check_plan(plan, 50000, cfg, atr_pct=2.0)
+        self.assertFalse(chk.ok)
+
+    def test_atr_soft_slack_auto_half(self) -> None:
+        """LG엔솔류: 목표 +19.9% vs ATR×4=18% (+1.9%p) → 자동 ½ soft."""
+        cfg = {
+            **CFG,
+            "auto_soften": True,
+            "rr_hard_min": 0.8,
+            "rr_atr_soft_slack_pct": 3.0,
+            "rr_atr_hard_slack_pct": 10.0,
+            "rr_cost_buffer_pct": 0.3,
+        }
+        # 361000 / 345500 / 433000 · atr≈4.5 → 4*4.5=18, target≈19.9
+        plan = {"entry": 362000, "stop": 345500, "target": 433000}
+        chk = check_plan(
+            plan, 361000, cfg, atr_pct=4.5, auto=True, code="373220", name="LG에너지솔루션"
+        )
+        self.assertTrue(chk.ok)
+        self.assertTrue(chk.soft)
+        self.assertEqual(chk.tag, "NEAR_MISS_ATR")
+        self.assertIn("ATR", chk.detail)
+
+    def test_atr_hard_overshoot_still_blocks_auto(self) -> None:
+        """ATR 상한 대비 +10%p 초과는 자동이어도 하드 차단."""
+        cfg = {**CFG, "auto_soften": True, "rr_hard_min": 0.8}
+        plan = {"entry": 50000, "stop": 48000, "target": 60000}  # +20% vs cap 8%
+        chk = check_plan(plan, 50000, cfg, atr_pct=2.0, auto=True)
+        self.assertFalse(chk.ok)
+        self.assertTrue(chk.severe)
+
+    def test_atr_overshoot_manual_still_blocks(self) -> None:
+        cfg = {**CFG, "auto_soften": True}
+        plan = {"entry": 362000, "stop": 345500, "target": 433000}
+        chk = check_plan(plan, 361000, cfg, atr_pct=4.5, auto=False)
         self.assertFalse(chk.ok)
 
     def test_format_rr_detail_shape(self) -> None:

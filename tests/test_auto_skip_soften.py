@@ -61,6 +61,14 @@ class AutoPlanSoftenTest(unittest.TestCase):
         self.assertFalse(chk.ok)
         self.assertTrue(chk.severe)
 
+    def test_auto_atr_near_miss_soft(self) -> None:
+        cfg = {**CFG, "rr_atr_soft_slack_pct": 3.0, "rr_atr_hard_slack_pct": 10.0}
+        plan = {"entry": 362000, "stop": 345500, "target": 433000}
+        chk = check_plan(plan, 361000, cfg, atr_pct=4.5, auto=True, code="373220", name="LG엔솔")
+        self.assertTrue(chk.ok)
+        self.assertTrue(chk.soft)
+        self.assertEqual(getattr(chk, "tag", ""), "NEAR_MISS_ATR")
+
     def test_manual_strict_still_blocks_near_miss(self) -> None:
         plan = {"entry": 50000, "stop": 47500, "target": 54500}
         chk = check_plan(plan, 50000, CFG, atr_pct=5.0, auto=False)
