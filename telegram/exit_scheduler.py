@@ -10,6 +10,7 @@
                                                    (기본 둘 다 anal · 삼증 08:15·16:00·18:00 · 한투 08:30·17:00·19:00·20:00)
   watch_real_log.eod_digest_time(기본 15:40)      : 당일 snapshots·pulse·advisor EOD 다이제스트 TG
   deferred_sells (장 개시 1회)                    : 장외 watch/auto sell 유예 → 잔고 재검증 후 y/n 승인 대기
+  resume_monitors (장 개시 1회)                   : 야간 기동 시 생략한 자동청산·분할매매 감시 재개
   git_sync.time(기본 00:00, 주말 포함 매일)        : GitHub 자동 업로드 (utils/git_sync.py) — 변경 있을 때만 커밋·푸시·알림
   elevate_cycle(기본 OFF, interval 10분)           : 고도화 승인 사이클 — 제안 후 y 승인 시 Gemini 패치 (telegram/elevate_*.py)
 매도 진단·성과 갱신은 로그인 세션이 없거나 장 시간(mkhr)이 아니면 그 회차는 건너뛴다.
@@ -306,6 +307,29 @@ def _loop() -> None:
                     ).start()
         except Exception as exc:
             print(f"[exit_scheduler] defer sell: {exc}", flush=True)
+        # 장 개시 1회: 야간 기동 때 생략한 자동청산·분할매매 감시 재개
+        try:
+            from utils.market_hours import is_market_open
+
+            resume_key = f"{today} resume-monitors"
+            if weekday and is_market_open() and resume_key not in _done:
+                _done.add(resume_key)
+
+                def _resume_monitors() -> None:
+                    from trading.auto_stop import resume_auto_stops
+                    from trading.fractional_manager import manager as fractional
+
+                    for msg in (resume_auto_stops(), fractional.resume()):
+                        if msg:
+                            send_message(msg)
+
+                threading.Thread(
+                    target=_resume_monitors,
+                    name="exit-resume-monitors",
+                    daemon=True,
+                ).start()
+        except Exception as exc:
+            print(f"[exit_scheduler] resume monitors: {exc}", flush=True)
         try:
             from telegram.elevate_scheduler import tick as elevate_tick
 
