@@ -5,17 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ai-stock 대시보드 {{ ui_version_label }}</title>
   <script src="https://cdn.tailwindcss.com"></script>
-
-  <div id="helpOverlay" class="help-bg hidden" role="dialog" aria-modal="true" aria-label="단축키 도움말">
-    <div class="help-panel" onclick="event.stopPropagation()">
-      <div class="flex justify-between items-center mb-3"><h2 class="font-semibold">단축키</h2><button id="closeHelpBtn" type="button" class="px-2 py-1 rounded-lg border border-slate-600 min-h-11">닫기</button></div>
-      <ul class="text-sm space-y-1.5 tabular">
-        <li><kbd>1</kbd> 개요 · <kbd>2</kbd> 복기 · <kbd>3</kbd> 분석 · <kbd>c</kbd> 카테고리</li>
-        <li><kbd>r</kbd> 새로고침 · <kbd>Shift+R</kbd> 강제 · <kbd>p</kbd> SSE · <kbd>f</kbd> 동결</li>
-        <li><kbd>/</kbd> 검색 · <kbd>?</kbd> 도움말 · <kbd>Esc</kbd> 닫기</li>
-      </ul>
-    </div>
-  </div>
   <script>tailwind.config = { darkMode: 'class' };</script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <style>
@@ -39,7 +28,8 @@
     .feed-compact details{padding:.35rem!important}.feed-compact .mono-feed{font-size:11px}
     .skeleton{height:.7rem;border-radius:6px;margin:.35rem 0;background:linear-gradient(90deg,#1e293b,#334155,#1e293b);background-size:200% 100%;animation:sk 1.2s ease-in-out infinite}.skeleton.short{width:62%}
     @keyframes sk{0%{background-position:100% 0}100%{background-position:-100% 0}}
-    .drawer-bg{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.45);display:flex;justify-content:flex-end}
+    .drawer-bg{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.45);display:none;justify-content:flex-end}
+    .drawer-bg.is-open{display:flex}
     .drawer-panel{width:min(420px,100%);height:100%;overflow:auto;background:#0f172a;color:#e2e8f0;border-left:1px solid #334155;padding:1rem}
     html:not(.dark) .drawer-panel{background:#fff;color:#0f172a;border-color:#cbd5e1}
     .bottom-tabs{display:none}
@@ -81,7 +71,8 @@
     .feed-new { box-shadow: inset 3px 0 0 var(--accent-2); background:color-mix(in srgb, var(--accent-2) 8%, transparent); }
     .new-badge { font-size:10px; padding:.05rem .35rem; border-radius:999px; background:var(--accent); color:#fff; margin-left:.35rem; vertical-align:middle; }
     .stale-chip { color:#fbbf24; font-weight:600; }
-    .help-bg { position:fixed; inset:0; z-index:70; background:rgba(0,0,0,.5); display:flex; align-items:center; justify-content:center; padding:1rem; }
+    .help-bg { position:fixed; inset:0; z-index:70; background:rgba(0,0,0,.5); display:none; align-items:center; justify-content:center; padding:1rem; }
+    .help-bg.is-open { display:flex; }
     .help-panel { width:min(420px,100%); border-radius:14px; border:1px solid #334155; background:#0f172a; color:#e2e8f0; padding:1rem; }
     html:not(.dark) .help-panel { background:#fff; color:#0f172a; border-color:#cbd5e1; }
     button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visible, .tab-btn:focus-visible {
@@ -297,7 +288,17 @@
   </div>
   <div id="toastHost"></div>
   <button id="scrollTopFab" type="button" class="fab-top" aria-label="맨 위로" aria-hidden="true">↑</button>
-  <div id="briefDrawer" class="drawer-bg hidden" role="presentation">
+  <div id="helpOverlay" class="help-bg" role="dialog" aria-modal="true" aria-label="단축키 도움말" hidden>
+    <div class="help-panel" onclick="event.stopPropagation()">
+      <div class="flex justify-between items-center mb-3"><h2 class="font-semibold">단축키</h2><button id="closeHelpBtn" type="button" class="px-2 py-1 rounded-lg border border-slate-600 min-h-11">닫기</button></div>
+      <ul class="text-sm space-y-1.5 tabular">
+        <li><kbd>1</kbd> 개요 · <kbd>2</kbd> 복기 · <kbd>3</kbd> 분석 · <kbd>c</kbd> 카테고리</li>
+        <li><kbd>r</kbd> 새로고침 · <kbd>Shift+R</kbd> 강제 · <kbd>p</kbd> SSE · <kbd>f</kbd> 동결</li>
+        <li><kbd>/</kbd> 검색 · <kbd>?</kbd> 도움말 · <kbd>Esc</kbd> 닫기</li>
+      </ul>
+    </div>
+  </div>
+  <div id="briefDrawer" class="drawer-bg" role="presentation" hidden>
     <aside class="drawer-panel" role="dialog" aria-modal="true" aria-label="브리핑 상세" onclick="event.stopPropagation()">
       <div class="flex justify-between items-center mb-3"><h2 class="font-semibold">최근 브리핑</h2><button id="closeBriefBtn" type="button" class="px-2 py-1 rounded-lg border border-slate-600 min-h-11 min-w-11">닫기</button></div>
       <pre id="briefBody" class="mono-feed mb-4">-</pre>
@@ -357,8 +358,8 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     function showErrBanner(msg){ const b=document.getElementById('errBanner'); const t=document.getElementById('errBannerText'); if(t) t.textContent='연결 오류: '+msg; if(b) b.classList.add('show'); }
     function hideErrBanner(){ const b=document.getElementById('errBanner'); if(b){ b.classList.remove('show','soft'); } const r=document.getElementById('errBannerRetry'); if(r && r.textContent==='동결 해제') r.textContent='재시도'; }
     function flashKpi(el){ if(!el) return; el.classList.remove('kpi-flash'); void el.offsetWidth; el.classList.add('kpi-flash'); }
-    function openHelp(){ document.getElementById('helpOverlay').classList.remove('hidden'); }
-    function closeHelp(){ document.getElementById('helpOverlay').classList.add('hidden'); }
+    function openHelp(){ const el=document.getElementById('helpOverlay'); if(!el) return; el.classList.add('is-open'); el.hidden=false; }
+    function closeHelp(){ const el=document.getElementById('helpOverlay'); if(!el) return; el.classList.remove('is-open'); el.hidden=true; }
     function paintFreeze(){ const b=document.getElementById('freezeBtn'); if(b){ b.textContent=frozen?'동결ON':'동결'; b.classList.toggle('btn-active', frozen); } }
     function setFrozen(v){ frozen=!!v; paintFreeze(); savePrefs(); if(frozen){ if(es){ es.close(); es=null; } if(pollTimer){ clearInterval(pollTimer); pollTimer=null; } showFreezeBanner(); } else { hideErrBanner(); connectSSE(); restartPollTimer(); updateHealth(); } }
     function showFreezeBanner(){ const b=document.getElementById('errBanner'); const t=document.getElementById('errBannerText'); if(t) t.textContent='동결 중 — 자동 갱신이 멈춰 있습니다.'; if(b){ b.classList.add('show','soft'); } const r=document.getElementById('errBannerRetry'); if(r) r.textContent='동결 해제'; }
@@ -620,8 +621,8 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     }
 
     function connectSSE(){ if(es){ es.close(); es=null; } if(frozen) return; if(!document.getElementById('sseToggle').checked) return; es=new EventSource('/api/events/stream'); es.addEventListener('events',()=>{ if(frozen) return; loadEvents(); loadOverview(); }); es.onerror=()=>{ showErrBanner('SSE 연결 오류'); }; savePrefs(); }
-    function openBrief(){ document.getElementById('briefDrawer').classList.remove('hidden'); }
-    function closeBrief(){ document.getElementById('briefDrawer').classList.add('hidden'); }
+    function openBrief(){ const el=document.getElementById('briefDrawer'); if(!el) return; el.classList.add('is-open'); el.hidden=false; }
+    function closeBrief(){ const el=document.getElementById('briefDrawer'); if(!el) return; el.classList.remove('is-open'); el.hidden=true; }
 
 
     function applyAccent(){

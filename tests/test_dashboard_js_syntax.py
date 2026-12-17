@@ -176,6 +176,16 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_help_drawer_open_classes(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        self.assertIn(".help-bg.is-open", html)
+        self.assertIn(".drawer-bg.is-open", html)
+        self.assertIn("el.classList.add('is-open')", html)
+        self.assertIn("el.hidden=true", html)
+        # help overlay must not live in <head>
+        head = html.split("</head>", 1)[0]
+        self.assertNotIn('id="helpOverlay"', head)
+
 
 if __name__ == "__main__":
     unittest.main()
