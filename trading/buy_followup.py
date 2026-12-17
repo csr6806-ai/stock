@@ -6,14 +6,19 @@ mode=market 추격 시 최초 주문가(anchor) 대비 max_chase_pct·호가 스
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
 
 from utils.account import get_api_account_number
 from telegram.tel_send import send_message
 from utils.krx_tick import align_krx_price, krx_tick_size
 from utils.settings import get_buy_followup_guards, get_buy_time_settings
+
+_OUTCOME_PATH = Path(__file__).resolve().parent.parent / "logs" / "review" / "buy_followup_outcomes.jsonl"
 
 
 @dataclass
@@ -335,6 +340,64 @@ def format_followup_guard_summary(stats: FollowupSessionStats | None = None) -> 
         SEP,
     ]
     return "\n".join(lines)
+
+
+def record_buy_followup_outcome(
+    *,
+    status: str,
+    code: str = "",
+    name: str = "",
+    action: str = "",
+    chase_pct: float | None = None,
+    effective_rr: float | None = None,
+    orig_price: float = 0,
+    proposed_price: float = 0,
+    detail: str = "",
+    blocked_notional: float = 0,
+) -> None:
+    """매수 추격정정 판정 append (사후 복기용)."""
+    row = {
+        "at": datetime.now().isoformat(timespec="seconds"),
+        "date": f"{datetime.now():%Y-%m-%d}",
+        "side": "buy",
+        "status": status,  # amended|cancelled_*|filled|exhausted|session_end
+        "action": str(action or status),
+        "code": str(code or ""),
+        "name": str(name or ""),
+        "chase_pct": None if chase_pct is None else round(float(chase_pct), 4),
+        "effective_rr": None if effective_rr is None else round(float(effective_rr), 4),
+        "orig_price": float(orig_price or 0),
+        "proposed_price": float(proposed_price or 0),
+        "detail": str(detail or "")[:240],
+        "blocked_notional": float(blocked_notional or 0),
+    }
+    try:
+        _OUTCOME_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with _OUTCOME_PATH.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        print(f"[buy_followup] outcome log: {exc}", flush=True)
+
+
+def load_buy_followup_outcomes(*, days: int = 7, max_items: int = 300) -> list[dict]:
+    if not _OUTCOME_PATH.is_file():
+        return []
+    since = (datetime.now() - timedelta(days=max(1, days))).strftime("%Y-%m-%d")
+    out: list[dict] = []
+    try:
+        for line in _OUTCOME_PATH.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("date") or "") < since:
+                continue
+            out.append(row)
+    except OSError:
+        return []
+    return out[-max_items:]
 
 
 def _norm_ord(no: str) -> str:
@@ -825,6 +888,24 @@ def _apply_followup_decision(
         return "hold", ev
 
     # CANCEL_*
+    status = {
+        "CANCEL_STALE": "cancelled_stale",
+        "CANCEL_LOW_RR": "cancelled_rr",
+        "CANCEL_VWAP": "cancelled_vwap",
+        "CANCEL_SAFETY": "cancelled_safety",
+    }.get(ev.action, "cancelled")
+    record_buy_followup_outcome(
+        status=status,
+        code=job.stk_cd,
+        name=job.stk_nm,
+        action=ev.action,
+        chase_pct=ev.chase_pct,
+        effective_rr=ev.effective_rr,
+        orig_price=orig,
+        proposed_price=float(proposed_price),
+        detail=ev.detail,
+        blocked_notional=blocked_notional,
+    )
     drift = None
     if orig > 0 and cur > 0:
         drift = (cur / orig - 1.0) * 100.0
@@ -892,11 +973,27 @@ def _run_job(job: BuyFollowupJob) -> None:
 
         pending, remain, row = _is_still_pending(job.host, job)
         if not pending:
+            record_buy_followup_outcome(
+                status="filled",
+                code=job.stk_cd,
+                name=job.stk_nm,
+                action="FILLED",
+                orig_price=float(job.orig_order_price or 0),
+                detail=f"#{job.ord_no} 체결·소멸",
+            )
             _notify(f"{label} #{job.ord_no} 체결 완료로 판단")
             return
 
         session = current_session()
         if session is None:
+            record_buy_followup_outcome(
+                status="session_end",
+                code=job.stk_cd,
+                name=job.stk_nm,
+                action="SESSION_END",
+                orig_price=float(job.orig_order_price or 0),
+                detail=f"#{job.ord_no} 장종료 감시종료",
+            )
             _notify(f"{label} #{job.ord_no} 장 종료 — 미체결 감시를 끝냅니다 (주문은 유지)")
             return
         if not session.continuous:
@@ -996,6 +1093,17 @@ def _run_job(job: BuyFollowupJob) -> None:
                         ev.chase_pct if ev else None,
                         ev.effective_rr if ev else None,
                     )
+                record_buy_followup_outcome(
+                    status="amended",
+                    code=job.stk_cd,
+                    name=job.stk_nm,
+                    action="AMEND_MARKET",
+                    chase_pct=ev.chase_pct if ev else None,
+                    effective_rr=ev.effective_rr if ev else None,
+                    orig_price=float(job.orig_order_price or anchor_price),
+                    proposed_price=float(cur),
+                    detail=f"시장가 재주문 #{new_no}",
+                )
                 job.ord_no = new_no
                 job.ord_qty = remain
                 job.ord_uv = None
@@ -1068,6 +1176,17 @@ def _run_job(job: BuyFollowupJob) -> None:
                             ev.chase_pct if ev else None,
                             ev.effective_rr if ev else None,
                         )
+                    record_buy_followup_outcome(
+                        status="amended",
+                        code=job.stk_cd,
+                        name=job.stk_nm,
+                        action="AMEND_LIMIT",
+                        chase_pct=ev.chase_pct if ev else None,
+                        effective_rr=ev.effective_rr if ev else None,
+                        orig_price=float(job.orig_order_price or anchor_price),
+                        proposed_price=float(lim),
+                        detail=f"지정가 재주문 #{new_no} (시장가 비활성)",
+                    )
                     job.ord_no = new_no
                     job.ord_uv = lim
                     job.ord_qty = remain
@@ -1086,6 +1205,17 @@ def _run_job(job: BuyFollowupJob) -> None:
                         ev.chase_pct if ev else None,
                         ev.effective_rr if ev else None,
                     )
+                record_buy_followup_outcome(
+                    status="amended",
+                    code=job.stk_cd,
+                    name=job.stk_nm,
+                    action="AMEND_MARKET",
+                    chase_pct=ev.chase_pct if ev else None,
+                    effective_rr=ev.effective_rr if ev else None,
+                    orig_price=float(job.orig_order_price or anchor_price),
+                    proposed_price=float(next_price),
+                    detail=f"호가→시장가 재주문 #{new_no}",
+                )
                 job.ord_no = new_no
                 job.ord_uv = None
                 job.ord_qty = remain
@@ -1110,6 +1240,17 @@ def _run_job(job: BuyFollowupJob) -> None:
                     ev.chase_pct if ev else None,
                     ev.effective_rr if ev else None,
                 )
+            record_buy_followup_outcome(
+                status="amended",
+                code=job.stk_cd,
+                name=job.stk_nm,
+                action="AMEND_LIMIT",
+                chase_pct=ev.chase_pct if ev else None,
+                effective_rr=ev.effective_rr if ev else None,
+                orig_price=float(job.orig_order_price or anchor_price),
+                proposed_price=float(next_price),
+                detail=f"호가 {base:,}→{next_price:,} #{new_no}",
+            )
             job.ord_no = new_no
             job.ord_uv = next_price  # 현재 주문가 (앵커는 로컬 유지)
             job.ord_qty = remain
@@ -1118,6 +1259,14 @@ def _run_job(job: BuyFollowupJob) -> None:
             )
             continue
 
+    record_buy_followup_outcome(
+        status="exhausted",
+        code=job.stk_cd,
+        name=job.stk_nm,
+        action="MAX_STEPS",
+        orig_price=float(job.orig_order_price or 0),
+        detail=f"호가 상향 한도 초과 #{job.ord_no}",
+    )
     _notify(f"{label} 호가 상향 재시도 한도 초과")
 
 
