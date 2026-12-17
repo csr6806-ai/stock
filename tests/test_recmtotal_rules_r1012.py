@@ -99,7 +99,7 @@ class SessionGateTest(unittest.TestCase):
             "trading.recm_total_rules.get_entry_guard",
             return_value={
                 "start": "09:10",
-                "end": "15:15",
+                "end": "15:30",
                 "gap_wait_until": "10:00",
                 "early_until": "10:30",
                 "min_value_pace": 0.5,
@@ -126,7 +126,7 @@ class SessionGateTest(unittest.TestCase):
             "trading.recm_total_rules.get_entry_guard",
             return_value={
                 "start": "09:10",
-                "end": "15:15",
+                "end": "15:30",
                 "gap_wait_until": "10:00",
                 "early_until": "10:30",
                 "min_value_pace": 0.5,
