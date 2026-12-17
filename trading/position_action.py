@@ -61,11 +61,16 @@ class ActionRules:
     exit_score: int = 60
     hold_score: int = 70
     partial_sell_ratio: float = 0.5
+    atr_stop_enabled: bool = True
+    atr_stop_mult: float = 2.0
+    atr_stop_min_pct: float = 4.0
+    atr_stop_max_pct: float = 9.0
     stagnant_exit: bool = True
     stagnant_days: int = 5
     stagnant_max_return_pct: float = 1.0
     stagnant_protect_min_score: int = 75
     stagnant_require_non_partial: bool = True
+    stagnant_mfe_giveback_pct: float = 2.5
     regime_overlay: str = "tighten"
     bear_hard_stop_pct: float = -5.0
 
@@ -82,6 +87,22 @@ class ActionRules:
             protect_score = max(0, int(cfg.get("stagnant_protect_min_score", base.stagnant_protect_min_score)))
         except (TypeError, ValueError):
             protect_score = base.stagnant_protect_min_score
+        try:
+            atr_min = max(0.0, float(cfg.get("atr_stop_min_pct", base.atr_stop_min_pct)))
+        except (TypeError, ValueError):
+            atr_min = base.atr_stop_min_pct
+        try:
+            atr_max = max(atr_min, float(cfg.get("atr_stop_max_pct", base.atr_stop_max_pct)))
+        except (TypeError, ValueError):
+            atr_max = max(atr_min, base.atr_stop_max_pct)
+        try:
+            atr_mult = max(0.0, float(cfg.get("atr_stop_mult", base.atr_stop_mult)))
+        except (TypeError, ValueError):
+            atr_mult = base.atr_stop_mult
+        try:
+            mfe_gb = max(0.0, float(cfg.get("stagnant_mfe_giveback_pct", base.stagnant_mfe_giveback_pct)))
+        except (TypeError, ValueError):
+            mfe_gb = base.stagnant_mfe_giveback_pct
         return cls(
             hard_stop_pct=float(cfg.get("hard_stop_pct", base.hard_stop_pct)),
             missed_stop_pct=float(cfg.get("missed_stop_pct", base.missed_stop_pct)),
@@ -95,6 +116,10 @@ class ActionRules:
             exit_score=int(cfg.get("exit_score", base.exit_score)),
             hold_score=int(cfg.get("hold_score", base.hold_score)),
             partial_sell_ratio=float(cfg.get("partial_sell_ratio", base.partial_sell_ratio)),
+            atr_stop_enabled=bool(cfg.get("atr_stop_enabled", base.atr_stop_enabled)),
+            atr_stop_mult=atr_mult,
+            atr_stop_min_pct=atr_min,
+            atr_stop_max_pct=atr_max,
             stagnant_exit=bool(cfg.get("stagnant_exit", base.stagnant_exit)),
             stagnant_days=max(1, int(cfg.get("stagnant_days", base.stagnant_days))),
             stagnant_max_return_pct=float(cfg.get("stagnant_max_return_pct", base.stagnant_max_return_pct)),
@@ -102,6 +127,7 @@ class ActionRules:
             stagnant_require_non_partial=bool(
                 cfg.get("stagnant_require_non_partial", base.stagnant_require_non_partial)
             ),
+            stagnant_mfe_giveback_pct=mfe_gb,
             regime_overlay=mode,
             bear_hard_stop_pct=float(cfg.get("bear_hard_stop_pct", base.bear_hard_stop_pct)),
         )
@@ -162,15 +188,51 @@ def is_bear_market(market_state: str = "") -> bool:
     return state.lower() == "bear" or "Bear" in state
 
 
-def effective_hard_stop_pct(rules: ActionRules, market_state: str = "") -> float:
-    """Bear+tighten 이면 bear_hard_stop_pct, 그 외 hard_stop_pct."""
+def _safe_atr_pct(atr_pct: float | None) -> float | None:
+    try:
+        if atr_pct is None:
+            return None
+        v = float(atr_pct)
+    except (TypeError, ValueError):
+        return None
+    if v != v or v <= 0:  # NaN or non-positive
+        return None
+    return v
+
+
+def effective_hard_stop_pct(
+    rules: ActionRules,
+    market_state: str = "",
+    atr_pct: float | None = None,
+) -> float:
+    """실효 하드 손절선(%).
+
+    atr_stop_enabled + atr_pct>0 이면 ATR×mult 를 min~max 로 클램프한 뒤 음수화.
+    Bear+tighten 이면 bear_hard_stop_pct 보다 느슨해지지 않게 max(atr_hard, bear) 적용
+    (예: max(-7,-5)=-5 · max(-4,-5)=-4 — 더 타이트한 손절 유지).
+    atr 없으면 정적 hard_stop_pct 폴백 (2인자 호출 하위호환).
+    """
+    atr = _safe_atr_pct(atr_pct)
+    if bool(getattr(rules, "atr_stop_enabled", True)) and atr is not None:
+        try:
+            mult = max(0.0, float(getattr(rules, "atr_stop_mult", 2.0)))
+            lo = max(0.0, float(getattr(rules, "atr_stop_min_pct", 4.0)))
+            hi = max(lo, float(getattr(rules, "atr_stop_max_pct", 9.0)))
+        except (TypeError, ValueError):
+            mult, lo, hi = 2.0, 4.0, 9.0
+        mag = max(lo, min(hi, atr * mult))
+        base_stop = -mag
+    else:
+        base_stop = float(rules.hard_stop_pct)
+
     mode = str(getattr(rules, "regime_overlay", "tighten") or "off").lower()
     if mode in ("tighten", "on") and is_bear_market(market_state):
         try:
-            return float(getattr(rules, "bear_hard_stop_pct", -5.0))
+            bear = float(getattr(rules, "bear_hard_stop_pct", -5.0))
         except (TypeError, ValueError):
-            return -5.0
-    return float(rules.hard_stop_pct)
+            bear = -5.0
+        return max(base_stop, bear)
+    return base_stop
 
 
 def loss_stage(
@@ -358,23 +420,47 @@ def determine_position_action(
     return PositionAction(HOLD, label[HOLD], note)
 
 
+def _mfe_giveback_eligible(
+    return_pct: float,
+    days_held: int | None,
+    rules: ActionRules,
+    mfe_pct: float | None,
+) -> bool:
+    """돌파 실패 후 고점 반납 — holding_days·저수익·MFE·반납폭 조건."""
+    if mfe_pct is None or days_held is None:
+        return False
+    try:
+        mfe = float(mfe_pct)
+    except (TypeError, ValueError):
+        return False
+    need = float(getattr(rules, "stagnant_mfe_giveback_pct", 2.5) or 0.0)
+    if need <= 0 or mfe < need:
+        return False
+    if days_held < int(rules.stagnant_days):
+        return False
+    if return_pct > float(rules.stagnant_max_return_pct):
+        return False
+    giveback = mfe - float(return_pct)
+    return giveback + 1e-9 >= need
+
+
 def stagnant_base_eligible(
     action: PositionAction,
     return_pct: float,
     days_held: int | None,
     rules: ActionRules | None = None,
+    *,
+    mfe_pct: float | None = None,
 ) -> bool:
-    """점수·부분익절 보호 제외 — 횡보 청산 기본 조건만."""
+    """점수·부분익절 보호 제외 — 횡보 청산 기본 조건(또는 MFE 반납)만."""
     r = rules or ActionRules()
     if not r.stagnant_exit or days_held is None:
         return False
     if action.kind not in (HOLD, STRONG_HOLD):
         return False
-    if days_held < r.stagnant_days:
-        return False
-    if return_pct > r.stagnant_max_return_pct:
-        return False
-    return True
+    classic = days_held >= r.stagnant_days and return_pct <= r.stagnant_max_return_pct
+    mfe_ok = _mfe_giveback_eligible(return_pct, days_held, r, mfe_pct)
+    return bool(classic or mfe_ok)
 
 
 def apply_stagnant_overlay(
@@ -385,28 +471,44 @@ def apply_stagnant_overlay(
     *,
     total_score: int | None = None,
     partial_stage: int = 0,
+    mfe_pct: float | None = None,
 ) -> PositionAction:
     """HOLD/STRONG_HOLD 이면서 N일·저수익이면 정체 보유 조언으로 교체 (주문 없음).
 
     total_score ≥ stagnant_protect_min_score 또는 partial_stage≥1 이면 유예.
+    MFE 고점반납(≥ stagnant_mfe_giveback_pct)은 고점수 유예를 덮어쓰되, 부분익절 진행 중이면 유예 유지.
     total_score is None 이면 점수 유예 없이 기존 규칙 적용.
     """
     r = rules or ActionRules()
-    if not stagnant_base_eligible(action, return_pct, days_held, r):
-        return action
-    if total_score is not None and total_score >= int(r.stagnant_protect_min_score):
+    if not stagnant_base_eligible(action, return_pct, days_held, r, mfe_pct=mfe_pct):
         return action
     if bool(r.stagnant_require_non_partial) and int(partial_stage or 0) >= 1:
         return action
+    mfe_hit = _mfe_giveback_eligible(return_pct, days_held, r, mfe_pct)
+    if (
+        not mfe_hit
+        and total_score is not None
+        and total_score >= int(r.stagnant_protect_min_score)
+    ):
+        return action
     label = r.labels()[STAGNANT_EXIT]
-    return PositionAction(
-        STAGNANT_EXIT,
-        label,
-        (
+    if mfe_hit:
+        try:
+            mfe_v = float(mfe_pct)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            mfe_v = 0.0
+        giveback = mfe_v - float(return_pct)
+        reason = (
+            f"보유 {days_held}일, MFE {mfe_v:+.2f}% -> 현재 {return_pct:+.2f}% "
+            f"(반납 {giveback:.1f}%p >= {r.stagnant_mfe_giveback_pct:g}%p) "
+            f"-> STAGNANT_MFE_GIVEBACK 교체 권고 (HTS 수동)"
+        )
+    else:
+        reason = (
             f"보유 {days_held}일 ≥ {r.stagnant_days}일 & 수익률 {return_pct:+.2f}% "
             f"≤ {r.stagnant_max_return_pct:+g}% -> 기회비용·비중 재배치 검토 (HTS 수동)"
-        ),
-    )
+        )
+    return PositionAction(STAGNANT_EXIT, label, reason)
 
 
 def chart_context_from_item(item) -> dict | None:
@@ -571,6 +673,7 @@ def analyze_external_account(
                 atr = float(m.get("atr_pct") or 0)
             except (TypeError, ValueError):
                 atr = 0.0
+        atr_arg = atr if atr > 0 else None
         # 승자보호를 횡보 오버레이보다 먼저 — 수익 보호 종목의 조기 STAGNANT 덮어쓰기 방지
         action = apply_winner_protect(
             action,
@@ -582,14 +685,18 @@ def analyze_external_account(
         )
         action = enrich_protect_note(action, avg_price=float(p.holding.avg_price), atr_pct=atr)
         days = holding_days(p.holding)
-        if stagnant_base_eligible(action, p.return_pct, days, rules):
+        stagnant_kw = dict(
+            total_score=score,
+            partial_stage=partial_stage,
+            mfe_pct=peak_f,
+        )
+        if stagnant_base_eligible(action, p.return_pct, days, rules, mfe_pct=peak_f):
             after = apply_stagnant_overlay(
                 action,
                 p.return_pct,
                 days,
                 rules,
-                total_score=score,
-                partial_stage=partial_stage,
+                **stagnant_kw,
             )
             if after.kind != STAGNANT_EXIT and (
                 (score is not None and score >= rules.stagnant_protect_min_score)
@@ -603,8 +710,7 @@ def analyze_external_account(
                 p.return_pct,
                 days,
                 rules,
-                total_score=score,
-                partial_stage=partial_stage,
+                **stagnant_kw,
             )
         weight = pf.weight_pct(p)
         action = apply_concentration_overlay(action, weight, rules=rules)
@@ -623,7 +729,7 @@ def analyze_external_account(
             rules=rules,
         )
         guide = None
-        hard = effective_hard_stop_pct(rules, market_state)
+        hard = effective_hard_stop_pct(rules, market_state, atr_arg)
         if p.return_pct <= hard:
             guide = build_missed_stop_guide(
                 return_pct=p.return_pct,
@@ -653,7 +759,7 @@ def analyze_external_account(
         out.effective_hard_pct = effective_hard_stop_pct(rules, "Bear")
     else:
         out.market_state_label = "Neutral/Bull"
-        out.effective_hard_pct = float(rules.hard_stop_pct)
+        out.effective_hard_pct = effective_hard_stop_pct(rules, "")
     from trading.signal_log import record_position_actions
 
     record_position_actions(out)
@@ -670,11 +776,22 @@ def format_overlay_checkup(analysis: AccountAnalysis) -> list[str]:
     guides = analysis.guide_count
     stagnant_n = analysis.count(STAGNANT_EXIT)
     deferred = int(analysis.stagnant_deferred or 0)
+    mfe_n = sum(
+        1
+        for r in analysis.rows
+        if r.action.kind == STAGNANT_EXIT and "STAGNANT_MFE_GIVEBACK" in (r.action.reason or "")
+    )
+    atr_on = bool(getattr(rules, "atr_stop_enabled", True))
     lines = [
         SEP,
-        "[1] 타사 계좌 포지션 대응 및 오버레이 점검",
-        f"* 시장 국면: {state} (실효 손절선 {hard:+.1f}% 적용 / 가이드 생성 {guides}건)",
-        f"* 횡보 청산(STAGNANT_EXIT): {stagnant_n}건 (고점수/부분익절 유예 {deferred}건)",
+        "[1] 보유종목 ATR 손절 및 횡보반납 진단",
+        (
+            f"* 시장국면: {state} (오버레이 {rules.regime_overlay}, "
+            f"실효손절 {hard:+.1f}%"
+            + (f", Bear상한 {rules.bear_hard_stop_pct:+.1f}%" if is_bear_market(state) else "")
+            + f", ATR손절 {'ON' if atr_on else 'OFF'})"
+        ),
+        f"* 횡보 청산(STAGNANT_EXIT): {stagnant_n}건 (MFE반납 {mfe_n} · 고점수/부분익절 유예 {deferred}건 · 가이드 {guides})",
     ]
     urgent = [
         r
@@ -685,9 +802,20 @@ def format_overlay_checkup(analysis: AccountAnalysis) -> list[str]:
         p = r.position
         name = p.holding.name or p.holding.code
         lines.append(
-            f"- 긴급 대응: {name}({p.holding.code}) {p.return_pct:+.2f}% -> "
-            f"전량손절 및 반등 가이드 첨부"
+            f"- {p.holding.code}: {name} 수익률 {p.return_pct:+.2f}% -> "
+            f"실효손절 {hard:+.1f}% 이탈 · FULL_STOP/가이드"
         )
-    lines.append("> 요약: 하락장 손절 가이드 누락 해소 및 고점수 주도주 횡보 오탐 방지 완료")
+    for r in analysis.rows:
+        if r.action.kind != STAGNANT_EXIT:
+            continue
+        if "STAGNANT_MFE_GIVEBACK" not in (r.action.reason or ""):
+            continue
+        p = r.position
+        lines.append(f"- {p.holding.code}: {r.action.reason}")
+        if len([ln for ln in lines if ln.startswith("- ")]) >= 8:
+            break
+    lines.append(
+        f"> 요약: ATR 동적손절·MFE 반납 횡보 진단 완료 (긴급 {len(urgent)} · MFE반납 {mfe_n})"
+    )
     lines.append(SEP)
     return lines
