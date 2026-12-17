@@ -375,7 +375,7 @@
     "manual_score_check": true,
     "manual_min_score": 0,
     "start": "09:10",
-    "end": "15:15",
+    "end": "15:30",
     "bear_max_entries": 1,
     "min_exclude_avg_value_mil": 500,
     "min_avg_value_kospi_mil": 1500,

@@ -3,7 +3,7 @@
 판정 (기준값은 settings entry_guard):
   종합 점수     수동 매수만 — auto buy 와 같은 recmtotal 종합 점수(수급55·차트25·환경·재료) ≥ auto_buy.min_score
                 (manual_min_score 로 따로 지정 가능 · manual_score_check false 면 생략). 자동 경로는 이미 점수로 걸러짐
-  시간         09:10 ≤ 현재 < 15:15
+  시간         09:10 ≤ 현재 < 15:30 (장마감까지)
   시황         소속 시장 Panic 이면 금지(패닉 추매 경로만) · Bear 면 당일 신규 진입 1종목까지
   유동성       20일 평균·당일 페이스는 참고 표시만. 매수 SKIP·경고에 쓰지 않음
   거래량       최근 1분봉 5개 거래량 ≥ 당일 5분 평균 × volume_burst_ratio(기본 1.2, ka10080)
@@ -232,7 +232,7 @@ def check_time(now: datetime, cfg: dict) -> GuardCheck:
         "time",
         "시간",
         ok,
-        f"{now:%H:%M} (허용 {cfg['start']}~{cfg['end']}, 장 초반·마감 직전 금지)",
+        f"{now:%H:%M} (허용 {cfg['start']}~{cfg['end']}, 장 초반 가드·장마감 이후 금지)",
         severe=not ok,
     )
 

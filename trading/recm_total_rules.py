@@ -331,7 +331,7 @@ def session_act_phase(now: datetime | None = None, eg: dict | None = None) -> st
             return False
 
     start = str(eg.get("start", "09:10") or "09:10")
-    end = str(eg.get("end", "15:15") or "15:15")
+    end = str(eg.get("end", "15:30") or "15:30")
     # entry_guard 매수 허용창 밖
     if _before(start) or not _before(end):
         if _before(start) and _before(str(eg.get("gap_wait_until", "10:00") or "10:00")):
