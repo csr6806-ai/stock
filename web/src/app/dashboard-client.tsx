@@ -18,6 +18,7 @@ import {
   savePrefs,
   writePrefsToUrl,
   type DashPrefs,
+  type FeedDensity,
 } from "@/lib/dash-prefs";
 
 type Overview = {
@@ -203,9 +204,14 @@ function uniqueStatuses(rows: ReviewRecord[], labelMap: Record<string, string>):
   });
 }
 
-function filterByStatus(rows: ReviewRecord[], status: string): ReviewRecord[] {
-  if (!status) return rows;
-  return rows.filter((r) => String(r.status || "") === status);
+function filterByStatus(rows: ReviewRecord[], statuses: string[]): ReviewRecord[] {
+  if (!statuses.length) return rows;
+  const set = new Set(statuses);
+  return rows.filter((r) => set.has(String(r.status || "")));
+}
+
+function toggleStatus(list: string[], status: string): string[] {
+  return list.includes(status) ? list.filter((s) => s !== status) : [...list, status];
 }
 
 export function DashboardClient() {
@@ -226,17 +232,20 @@ export function DashboardClient() {
   const [analyticsDays, setAnalyticsDays] = useState<AnalyticsDays>(30);
   const [review, setReview] = useState<Review>({});
   const [reviewDays, setReviewDays] = useState<ReviewDays>(7);
-  const [buyStatus, setBuyStatus] = useState("");
-  const [sellStatus, setSellStatus] = useState("");
-  const [deferStatus, setDeferStatus] = useState("");
+  const [buyStatusesSel, setBuyStatusesSel] = useState<string[]>([]);
+  const [sellStatusesSel, setSellStatusesSel] = useState<string[]>([]);
+  const [deferStatusesSel, setDeferStatusesSel] = useState<string[]>([]);
   const [category, setCategory] = useState("");
   const [q, setQ] = useState("");
+  const [qDebounced, setQDebounced] = useState("");
   const [error, setError] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [lastFetchMs, setLastFetchMs] = useState(() => Date.now());
   const [pollingPaused, setPollingPaused] = useState(false);
   const [copyMsg, setCopyMsg] = useState("");
   const [briefingOpen, setBriefingOpen] = useState(false);
   const [toast, setToast] = useState<ToastState>(null);
+  const [feedDensity, setFeedDensity] = useState<FeedDensity>("comfortable");
   const seenEventKeyRef = useRef<string>("");
 
   const refresh = useCallback(async () => {
@@ -246,7 +255,7 @@ export function DashboardClient() {
       const [oRes, pRes, eRes, aRes, rRes] = await Promise.all([
         fetch("/api/overview"),
         fetch("/api/positions"),
-        fetch(`/api/events?limit=80&category=${encodeURIComponent(category)}&q=${encodeURIComponent(q)}`),
+        fetch(`/api/events?limit=80&category=${encodeURIComponent(category)}&q=${encodeURIComponent(qDebounced)}`),
         fetch(`/api/analytics?days=${analyticsDays}`),
         fetch(`/api/review?days=${reviewDays}`),
       ]);
@@ -283,12 +292,13 @@ export function DashboardClient() {
       setReview(rv);
       setError("");
       setEventsBootstrapped(true);
+      setLastFetchMs(Date.now());
     } catch (err) {
       setError(err instanceof Error ? err.message : "refresh failed");
     } finally {
       if (showSpinner) setEventsLoading(false);
     }
-  }, [category, q, router, eventsBootstrapped, reviewDays, analyticsDays]);
+  }, [category, qDebounced, router, eventsBootstrapped, reviewDays, analyticsDays]);
 
   useEffect(() => {
     void refresh();
@@ -301,9 +311,14 @@ export function DashboardClient() {
   }, [refresh, pollingPaused]);
 
   useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 15_000);
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => setQDebounced(q), 300);
+    return () => window.clearTimeout(id);
+  }, [q]);
 
   useEffect(() => {
     if (!briefingOpen) return;
@@ -323,6 +338,7 @@ export function DashboardClient() {
     setAnalyticsDays(merged.analyticsDays);
     setCategory(merged.category);
     setPollingPaused(merged.pollingPaused);
+    setFeedDensity(merged.feedDensity);
     setHydrated(true);
   }, []);
 
@@ -334,10 +350,11 @@ export function DashboardClient() {
       analyticsDays,
       category,
       pollingPaused,
+      feedDensity,
     };
     savePrefs(prefs);
     writePrefsToUrl(prefs);
-  }, [hydrated, tab, reviewDays, analyticsDays, category, pollingPaused]);
+  }, [hydrated, tab, reviewDays, analyticsDays, category, pollingPaused, feedDensity]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -439,17 +456,26 @@ export function DashboardClient() {
   );
 
   const buyRows = useMemo(
-    () => filterByStatus(buy.records || [], buyStatus),
-    [buy.records, buyStatus],
+    () => filterByStatus(buy.records || [], buyStatusesSel),
+    [buy.records, buyStatusesSel],
   );
   const sellRows = useMemo(
-    () => filterByStatus(sell.records || [], sellStatus),
-    [sell.records, sellStatus],
+    () => filterByStatus(sell.records || [], sellStatusesSel),
+    [sell.records, sellStatusesSel],
   );
   const deferRows = useMemo(
-    () => filterByStatus(deferred.records || [], deferStatus),
-    [deferred.records, deferStatus],
+    () => filterByStatus(deferred.records || [], deferStatusesSel),
+    [deferred.records, deferStatusesSel],
   );
+
+  const pollSecsLeft = pollingPaused
+    ? null
+    : Math.max(0, Math.ceil((POLL_MS - (nowMs - lastFetchMs)) / 1000));
+
+  const guardMax = useMemo(() => {
+    const rows = analytics.guard_reasons || [];
+    return Math.max(1, ...rows.map((g) => Number(g.count) || 0));
+  }, [analytics.guard_reasons]);
 
   function onTabKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
     const idx = TABS.findIndex((t) => t.id === tab);
@@ -469,6 +495,38 @@ export function DashboardClient() {
   async function logout() {
     await fetch("/api/admin/logout", { method: "POST" });
     router.replace("/login");
+  }
+
+  function downloadPositionsCsv() {
+    const header = ["name", "pnl_pct", "stage", "status"];
+    const lines = [header.join(",")];
+    for (const row of visiblePositions) {
+      const name = String(row.name || "").replaceAll('"', '""');
+      const pnl = row.pnl_pct == null ? "" : Number(row.pnl_pct).toFixed(2);
+      const stage = row.stage ?? "";
+      const status = String(row.status || "").replaceAll('"', '""');
+      lines.push(`"${name}",${pnl},${stage},"${status}"`);
+    }
+    const csv = lines.join("\n");
+    if (/\b\d{6}\b/.test(csv)) {
+      setCopyMsg("CSV 차단: 코드 패턴 감지");
+      setTimeout(() => setCopyMsg(""), 2500);
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "positions.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function expandAllFeedBodies(expand: boolean) {
+    const next: Record<string, boolean> = {};
+    events.forEach((ev, i) => {
+      next[`${ev.ts}-${i}`] = expand;
+    });
+    setExpandedBodies(next);
   }
 
   function jumpToEvents(cat: string) {
@@ -538,7 +596,9 @@ export function DashboardClient() {
               갱신 <span className="tabular">{relativeAsOf}</span>
             </span>
             <span className="pill hide-mobile">
-              {pollingPaused ? "paused" : `polling ${POLL_MS / 1000}s`}
+              {pollingPaused
+                ? "paused"
+                : `next ${pollSecsLeft ?? "-"}s`}
             </span>
             <button
               className="btn"
@@ -649,7 +709,7 @@ export function DashboardClient() {
           </section>
 
           <section className="grid-2" style={{ marginBottom: "0.9rem" }}>
-            <div className="card feed-card">
+            <div className={`card feed-card feed-density-${feedDensity}`}>
               <div className="panel-tools sticky-filters">
                 {CATS.map((c) => (
                   <button
@@ -671,6 +731,21 @@ export function DashboardClient() {
                   value={q}
                   onChange={(e) => setQ(e.target.value)}
                 />
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() =>
+                    setFeedDensity((d) => (d === "compact" ? "comfortable" : "compact"))
+                  }
+                >
+                  {feedDensity === "compact" ? "여유" : "밀집"}
+                </button>
+                <button type="button" className="btn" onClick={() => expandAllFeedBodies(true)}>
+                  전체 펼침
+                </button>
+                <button type="button" className="btn" onClick={() => expandAllFeedBodies(false)}>
+                  전체 접기
+                </button>
               </div>
               <div className="feed" aria-busy={eventsLoading}>
                 {eventsLoading && events.length === 0 ? (
@@ -749,6 +824,9 @@ export function DashboardClient() {
             <div className="card">
               <h2 className="panel-title">감시 포지션 · 손절/익절</h2>
               <div className="panel-tools pos-tools">
+                <button type="button" className="btn" onClick={downloadPositionsCsv}>
+                  CSV
+                </button>
                 <button
                   type="button"
                   className="btn"
@@ -855,9 +933,9 @@ export function DashboardClient() {
                     aria-pressed={reviewDays === d}
                     onClick={() => {
                       setReviewDays(d);
-                      setBuyStatus("");
-                      setSellStatus("");
-                      setDeferStatus("");
+                      setBuyStatusesSel([]);
+                      setSellStatusesSel([]);
+                      setDeferStatusesSel([]);
                     }}
                   >
                     {d}일
@@ -928,8 +1006,8 @@ export function DashboardClient() {
               <h2 className="panel-title">매수 추격 판정</h2>
               <StatusFilterChips
                 statuses={buyStatuses}
-                value={buyStatus}
-                onChange={setBuyStatus}
+                value={buyStatusesSel}
+                onChange={setBuyStatusesSel}
                 labelMap={BUY_STATUS}
               />
               {(buy.cancelled ?? 0) > 0 ? (
@@ -959,8 +1037,8 @@ export function DashboardClient() {
               <h2 className="panel-title">매도 재주문 판정</h2>
               <StatusFilterChips
                 statuses={sellStatuses}
-                value={sellStatus}
-                onChange={setSellStatus}
+                value={sellStatusesSel}
+                onChange={setSellStatusesSel}
                 labelMap={SELL_STATUS}
               />
               <ReviewTable
@@ -984,8 +1062,8 @@ export function DashboardClient() {
             <h2 className="panel-title">유예매도 판정</h2>
             <StatusFilterChips
               statuses={deferStatuses}
-              value={deferStatus}
-              onChange={setDeferStatus}
+              value={deferStatusesSel}
+              onChange={setDeferStatusesSel}
               labelMap={DEFER_STATUS}
             />
             <ReviewTable
@@ -1054,23 +1132,56 @@ export function DashboardClient() {
           <div className="grid-2">
             <div className="card">
               <h2 className="panel-title">일별 손익</h2>
-              <ul className="muted" style={{ margin: "0.5rem 0 0", paddingLeft: "1.1rem" }}>
-                {(analytics.daily_pnl || []).slice(-8).map((d) => (
-                  <li key={d.date} className="tabular">
-                    {d.date}: {d.pnl.toLocaleString()} (누적 {d.cum_pnl.toLocaleString()})
-                  </li>
-                ))}
-              </ul>
+              {(analytics.daily_pnl || []).length === 0 ? (
+                <div className="empty-state">
+                  <p style={{ margin: "0 0 0.35rem", fontWeight: 600 }}>일별 손익 없음</p>
+                  <p className="muted" style={{ margin: 0 }}>워커 sync 후 분석 스냅샷이 채워집니다.</p>
+                </div>
+              ) : (
+                <ul className="muted" style={{ margin: "0.5rem 0 0", paddingLeft: "1.1rem" }}>
+                  {(analytics.daily_pnl || []).slice(-8).map((d) => (
+                    <li key={d.date} className="tabular">
+                      {d.date}: {d.pnl.toLocaleString()} (누적 {d.cum_pnl.toLocaleString()})
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
             <div className="card">
               <h2 className="panel-title">청산·가드 사유</h2>
-              <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
-                {(analytics.guard_reasons || []).slice(0, 10).map((g) => (
-                  <li key={g.reason} className="muted">
-                    {g.reason} · {g.count}
-                  </li>
-                ))}
-              </ul>
+              {(analytics.guard_reasons || []).length === 0 ? (
+                <div className="empty-state">
+                  <p style={{ margin: "0 0 0.35rem", fontWeight: 600 }}>가드 사유 없음</p>
+                  <p className="muted" style={{ margin: 0 }}>
+                    기간을 늘리거나 데이터가 sync된 뒤 다시 확인하세요.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ marginTop: "0.65rem" }}
+                    onClick={() => setAnalyticsDays(30)}
+                  >
+                    30일로 보기
+                  </button>
+                </div>
+              ) : (
+                <ul className="reason-bars">
+                  {(analytics.guard_reasons || []).slice(0, 10).map((g) => {
+                    const pct = Math.max(4, Math.round((Number(g.count) / guardMax) * 100));
+                    return (
+                      <li key={g.reason}>
+                        <div className="reason-bar-meta">
+                          <span>{g.reason}</span>
+                          <span className="tabular">{g.count}</span>
+                        </div>
+                        <div className="reason-bar-track">
+                          <div className="reason-bar-fill" style={{ width: `${pct}%` }} />
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
           </div>
         </section>
@@ -1167,8 +1278,8 @@ function StatusFilterChips({
   labelMap,
 }: {
   statuses: string[];
-  value: string;
-  onChange: (next: string) => void;
+  value: string[];
+  onChange: (next: string[]) => void;
   labelMap: Record<string, string>;
 }) {
   if (statuses.length === 0) return null;
@@ -1176,9 +1287,9 @@ function StatusFilterChips({
     <div className="panel-tools review-status-chips" role="group" aria-label="판정 상태 필터">
       <button
         type="button"
-        className={`btn ${value === "" ? "btn-active" : ""}`}
-        aria-pressed={value === ""}
-        onClick={() => onChange("")}
+        className={`btn ${value.length === 0 ? "btn-active" : ""}`}
+        aria-pressed={value.length === 0}
+        onClick={() => onChange([])}
       >
         전체
       </button>
@@ -1186,9 +1297,9 @@ function StatusFilterChips({
         <button
           key={st}
           type="button"
-          className={`btn ${value === st ? "btn-active" : ""}`}
-          aria-pressed={value === st}
-          onClick={() => onChange(st)}
+          className={`btn ${value.includes(st) ? "btn-active" : ""}`}
+          aria-pressed={value.includes(st)}
+          onClick={() => onChange(toggleStatus(value, st))}
         >
           {statusLabel(labelMap, st)}
         </button>
@@ -1208,38 +1319,65 @@ function ReviewTable({
   statusMap: Record<string, string>;
   extra: (r: ReviewRecord) => string;
 }) {
+  const slice = rows.slice(0, 20);
   return (
-    <table>
-      <thead>
-        <tr>
-          <th>시각</th>
-          <th>종목</th>
-          <th>판정</th>
-          <th>상세</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.length === 0 ? (
-          <tr>
-            <td colSpan={4} className="muted">
+    <>
+      <div className="review-card-list">
+        {slice.length === 0 ? (
+          <div className="empty-state">
+            <p className="muted" style={{ margin: 0 }}>
               {empty}
-            </td>
-          </tr>
+            </p>
+          </div>
         ) : (
-          rows.slice(0, 20).map((r, i) => (
-            <tr key={`${r.at}-${r.name}-${i}`}>
-              <td className="muted tabular">{(r.at || r.date || "-").slice(0, 16)}</td>
-              <td>{r.name || "-"}</td>
-              <td>
+          slice.map((r, i) => (
+            <article key={`card-${r.at}-${r.name}-${i}`} className="review-card">
+              <div className="review-card-top">
+                <strong>{r.name || "-"}</strong>
                 <span className={`status-chip ${statusTone(r.status)}`}>
                   {statusLabel(statusMap, r.status)}
                 </span>
-              </td>
-              <td className="muted">{extra(r) || "-"}</td>
-            </tr>
+              </div>
+              <div className="muted tabular">{(r.at || r.date || "-").slice(0, 16)}</div>
+              <p className="muted" style={{ margin: "0.35rem 0 0" }}>
+                {extra(r) || "-"}
+              </p>
+            </article>
           ))
         )}
-      </tbody>
-    </table>
+      </div>
+      <table className="review-desktop-table">
+        <thead>
+          <tr>
+            <th>시각</th>
+            <th>종목</th>
+            <th>판정</th>
+            <th>상세</th>
+          </tr>
+        </thead>
+        <tbody>
+          {slice.length === 0 ? (
+            <tr>
+              <td colSpan={4} className="muted">
+                {empty}
+              </td>
+            </tr>
+          ) : (
+            slice.map((r, i) => (
+              <tr key={`${r.at}-${r.name}-${i}`}>
+                <td className="muted tabular">{(r.at || r.date || "-").slice(0, 16)}</td>
+                <td>{r.name || "-"}</td>
+                <td>
+                  <span className={`status-chip ${statusTone(r.status)}`}>
+                    {statusLabel(statusMap, r.status)}
+                  </span>
+                </td>
+                <td className="muted">{extra(r) || "-"}</td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    </>
   );
 }
