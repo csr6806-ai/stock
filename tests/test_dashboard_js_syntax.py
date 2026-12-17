@@ -118,6 +118,19 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_v11_controls_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            "fab-top:active",
+            "bot-stopped",
+            'id="kpiStopsJump"',
+            'id="positionsCard"',
+            "feedScrollTop",
+            "doRefresh",
+            "권한/차단",
+        ):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()
