@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { useRouter } from "next/navigation";
 import { formatRelativeAsOf } from "@/lib/relative-time";
 
@@ -191,6 +197,9 @@ export function DashboardClient() {
   const [q, setQ] = useState("");
   const [error, setError] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [pollingPaused, setPollingPaused] = useState(false);
+  const [copyMsg, setCopyMsg] = useState("");
+  const [briefingOpen, setBriefingOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     const showSpinner = !eventsBootstrapped;
@@ -230,19 +239,42 @@ export function DashboardClient() {
 
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (pollingPaused) return;
     const id = setInterval(() => void refresh(), POLL_MS);
     return () => clearInterval(id);
-  }, [refresh]);
+  }, [refresh, pollingPaused]);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 15_000);
     return () => clearInterval(id);
   }, []);
 
+  useEffect(() => {
+    if (!briefingOpen) return;
+    function onKey(e: { key: string }) {
+      if (e.key === "Escape") setBriefingOpen(false);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [briefingOpen]);
+
   const botLabel = overview.bot?.active || "unknown";
   const mem = overview.memory || {};
   const relativeAsOf = formatRelativeAsOf(overview.as_of, nowMs);
   const asOfTitle = overview.as_of || "";
+  const reviewRelative = formatRelativeAsOf(review.as_of, nowMs);
+  const scheduleEvents = useMemo(
+    () => events.filter((ev) => String(ev.category || "").toUpperCase() === "SCHEDULE").slice(0, 8),
+    [events],
+  );
+  const healthWarn =
+    [overview.data_warning, review.data_warning, posWarn, eventsWarn, error]
+      .map((w) => String(w || "").trim())
+      .filter(Boolean)[0] || "";
+  const botOk = /active|running|on|ok/i.test(botLabel);
 
   const latestCum = useMemo(() => {
     const rows = analytics.daily_pnl || [];
@@ -309,7 +341,7 @@ export function DashboardClient() {
     [deferred.records, deferStatus],
   );
 
-  function onTabKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+  function onTabKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
     const idx = TABS.findIndex((t) => t.id === tab);
     if (idx < 0) return;
     let next = idx;
@@ -329,6 +361,56 @@ export function DashboardClient() {
     router.replace("/login");
   }
 
+  function jumpToEvents(cat: string) {
+    setTab("overview");
+    setCategory(cat);
+    setQ("");
+  }
+
+  function jumpToReview() {
+    setTab("review");
+  }
+
+  async function copyReviewSummary() {
+    const text = (review.summary_lines || []).join("\n").trim();
+    if (!text) {
+      setCopyMsg("복사할 요약 없음");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyMsg("요약 복사됨");
+    } catch {
+      setCopyMsg("복사 실패");
+    }
+    setTimeout(() => setCopyMsg(""), 2000);
+  }
+
+  function downloadReviewJson() {
+    const payload = {
+      days: review.days ?? reviewDays,
+      as_of: review.as_of || "",
+      summary_lines: review.summary_lines || [],
+      buy: { ...buy, records: buy.records || [] },
+      sell: { ...sell, records: sell.records || [] },
+      deferred: { ...deferred, records: deferred.records || [] },
+    };
+    const blob = JSON.stringify(payload, null, 2);
+    if (/\b\d{6}\b/.test(blob)) {
+      setCopyMsg("다운로드 차단: 코드 패턴 감지");
+      setTimeout(() => setCopyMsg(""), 2500);
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([blob], { type: "application/json" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `review-${review.days ?? reviewDays}d.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setCopyMsg("JSON 다운로드");
+    setTimeout(() => setCopyMsg(""), 2000);
+  }
+
   return (
     <div className="shell">
       <div className="dash-sticky">
@@ -336,15 +418,29 @@ export function DashboardClient() {
           <div className="dash-brand">
             <strong className="brand-mark">ai-stock</strong>
             <span className="pill">{botLabel}</span>
-            <span className="pill tabular">
+            <span className="pill tabular hide-mobile">
               MEM {mem.mem_available_mb ?? "-"}/{mem.mem_total_mb ?? "-"} MB
             </span>
           </div>
           <div className="dash-actions">
             <span className="pill as-of-pill" title={asOfTitle}>
+              <span className={`live-dot ${pollingPaused ? "paused" : ""}`} aria-hidden />
               갱신 <span className="tabular">{relativeAsOf}</span>
             </span>
-            <span className="pill">polling {POLL_MS / 1000}s</span>
+            <span className="pill hide-mobile">
+              {pollingPaused ? "paused" : `polling ${POLL_MS / 1000}s`}
+            </span>
+            <button
+              className="btn"
+              type="button"
+              aria-pressed={pollingPaused}
+              onClick={() => setPollingPaused((p) => !p)}
+            >
+              {pollingPaused ? "재개" : "일시정지"}
+            </button>
+            <button className="btn" type="button" onClick={() => void refresh()}>
+              새로고침
+            </button>
             <button className="btn" type="button" onClick={() => void logout()}>
               로그아웃
             </button>
@@ -352,7 +448,7 @@ export function DashboardClient() {
         </header>
 
         <div
-          className="tab-bar"
+          className="tab-bar desktop-tabs"
           role="tablist"
           aria-label="대시보드 섹션"
           onKeyDown={onTabKeyDown}
@@ -378,6 +474,25 @@ export function DashboardClient() {
         </div>
       </div>
 
+      <div className="health-strip" role="status" aria-live="polite">
+        <span className={botOk ? "health-ok" : "health-warn"}>봇 {botLabel}</span>
+        <span className="muted">·</span>
+        <span title={asOfTitle}>개요 {relativeAsOf}</span>
+        <span className="muted">·</span>
+        <span title={review.as_of || ""}>복기 {reviewRelative}</span>
+        {healthWarn ? (
+          <>
+            <span className="muted">·</span>
+            <span className="health-bad">{healthWarn.slice(0, 80)}</span>
+          </>
+        ) : (
+          <>
+            <span className="muted">·</span>
+            <span className="health-ok">경고 없음</span>
+          </>
+        )}
+      </div>
+
       {error ? <p className="warn">{error}</p> : null}
       {overview.data_warning ? <p className="warn">{overview.data_warning}</p> : null}
 
@@ -390,24 +505,37 @@ export function DashboardClient() {
       {tab === "overview" ? (
         <>
           <section className="kpi-grid" style={{ marginBottom: "0.9rem" }}>
-            <div className="card kpi-card">
-              <div className="muted">스탑 감시</div>
+            <div className="card kpi-card kpi-primary panel-depth-2">
+              <div className="kpi-label">스탑 감시</div>
               <div className="kpi-value tabular">{overview.active_stop_count ?? 0}</div>
             </div>
-            <div className="card kpi-card">
-              <div className="muted">오늘 매수 / 매도</div>
+            <button
+              type="button"
+              className="card kpi-card kpi-buy kpi-clickable"
+              onClick={() => jumpToEvents("BUY")}
+            >
+              <div className="kpi-label">오늘 매수 / 매도</div>
               <div className="kpi-value tabular">
-                {overview.buys_today ?? 0} / {overview.sells_today ?? 0}
+                {overview.buys_today ?? 0}
+                <span className="kpi-secondary"> / {overview.sells_today ?? 0}</span>
               </div>
-            </div>
-            <div className="card kpi-card">
-              <div className="muted">가드 차단·스킵</div>
+            </button>
+            <button
+              type="button"
+              className="card kpi-card kpi-warn kpi-clickable"
+              onClick={() => jumpToEvents("SELL")}
+            >
+              <div className="kpi-label">가드 차단·스킵</div>
               <div className="kpi-value tabular">{overview.guard_blocks_today ?? 0}</div>
-            </div>
-            <div className="card kpi-card">
-              <div className="muted">최근 브리핑</div>
+            </button>
+            <button
+              type="button"
+              className="card kpi-card kpi-clickable"
+              onClick={() => setBriefingOpen(true)}
+            >
+              <div className="kpi-label">최근 브리핑</div>
               <div className="kpi-brief">{overview.latest_briefing || "-"}</div>
-            </div>
+            </button>
           </section>
 
           <section className="grid-2" style={{ marginBottom: "0.9rem" }}>
@@ -626,32 +754,32 @@ export function DashboardClient() {
           </div>
 
           <div className="kpi-grid review-kpis">
-            <div className="card kpi-card">
-              <div className="muted">매수 추격</div>
+            <button type="button" className="card kpi-card kpi-buy kpi-clickable" onClick={jumpToReview}>
+              <div className="kpi-label">매수 추격</div>
               <div className="kpi-value tabular">{buy.total ?? 0}</div>
               <div className="muted review-sub">
                 정정 {buy.amended ?? 0} · 가드취소 {buy.cancelled ?? 0} · 체결 {buy.filled ?? 0}
               </div>
-            </div>
-            <div className="card kpi-card">
-              <div className="muted">매도 재주문</div>
+            </button>
+            <button type="button" className="card kpi-card kpi-sell kpi-clickable" onClick={jumpToReview}>
+              <div className="kpi-label">매도 재주문</div>
               <div className="kpi-value tabular">{sell.total ?? 0}</div>
               <div className="muted review-sub">
                 재주문 {sell.reordered ?? 0} · 실패 {sell.reorder_failed ?? 0} · 체결{" "}
                 {sell.filled ?? 0}
               </div>
-            </div>
-            <div className="card kpi-card">
-              <div className="muted">유예매도</div>
+            </button>
+            <div className="card kpi-card kpi-warn">
+              <div className="kpi-label">유예매도</div>
               <div className="kpi-value tabular">{deferred.total ?? 0}</div>
               <div className="muted review-sub">
                 긴급 {deferred.escalated_sell ?? 0} · 반등무효{" "}
                 {deferred.invalidated_rebound ?? 0} · 예산보류 {deferred.budget_deferred ?? 0}
               </div>
             </div>
-            <div className="card kpi-card">
-              <div className="muted">추격 평균</div>
-              <div className="kpi-value tabular" style={{ fontSize: "1.25rem" }}>
+            <div className="card kpi-card kpi-primary">
+              <div className="kpi-label">추격 평균</div>
+              <div className="kpi-value kpi-secondary tabular">
                 {buy.avg_chase_pct == null ? "-" : `${Number(buy.avg_chase_pct).toFixed(2)}%`}
               </div>
               <div className="muted review-sub">
@@ -660,12 +788,25 @@ export function DashboardClient() {
             </div>
           </div>
 
-          {(review.summary_lines || []).length > 0 ? (
-            <div className="card">
-              <h2 className="panel-title">브리핑 요약</h2>
-              <pre className="summary-block">{(review.summary_lines || []).join("\n")}</pre>
+          <div className="card panel-depth-2">
+            <div className="review-intro-head">
+              <h2 className="panel-title">브리핑 요약 · 내보내기</h2>
+              <div className="panel-tools review-days">
+                <button className="btn" type="button" onClick={() => void copyReviewSummary()}>
+                  요약 복사
+                </button>
+                <button className="btn" type="button" onClick={downloadReviewJson}>
+                  JSON 다운로드
+                </button>
+                {copyMsg ? <span className="muted">{copyMsg}</span> : null}
+              </div>
             </div>
-          ) : null}
+            {(review.summary_lines || []).length > 0 ? (
+              <pre className="summary-block">{(review.summary_lines || []).join("\n")}</pre>
+            ) : (
+              <p className="muted">요약 라인 없음</p>
+            )}
+          </div>
 
           <div className="grid-2">
             <div className="card">
@@ -783,6 +924,73 @@ export function DashboardClient() {
         </section>
       ) : null}
       </div>
+
+      <div
+        className="bottom-tabs"
+        role="tablist"
+        aria-label="대시보드 섹션 모바일"
+        onKeyDown={onTabKeyDown}
+      >
+        {TABS.map((t) => (
+          <button
+            key={`m-${t.id}`}
+            id={`dash-tab-mobile-${t.id}`}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.id}
+            tabIndex={tab === t.id ? 0 : -1}
+            className={`tab-btn ${tab === t.id ? "active" : ""}`}
+            onClick={() => setTab(t.id)}
+          >
+            {t.id === "overview" ? "개요" : t.id === "review" ? "복기" : "분석"}
+          </button>
+        ))}
+      </div>
+
+      {briefingOpen ? (
+        <div
+          className="drawer-backdrop"
+          role="presentation"
+          onClick={() => setBriefingOpen(false)}
+        >
+          <aside
+            className="drawer-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label="브리핑 상세"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="drawer-head">
+              <div>
+                <h2 className="panel-title">최근 브리핑</h2>
+                <p className="muted" style={{ margin: 0 }}>
+                  SCHEDULE 이벤트와 함께 확인
+                </p>
+              </div>
+              <button className="btn" type="button" onClick={() => setBriefingOpen(false)}>
+                닫기
+              </button>
+            </div>
+            <pre className="summary-block" style={{ marginBottom: "1rem" }}>
+              {overview.latest_briefing || "(브리핑 없음)"}
+            </pre>
+            <h3 className="panel-title">관련 SCHEDULE</h3>
+            {scheduleEvents.length === 0 ? (
+              <p className="muted">SCHEDULE 이벤트 없음</p>
+            ) : (
+              scheduleEvents.map((ev, i) => (
+                <div key={`${ev.ts}-${i}`} className="feed-item SCHEDULE" style={{ marginBottom: "0.65rem" }}>
+                  <div className="muted tabular">{(ev.ts || "").slice(0, 19)}</div>
+                  <div style={{ fontWeight: 600 }}>{ev.title || "(제목 없음)"}</div>
+                  {ev.body ? (
+                    <pre className="feed-body muted clamped">{ev.body.slice(0, 400)}</pre>
+                  ) : null}
+                </div>
+              ))
+            )}
+          </aside>
+        </div>
+      ) : null}
     </div>
   );
 }

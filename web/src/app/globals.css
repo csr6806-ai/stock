@@ -1,13 +1,25 @@
 :root {
-  --bg: #0b1220;
-  --panel: #121a2b;
-  --border: #243049;
-  --text: #e8eefc;
-  --muted: #93a0b8;
-  --accent: #3b82f6;
-  --up: #ef4444;
-  --down: #60a5fa;
-  --warn: #f59e0b;
+  --bg: #071317;
+  --bg-mid: #0c1c22;
+  --panel: #102429;
+  --panel-2: #143038;
+  --panel-elevated: #1a3a44;
+  --border: #2a4a54;
+  --border-soft: color-mix(in srgb, var(--border) 65%, transparent);
+  --text: #e7f2f4;
+  --muted: #8eabb3;
+  --accent: #2f9e8b;
+  --accent-2: #3db8a2;
+  --up: #e35d5d;
+  --down: #5aa7d9;
+  --warn: #d4a017;
+  --token-buy: #3db8a2;
+  --token-sell: #e35d5d;
+  --token-stop: #d4a017;
+  --token-schedule: #5aa7d9;
+  --token-deploy: #c084fc;
+  --shadow-panel: 0 10px 28px color-mix(in srgb, #000 35%, transparent);
+  --touch-min: 44px;
 }
 
 * {
@@ -19,9 +31,12 @@ body {
   margin: 0;
   padding: 0;
   min-height: 100%;
-  background: radial-gradient(1200px 600px at 10% -10%, #1a2744, var(--bg));
+  background:
+    radial-gradient(900px 480px at 8% -8%, #13414a 0%, transparent 55%),
+    radial-gradient(700px 420px at 92% 8%, #0f2f38 0%, transparent 50%),
+    linear-gradient(165deg, var(--bg-mid), var(--bg));
   color: var(--text);
-  font-family: "IBM Plex Sans KR", "Pretendard", "Noto Sans KR", system-ui, sans-serif;
+  font-family: var(--font-sans), "IBM Plex Sans KR", "Noto Sans KR", system-ui, sans-serif;
 }
 
 a {
@@ -47,19 +62,33 @@ a {
 }
 
 .card {
-  background: color-mix(in srgb, var(--panel) 92%, black);
-  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--panel) 94%, black);
+  border: 1px solid var(--border-soft);
   border-radius: 14px;
   padding: 0.9rem 1rem;
+  box-shadow: var(--shadow-panel);
+}
+
+button.card {
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  width: 100%;
+  cursor: pointer;
+}
+
+.card.panel-depth-2 {
+  background: color-mix(in srgb, var(--panel-2) 92%, black);
 }
 
 .btn {
   appearance: none;
   border: 1px solid var(--border);
-  background: #1b2740;
+  background: var(--panel-2);
   color: var(--text);
   border-radius: 10px;
   padding: 0.45rem 0.8rem;
+  min-height: var(--touch-min);
   cursor: pointer;
   font: inherit;
 }
@@ -75,13 +104,19 @@ a {
   cursor: not-allowed;
 }
 
+.btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, white);
+  outline-offset: 2px;
+}
+
 input {
   width: 100%;
   border: 1px solid var(--border);
-  background: #0d1526;
+  background: #0a181c;
   color: var(--text);
   border-radius: 10px;
   padding: 0.55rem 0.7rem;
+  min-height: var(--touch-min);
   font: inherit;
 }
 
@@ -114,7 +149,7 @@ input {
   gap: 0.35rem;
   border-radius: 999px;
   padding: 0.15rem 0.55rem;
-  background: #1b2740;
+  background: var(--panel-2);
   border: 1px solid var(--border);
   font-size: 0.75rem;
   color: var(--muted);
@@ -134,7 +169,7 @@ input {
   margin: 0 -0.35rem 0.55rem;
   padding: 0.45rem 0.35rem 0.55rem;
   background: color-mix(in srgb, var(--panel) 94%, black);
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  border-bottom: 1px solid var(--border-soft);
 }
 
 .feed {
@@ -166,8 +201,9 @@ input {
 .btn-link {
   border: 0;
   background: transparent;
-  color: var(--accent);
+  color: var(--accent-2);
   padding: 0.15rem 0;
+  min-height: auto;
   font-size: 0.75rem;
   margin-top: 0.15rem;
 }
@@ -182,12 +218,36 @@ input {
 }
 
 .feed-item.BUY {
-  border-left-color: var(--up);
+  border-left-color: var(--token-buy);
 }
 
 .feed-item.SELL,
 .feed-item.STOP {
-  border-left-color: var(--down);
+  border-left-color: var(--token-sell);
+}
+
+.feed-item.SCHEDULE {
+  border-left-color: var(--token-schedule);
+}
+
+.feed-item.DEPLOY {
+  border-left-color: var(--token-deploy);
+}
+
+.token-buy {
+  color: var(--token-buy);
+}
+.token-sell {
+  color: var(--token-sell);
+}
+.token-stop {
+  color: var(--token-stop);
+}
+.token-schedule {
+  color: var(--token-schedule);
+}
+.token-deploy {
+  color: var(--token-deploy);
 }
 
 .muted {
@@ -205,7 +265,7 @@ th,
 td {
   text-align: left;
   padding: 0.35rem 0.4rem;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-bottom: 1px solid var(--border-soft);
 }
 
 th {
@@ -226,11 +286,11 @@ th {
   padding: 0.55rem 0.35rem 0.45rem;
   background: linear-gradient(
     180deg,
-    color-mix(in srgb, var(--bg) 92%, #152038) 0%,
+    color-mix(in srgb, var(--bg) 92%, #0f2a32) 0%,
     color-mix(in srgb, var(--bg) 88%, transparent) 100%
   );
   backdrop-filter: blur(10px);
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-bottom: 1px solid var(--border-soft);
 }
 
 .dash-header {
@@ -248,6 +308,18 @@ th {
 
 .tab-panel {
   outline: none;
+  animation: tab-fade 180ms ease-out;
+}
+
+@keyframes tab-fade {
+  from {
+    opacity: 0.55;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .dash-brand,
@@ -259,8 +331,10 @@ th {
 }
 
 .brand-mark {
-  letter-spacing: -0.02em;
-  font-size: 1.05rem;
+  font-family: var(--font-display), "Syne", "IBM Plex Sans KR", sans-serif;
+  letter-spacing: -0.03em;
+  font-size: 1.2rem;
+  font-weight: 700;
 }
 
 .tab-bar {
@@ -281,6 +355,7 @@ th {
   color: var(--muted);
   border-radius: 9px;
   padding: 0.45rem 0.85rem;
+  min-height: var(--touch-min);
   cursor: pointer;
   font: inherit;
   display: inline-flex;
@@ -293,11 +368,7 @@ th {
   outline-offset: 2px;
 }
 
-.tab-btn.active {
-  background: var(--accent);
-  color: #fff;
-}
-
+.tab-btn.active,
 .tab-btn[aria-selected="true"] {
   background: var(--accent);
   color: #fff;
@@ -315,20 +386,93 @@ th {
   padding: 0 0.35rem;
 }
 
+.kpi-card {
+  position: relative;
+  overflow: hidden;
+  transition: border-color 140ms ease, transform 140ms ease;
+}
+
+.kpi-card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--border);
+}
+
+.kpi-card.kpi-primary::before {
+  background: var(--accent);
+  width: 4px;
+}
+
+.kpi-card.kpi-buy::before {
+  background: var(--token-buy);
+}
+
+.kpi-card.kpi-sell::before {
+  background: var(--token-sell);
+}
+
+button.kpi-card.kpi-sell::before {
+  background: var(--token-sell);
+}
+
+.kpi-card.kpi-warn::before {
+  background: var(--token-stop);
+}
+
+.kpi-card.kpi-clickable {
+  cursor: pointer;
+}
+
+.kpi-card.kpi-clickable:hover,
+.kpi-card.kpi-clickable:focus-visible {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  transform: translateY(-1px);
+  outline: none;
+}
+
+.kpi-card .kpi-label {
+  font-size: 0.75rem;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+
 .kpi-card .kpi-value {
-  font-size: 1.6rem;
+  font-family: var(--font-display), "Syne", "IBM Plex Sans KR", sans-serif;
+  font-size: 1.7rem;
+  font-weight: 700;
+  margin-top: 0.2rem;
+  letter-spacing: -0.02em;
+}
+
+.kpi-card .kpi-value.kpi-secondary {
+  font-size: 1.15rem;
   font-weight: 600;
-  margin-top: 0.15rem;
+}
+
+.kpi-card .kpi-value .kpi-secondary {
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--muted);
 }
 
 .kpi-brief {
   font-size: 0.95rem;
   margin-top: 0.35rem;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
 }
 
 .panel-title {
   margin: 0 0 0.6rem;
-  font-size: 0.95rem;
+  font-family: var(--font-display), "Syne", "IBM Plex Sans KR", sans-serif;
+  font-size: 1rem;
+  letter-spacing: -0.02em;
 }
 
 .panel-tools {
@@ -400,30 +544,150 @@ th {
   border-radius: 6px;
   padding: 0.1rem 0.4rem;
   font-size: 0.75rem;
-  background: #1b2740;
+  background: var(--panel-2);
   border: 1px solid var(--border);
 }
 
 .status-chip.tone-ok {
   color: #86efac;
-  border-color: color-mix(in srgb, #22c55e 45%, var(--border));
+  border-color: color-mix(in srgb, var(--token-buy) 45%, var(--border));
 }
 
 .status-chip.tone-warn {
   color: #fcd34d;
-  border-color: color-mix(in srgb, #f59e0b 45%, var(--border));
+  border-color: color-mix(in srgb, var(--token-stop) 45%, var(--border));
 }
 
 .status-chip.tone-info {
   color: #93c5fd;
-  border-color: color-mix(in srgb, #3b82f6 45%, var(--border));
+  border-color: color-mix(in srgb, var(--token-schedule) 45%, var(--border));
 }
 
-@media (max-width: 720px) {
-  .search-input {
-    width: 100%;
-    margin-left: 0;
+.health-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.65rem;
+  align-items: center;
+  margin: 0 0 0.75rem;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel-2) 80%, transparent);
+  font-size: 0.78rem;
+}
+
+.health-strip .health-ok {
+  color: var(--token-buy);
+}
+
+.health-strip .health-bad {
+  color: var(--token-sell);
+}
+
+.health-strip .health-warn {
+  color: var(--token-stop);
+}
+
+.live-dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: var(--token-buy);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--token-buy) 55%, transparent);
+  animation: live-pulse 1.8s ease-out infinite;
+}
+
+.live-dot.paused {
+  background: var(--muted);
+  animation: none;
+}
+
+@keyframes live-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--token-buy) 45%, transparent);
   }
+  70% {
+    box-shadow: 0 0 0 8px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: color-mix(in srgb, #000 55%, transparent);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.drawer-panel {
+  width: min(420px, 100%);
+  height: 100%;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+  padding: 1rem 1.1rem 1.5rem;
+  overflow: auto;
+  box-shadow: -12px 0 40px color-mix(in srgb, #000 40%, transparent);
+  animation: drawer-in 180ms ease-out;
+}
+
+@keyframes drawer-in {
+  from {
+    transform: translateX(16px);
+    opacity: 0.7;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+.drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.85rem;
+}
+
+.login-hero {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 1.5rem;
+  background:
+    linear-gradient(120deg, color-mix(in srgb, #071317 55%, transparent), #071317 60%),
+    radial-gradient(ellipse at 20% 30%, #1a5a5e 0%, transparent 50%),
+    radial-gradient(ellipse at 80% 70%, #0d3a44 0%, transparent 45%),
+    #071317;
+}
+
+.login-hero-inner {
+  width: min(440px, 100%);
+}
+
+.login-brand {
+  font-family: var(--font-display), "Syne", "IBM Plex Sans KR", sans-serif;
+  font-size: clamp(2.4rem, 8vw, 3.4rem);
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  margin: 0 0 0.4rem;
+  line-height: 1.05;
+}
+
+.login-lead {
+  margin: 0 0 1.25rem;
+  color: var(--muted);
+  font-size: 1rem;
+  max-width: 28ch;
+}
+
+.login-form {
+  display: grid;
+  gap: 0.75rem;
 }
 
 .pos-tools {
@@ -439,4 +703,67 @@ th {
 
 .table-dense th {
   font-size: 0.75rem;
+}
+
+@media (max-width: 720px) {
+  .shell {
+    padding: 0.65rem 0.75rem 5.5rem;
+  }
+
+  .dash-sticky {
+    margin-bottom: 0.55rem;
+    padding-bottom: 0.25rem;
+  }
+
+  .dash-header {
+    margin-bottom: 0.25rem;
+  }
+
+  .brand-mark {
+    font-size: 1.05rem;
+  }
+
+  .tab-bar.desktop-tabs {
+    display: none;
+  }
+
+  .bottom-tabs {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 50;
+    display: flex;
+    gap: 0.25rem;
+    padding: 0.45rem 0.55rem calc(0.45rem + env(safe-area-inset-bottom));
+    background: color-mix(in srgb, var(--panel) 94%, black);
+    border-top: 1px solid var(--border);
+    backdrop-filter: blur(12px);
+  }
+
+  .bottom-tabs .tab-btn {
+    flex: 1;
+    justify-content: center;
+    min-height: var(--touch-min);
+    font-size: 0.85rem;
+  }
+
+  .sticky-filters {
+    top: 3.6rem;
+  }
+
+  .search-input {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .dash-actions .pill.hide-mobile {
+    display: none;
+  }
+}
+
+@media (min-width: 721px) {
+  .bottom-tabs {
+    display: none;
+  }
 }
