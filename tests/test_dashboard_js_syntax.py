@@ -91,6 +91,20 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_v9_controls_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        login = (ROOT / "dashboard" / "templates" / "login.html").read_text(encoding="utf-8")
+        for needle in (
+            "mem-warn",
+            "new-pulse",
+            'id="posCountBadge"',
+            'id="copyAnalyticsBtn"',
+            "health-asof",
+            "healthAbs",
+        ):
+            self.assertIn(needle, html, needle)
+        self.assertIn("border-teal-500/40", login)
+
 
 if __name__ == "__main__":
     unittest.main()
