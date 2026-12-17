@@ -278,7 +278,7 @@
 
 #### Drive `dev_prompts` 일일 자동 적용
 
-- Google Drive **`dev_prompts`** 폴더에 올라온 고도화 md를 Cloud Agent가 **매일 점검**해, `dev_prompt_registry`에 없는 건만 날짜순 구현·`main` 즉시 머지한다 (`.cursor/rules/dev-prompt-queue.mdc`).
+- Google Drive **`dev_prompts`** 폴더에 올라온 고도화 md를 Cloud Agent가 **매일 22:30(KST)** 점검해, `dev_prompt_registry`에 없는 건만 날짜순 구현·`main` 즉시 머지한다 (`.cursor/rules/dev-prompt-queue.mdc`).
 - 로컬 미러: `dev_prompts/*.md` · 대기열 `python -m utils.dev_prompt_queue status` · 최초 1회 `baseline` · 알림 `python scripts/notify_dev_prompt_queue.py` (데일리 브리핑 직후에도 실행).
 
 #### `고도화` (`elevate`) — 15분 승인형 AI 개발
