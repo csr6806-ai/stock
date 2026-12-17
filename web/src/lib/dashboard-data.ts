@@ -148,9 +148,16 @@ export async function fetchPositions(): Promise<Json> {
   };
 }
 
+function normalizeAnalyticsDays(days: number): 7 | 14 | 30 {
+  if (days <= 7) return 7;
+  if (days <= 14) return 14;
+  return 30;
+}
+
 export async function fetchAnalytics(days = 30): Promise<Json> {
+  const safeDays = normalizeAnalyticsDays(Number.isFinite(days) ? days : 30);
   const sb = getSupabaseAdmin();
-  if (!sb) return { ...emptyAnalytics(days), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
+  if (!sb) return { ...emptyAnalytics(safeDays), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
   const { data, error } = await sb
     .from("dashboard_snapshots")
     .select("payload, data_warning, as_of")
@@ -158,14 +165,16 @@ export async function fetchAnalytics(days = 30): Promise<Json> {
     .maybeSingle();
   if (error || !data?.payload) {
     return {
-      ...emptyAnalytics(days),
+      ...emptyAnalytics(safeDays),
       data_warning: error?.message || "analytics 스냅샷 없음",
     };
   }
   const payload = data.payload as Json;
+  const rows = Array.isArray(payload.daily_pnl) ? (payload.daily_pnl as Json[]) : [];
   return {
     ...payload,
-    days: payload.days ?? days,
+    days: safeDays,
+    daily_pnl: rows.slice(-safeDays),
     data_warning: data.data_warning || payload.data_warning || "",
     as_of: data.as_of || payload.as_of,
   };
