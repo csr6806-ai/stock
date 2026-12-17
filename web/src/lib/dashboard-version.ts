@@ -7,7 +7,7 @@
  * - 운영 정본은 FastAPI `dashboard/version.py` — 여기 값과 맞춰 둔다
  * - Vercel(`web/`)은 보조면: `main` 머지 후 자동 배포(봇 재기동 불필요)
  */
-export const DASHBOARD_UI_VERSION = "2.7";
+export const DASHBOARD_UI_VERSION = "2.8";
 
 export function dashboardVersionLabel(version = DASHBOARD_UI_VERSION): string {
   return `v${version}`;
