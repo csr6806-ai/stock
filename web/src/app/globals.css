@@ -170,13 +170,36 @@ th {
   font-size: 0.8rem;
 }
 
+.dash-sticky {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  margin: 0 -0.35rem 0.85rem;
+  padding: 0.55rem 0.35rem 0.45rem;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg) 92%, #152038) 0%,
+    color-mix(in srgb, var(--bg) 88%, transparent) 100%
+  );
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+
 .dash-header {
   display: flex;
   flex-wrap: wrap;
   gap: 0.6rem;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 0.85rem;
+  margin-bottom: 0.55rem;
+}
+
+.as-of-pill {
+  color: var(--text);
+}
+
+.tab-panel {
+  outline: none;
 }
 
 .dash-brand,
@@ -196,7 +219,7 @@ th {
   display: flex;
   flex-wrap: wrap;
   gap: 0.35rem;
-  margin-bottom: 1rem;
+  margin-bottom: 0;
   padding: 0.3rem;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -217,7 +240,17 @@ th {
   gap: 0.4rem;
 }
 
+.tab-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 70%, white);
+  outline-offset: 2px;
+}
+
 .tab-btn.active {
+  background: var(--accent);
+  color: #fff;
+}
+
+.tab-btn[aria-selected="true"] {
   background: var(--accent);
   color: #fff;
 }

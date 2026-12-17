@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
+import { formatRelativeAsOf } from "@/lib/relative-time";
 
 type Overview = {
   active_stop_count?: number;
@@ -158,6 +159,7 @@ export function DashboardClient() {
   const [category, setCategory] = useState("");
   const [q, setQ] = useState("");
   const [error, setError] = useState("");
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const refresh = useCallback(async () => {
     try {
@@ -195,8 +197,15 @@ export function DashboardClient() {
     return () => clearInterval(id);
   }, [refresh]);
 
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => clearInterval(id);
+  }, []);
+
   const botLabel = overview.bot?.active || "unknown";
   const mem = overview.memory || {};
+  const relativeAsOf = formatRelativeAsOf(overview.as_of, nowMs);
+  const asOfTitle = overview.as_of || "";
 
   const latestCum = useMemo(() => {
     const rows = analytics.daily_pnl || [];
@@ -209,6 +218,21 @@ export function DashboardClient() {
   const reviewTotal =
     Number(buy.total || 0) + Number(sell.total || 0) + Number(deferred.total || 0);
 
+  function onTabKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    const idx = TABS.findIndex((t) => t.id === tab);
+    if (idx < 0) return;
+    let next = idx;
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (idx + 1) % TABS.length;
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (idx - 1 + TABS.length) % TABS.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = TABS.length - 1;
+    else return;
+    e.preventDefault();
+    setTab(TABS[next].id);
+    const el = document.getElementById(`dash-tab-${TABS[next].id}`);
+    el?.focus();
+  }
+
   async function logout() {
     await fetch("/api/admin/logout", { method: "POST" });
     router.replace("/login");
@@ -216,42 +240,62 @@ export function DashboardClient() {
 
   return (
     <div className="shell">
-      <header className="dash-header">
-        <div className="dash-brand">
-          <strong className="brand-mark">ai-stock</strong>
-          <span className="pill">{botLabel}</span>
-          <span className="pill tabular">
-            MEM {mem.mem_available_mb ?? "-"}/{mem.mem_total_mb ?? "-"} MB
-          </span>
-        </div>
-        <div className="dash-actions">
-          <span className="muted tabular">{overview.as_of || "-"}</span>
-          <span className="pill">polling {POLL_MS / 1000}s</span>
-          <button className="btn" type="button" onClick={() => void logout()}>
-            로그아웃
-          </button>
-        </div>
-      </header>
+      <div className="dash-sticky">
+        <header className="dash-header">
+          <div className="dash-brand">
+            <strong className="brand-mark">ai-stock</strong>
+            <span className="pill">{botLabel}</span>
+            <span className="pill tabular">
+              MEM {mem.mem_available_mb ?? "-"}/{mem.mem_total_mb ?? "-"} MB
+            </span>
+          </div>
+          <div className="dash-actions">
+            <span className="pill as-of-pill" title={asOfTitle}>
+              갱신 <span className="tabular">{relativeAsOf}</span>
+            </span>
+            <span className="pill">polling {POLL_MS / 1000}s</span>
+            <button className="btn" type="button" onClick={() => void logout()}>
+              로그아웃
+            </button>
+          </div>
+        </header>
 
-      <nav className="tab-bar" aria-label="대시보드 섹션">
-        {TABS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            className={`tab-btn ${tab === t.id ? "active" : ""}`}
-            onClick={() => setTab(t.id)}
-          >
-            {t.label}
-            {t.id === "review" && reviewTotal > 0 ? (
-              <span className="tab-count">{reviewTotal}</span>
-            ) : null}
-          </button>
-        ))}
-      </nav>
+        <div
+          className="tab-bar"
+          role="tablist"
+          aria-label="대시보드 섹션"
+          onKeyDown={onTabKeyDown}
+        >
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              id={`dash-tab-${t.id}`}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.id}
+              aria-controls={`dash-panel-${t.id}`}
+              tabIndex={tab === t.id ? 0 : -1}
+              className={`tab-btn ${tab === t.id ? "active" : ""}`}
+              onClick={() => setTab(t.id)}
+            >
+              {t.label}
+              {t.id === "review" && reviewTotal > 0 ? (
+                <span className="tab-count">{reviewTotal}</span>
+              ) : null}
+            </button>
+          ))}
+        </div>
+      </div>
 
       {error ? <p className="warn">{error}</p> : null}
       {overview.data_warning ? <p className="warn">{overview.data_warning}</p> : null}
 
+      <div
+        id={`dash-panel-${tab}`}
+        role="tabpanel"
+        aria-labelledby={`dash-tab-${tab}`}
+        className="tab-panel"
+      >
       {tab === "overview" ? (
         <>
           <section className="kpi-grid" style={{ marginBottom: "0.9rem" }}>
@@ -497,6 +541,7 @@ export function DashboardClient() {
           </div>
         </section>
       ) : null}
+      </div>
     </div>
   );
 }
