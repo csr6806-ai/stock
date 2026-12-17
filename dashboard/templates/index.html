@@ -242,6 +242,15 @@
     #closeHelpBtn:hover { border-color:var(--accent-2)!important; }
     #posHeatLegend { letter-spacing:-0.01em; }
     @media (prefers-reduced-motion:reduce){ #kpiBuyJump:hover { transform:none; } }
+
+    /* v25 */
+    #collapseAllBtn { letter-spacing:-0.02em; }
+    #kpiSellJump { transition: transform .15s ease; }
+    #kpiSellJump:hover { transform:translateY(-2px); }
+    #closeBriefBtn:hover { border-color:var(--accent-2)!important; }
+    #markSeenBtn { letter-spacing:-0.02em; }
+    #hdrMoreBtn:hover { border-color:var(--accent-2)!important; }
+    @media (prefers-reduced-motion:reduce){ #kpiSellJump:hover { transform:none; } }
   </style>
 </head>
 <body class="min-h-full bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -382,6 +391,7 @@
         <li><kbd>Shift+E</kbd> 복기펼침 · <kbd>Shift+W</kbd> 복기접기 · <kbd>4</kbd> 포지션 · <kbd>5</kbd> 요약복사 · <kbd>6</kbd> 피드CSV</li>
         <li><kbd>7</kbd> 분석메타 · <kbd>8</kbd> 손익차트 · <kbd>9</kbd> 30일 · <kbd>;</kbd> 복기요약 · Esc 복기검색클리어</li>
         <li><kbd>[</kbd> 검색 · <kbd>]</kbd> 종목필터 · <kbd>-</kbd> 포지션CSV · <kbd>=</kbd> 확인 · <kbd>'</kbd> 브리핑</li>
+        <li><kbd>`</kbd> 버전복사 · <kbd>Shift+X</kbd> 종목클리어 · <kbd>Shift+Z</kbd> 복기클리어 · <kbd>Shift+Q</kbd> PnL리셋 · <kbd>Shift+.</kbd> 피드</li>
       </ul>
     </div>
   </div>
@@ -878,8 +888,11 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       else if(e.key==='p'||e.key==='P'||e.key==='s'||e.key==='S'){ e.preventDefault(); const s=document.getElementById('sseToggle'); s.checked=!s.checked; paintSseLabel(); connectSSE(); updateHealth(); savePrefs(); used=true; }
       else if(e.key==='f'||e.key==='F'){ e.preventDefault(); setFrozen(!frozen); used=true; }
       else if(e.key==='/' && !e.shiftKey){ e.preventDefault(); const es=document.getElementById('eventSearch'); if(es){ setTab('overview'); es.focus(); es.select(); } used=true; }
+      else if((e.key==='x'||e.key==='X') && e.shiftKey){ e.preventDefault(); const ps=document.getElementById('posSearch'); if(ps){ ps.value=''; savePrefs(); renderPositions(lastPositions); flash('종목필터 초기화'); } used=true; }
       else if(e.key==='x'||e.key==='X'){ e.preventDefault(); const es=document.getElementById('eventSearch'); if(es){ es.value=''; savePrefs(); loadEvents(); flash('검색 초기화'); } used=true; }
+      else if((e.key==='z'||e.key==='Z') && e.shiftKey){ e.preventDefault(); const rs=document.getElementById('reviewSearch'); if(rs){ rs.value=''; savePrefs(); loadReview(); flash('복기검색 초기화'); } used=true; }
       else if(e.key==='z'||e.key==='Z'){ e.preventDefault(); hideEmptyReview=!hideEmptyReview; savePrefs(); const heb=document.getElementById('hideEmptyReviewBtn'); if(heb) heb.textContent=hideEmptyReview?'빈숨김':'빈섹션'; if(activeTab==='review') loadReview(); flash(hideEmptyReview?'빈섹션 숨김':'빈섹션 표시'); used=true; }
+      else if((e.key==='q'||e.key==='Q') && e.shiftKey){ e.preventDefault(); posPnlFilter='all'; paintPosPnl(); renderPositions(lastPositions); savePrefs(); flash('PnL전체'); used=true; }
       else if(e.key==='q'||e.key==='Q'){ e.preventDefault(); posPnlFilter=posPnlFilter==='all'?'profit':posPnlFilter==='profit'?'loss':'all'; paintPosPnl(); renderPositions(lastPositions); savePrefs(); used=true; }
       else if(e.key==='k'||e.key==='K'){ e.preventDefault(); const ps=document.getElementById('posSearch'); if(ps){ setTab('overview'); ps.focus(); ps.select(); } used=true; }
       else if(e.key==='j'||e.key==='J'){ e.preventDefault(); posSort=posSort==='pnl_asc'?'pnl_desc':posSort==='pnl_desc'?'default':'pnl_asc'; savePrefs(); paintPosSort(); renderPositions(lastPositions); used=true; }
@@ -887,7 +900,9 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       else if(e.key==='v'||e.key==='V'){ e.preventDefault(); toggleTheme(); used=true; }
       else if(e.key==='0'||e.code==='Digit0'){ e.preventDefault(); activeCat=''; refreshPills(); savePrefs(); setTab('overview'); loadEvents(); flash('카테고리 전체'); used=true; }
       else if(e.key===','){ e.preventDefault(); POLL_MS=POLL_OPTIONS[(POLL_OPTIONS.indexOf(POLL_MS)+1)%POLL_OPTIONS.length]; paintPollBtn(); savePrefs(); restartPollTimer(); flash('poll '+(POLL_MS/1000)+'s'); used=true; }
+      else if((e.code==='Period' && e.shiftKey) || e.key==='>'){ e.preventDefault(); setTab('overview'); setTimeout(()=>{ const el=document.getElementById('feedCard'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); },80); used=true; }
       else if(e.key==='.'){ e.preventDefault(); window.scrollTo({top:0,behavior:'smooth'}); used=true; }
+      else if(e.key==='`' || e.code==='Backquote'){ e.preventDefault(); (async()=>{ const text=(document.getElementById('versionChip')?.textContent||'').trim(); try{ await navigator.clipboard.writeText(text); flash('버전 복사'); }catch(err){ flash('복사 실패: 권한/차단'); } })(); used=true; }
       else if(e.key==='4'||e.code==='Digit4'){ e.preventDefault(); setTab('overview'); setTimeout(()=>{ const el=document.getElementById('positionsCard'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); },80); used=true; }
       else if(e.key==='5'||e.code==='Digit5'){ e.preventDefault(); const b=document.getElementById('posCopyBtn'); if(b) b.click(); used=true; }
       else if(e.key==='6'||e.code==='Digit6'){ e.preventDefault(); const b=document.getElementById('feedCsvBtn'); if(b) b.click(); used=true; }
