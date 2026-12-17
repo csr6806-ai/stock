@@ -148,7 +148,9 @@ _DEMOTE_WEIGHT = (
     ("GAP_WAIT", 11),
     ("CROWD", 10),
     ("CHASE", 10),
+    ("CLOSE_VWAP_CHASE", 12),
     ("CLOSE_GUARD", 9),
+    ("LIVE_SCAN_CAP", 9),
     ("STALE", 8),
 )
 
@@ -190,7 +192,11 @@ def _parse_quote(info: dict) -> tuple[int, float | None]:
 
 
 def apply_live_entry_check(result, host: str | None = None) -> None:
-    """R12: 리포트 직전 live 시세로 plan premium·당일 추격 재검증."""
+    """R12: 리포트 직전 live 시세로 plan premium·당일 추격 재검증.
+
+    통과 후보가 live_check_top_n 개를 채울 때까지 live_check_max_scan 위까지
+    동적 백필 스캔한다. 스캔 밖·미검증 후순위는 LIVE_SCAN_CAP 으로 표시·관망.
+    """
     cfg = get_recmtotal_settings()
     if not cfg.get("live_entry_check", True):
         return
@@ -201,23 +207,29 @@ def apply_live_entry_check(result, host: str | None = None) -> None:
     prem_cap = float(eg.get("plan_max_premium_pct", 2.0))
     max_chg = float(eg.get("max_change_pct", 8.0))
     chase_gap = float(cfg.get("chase_gap_pct", eg.get("gap_pct", 4.0)))
-    top_n = int(cfg.get("live_check_top_n", 5))
+    target_pass = max(1, int(cfg.get("live_check_top_n", 5)))
+    max_scan = max(target_pass, int(cfg.get("live_check_max_scan", 12)))
     from utils.settings import get_auto_buy_settings
 
     min_score = get_auto_buy_settings()["min_score"]
     notes = dict(getattr(result, "rule_notes", None) or {})
     quotes = dict(getattr(result, "live_quotes", None) or {})
     n_block = n_skip = 0
-    checked = 0
+    scanned = 0
+    passed = 0
+    checked_codes: set[str] = set()
+
     for i in result.ranked:
-        if checked >= top_n:
+        if scanned >= max_scan or passed >= target_pass:
             break
         if i.total < min_score:
             continue
+        # 규칙 필터 등 이미 하드 제외 — 스캔 카운트·호가 조회 생략
         if getattr(i, "log_action", "") == "buy_block":
             continue
-        checked += 1
+        scanned += 1
         code = i.chart.code
+        checked_codes.add(code)
         try:
             from api.ka10001 import fn_ka10001
 
@@ -260,15 +272,39 @@ def apply_live_entry_check(result, host: str | None = None) -> None:
             if not getattr(i, "log_action", ""):
                 i.log_action = "buy_ok"
                 i.log_note = stamp
+            passed += 1
+
+    # 스캔 밖·목표 통과 후 남은 후보 — 무검증 진입 방지
+    n_cap = 0
+    for i in result.ranked:
+        code = i.chart.code
+        if code in checked_codes:
+            continue
+        if i.total < min_score:
+            continue
+        if getattr(i, "log_action", "") == "buy_block":
+            continue
+        _append_note(notes, code, "LIVE_SCAN_CAP")
+        if getattr(i, "log_action", "") == "buy_ok":
+            i.log_action = "observe"
+            i.log_note = "LIVE_SCAN_CAP"
+        n_cap += 1
+
     result.live_quotes = quotes
     result.rule_notes = notes
-    if n_block:
+    result.live_scanned = scanned
+    result.live_passed = passed
+    if n_block or n_cap:
         result.ranked = _soft_demote(result.ranked, notes)
     bits = []
     if n_block:
         bits.append(f"LIVE차단 {n_block}")
     if n_skip:
         bits.append(f"LIVE스킵 {n_skip}")
+    if scanned or passed:
+        bits.append(f"LIVE스캔 {scanned}/{max_scan}·통과 {passed}/{target_pass}")
+    if n_cap:
+        bits.append(f"LIVE캡 {n_cap}")
     if bits:
         prev = result.rule_summary or ""
         bit = " · ".join(bits)
@@ -429,10 +465,15 @@ def apply_tape_confirm(result, *, market_open: bool | None = None) -> None:
     eg = get_entry_guard()
     min_pace = float(eg.get("min_value_pace", 0.5))
     min_str = float(cfg.get("tape_min_strength", 95))
+    phase = session_act_phase()
+    if phase == "close_guard":
+        close_str = float(cfg.get("tape_close_min_strength", 105.0))
+        min_str = max(min_str, close_str)
     max_spread = int(eg.get("max_spread_ticks", 3))
     min_score = get_auto_buy_settings()["min_score"]
     notes = dict(getattr(result, "rule_notes", None) or {})
     n_wait = n_ok = n_skip = n_nodata = 0
+    n_close_tight = 0
 
     def _nodata(code: str, item) -> None:
         nonlocal n_nodata
@@ -461,7 +502,11 @@ def apply_tape_confirm(result, *, market_open: bool | None = None) -> None:
         if pace is not None and float(pace) < min_pace:
             tags.append(f"TAPE_WAIT(pace={float(pace):.2f}<{min_pace:g})")
         if strength is not None and float(strength) < min_str:
-            tags.append(f"TAPE_WAIT(strength={float(strength):.0f}<{min_str:g})")
+            tag_s = f"TAPE_WAIT(strength={float(strength):.0f}<{min_str:g})"
+            if phase == "close_guard":
+                tag_s += "·CLOSE"
+                n_close_tight += 1
+            tags.append(tag_s)
         if spread is not None and int(spread) > max_spread:
             tags.append(f"TAPE_WAIT(spread={int(spread)}틱>{max_spread})")
         if tags:
@@ -480,6 +525,7 @@ def apply_tape_confirm(result, *, market_open: bool | None = None) -> None:
             _append_note(notes, code, "TAPE_OK")
             n_ok += 1
     result.rule_notes = notes
+    result.close_tightened_demotes = int(getattr(result, "close_tightened_demotes", 0) or 0) + n_close_tight
     if n_wait or n_nodata:
         result.ranked = _soft_demote(result.ranked, notes)
     bits = []
@@ -491,6 +537,8 @@ def apply_tape_confirm(result, *, market_open: bool | None = None) -> None:
         bits.append(f"TAPE미확인 {n_nodata}")
     if n_skip:
         bits.append(f"TAPE스킵 {n_skip}")
+    if phase == "close_guard":
+        bits.append(f"마감체결≥{min_str:g}")
     if bits:
         prev = result.rule_summary or ""
         bit = " · ".join(bits)
@@ -514,11 +562,32 @@ def _ref_price(result, item) -> float:
     return _ref_price_with_source(result, item)[0]
 
 
+def _vwap_of(item) -> float:
+    """장중 VWAP — metrics.vwap 또는 liquidity.vwap. 없으면 0 (계산 스킵)."""
+    metrics = getattr(item.chart, "metrics", None) or {}
+    try:
+        v = float(metrics.get("vwap") or 0)
+        if v > 0:
+            return v
+    except (TypeError, ValueError):
+        pass
+    liq = getattr(item.chart, "liquidity", None)
+    if liq is not None:
+        try:
+            v = float(getattr(liq, "vwap", 0) or 0)
+            if v > 0:
+                return v
+        except (TypeError, ValueError):
+            pass
+    return 0.0
+
+
 def apply_entry_zone_gate(result, *, market_open: bool | None = None) -> None:
     """R14: live/close ↔ plan.entry 근접만 buy_ok 유지.
 
     장중이고 `entry_zone_require_live_intraday`이면 live_quotes 없이
     전일 종가로 ENTRY_ZONE을 부여하지 않고 observe로 강등한다.
+    마감 가드 구간에서는 VWAP 괴리 상한(`close_max_vwap_premium_pct`)을 적용한다.
     """
     from utils.settings import get_auto_buy_settings
 
@@ -533,9 +602,14 @@ def apply_entry_zone_gate(result, *, market_open: bool | None = None) -> None:
     eg = get_entry_guard()
     below = float(cfg.get("entry_zone_below_pct", 3.0))
     above = float(eg.get("plan_max_premium_pct", 2.0))
+    phase = session_act_phase()
+    try:
+        close_vwap_cap = max(0.0, float(cfg.get("close_max_vwap_premium_pct", 1.5)))
+    except (TypeError, ValueError):
+        close_vwap_cap = 1.5
     min_score = get_auto_buy_settings()["min_score"]
     notes = dict(getattr(result, "rule_notes", None) or {})
-    n_zone = n_dip = n_high = n_stop = n_nolive = 0
+    n_zone = n_dip = n_high = n_stop = n_nolive = n_vwap = 0
     for i in list(result.ranked):
         if i.total < min_score:
             continue
@@ -564,6 +638,18 @@ def apply_entry_zone_gate(result, *, market_open: bool | None = None) -> None:
             i.log_note = tag[:80]
             n_stop += 1
             continue
+        # 마감 가드: VWAP 대비 추격 제한 (vwap/price≤0 이면 스킵 — ZeroDivision 방지)
+        if phase == "close_guard":
+            vwap = _vwap_of(i)
+            if vwap > 0 and px > 0:
+                vwap_prem = (px / vwap - 1.0) * 100.0
+                if vwap_prem > close_vwap_cap + 1e-9:
+                    tag = f"CLOSE_VWAP_CHASE(+{vwap_prem:.1f}%>+{close_vwap_cap:g}%)"
+                    _append_note(notes, code, tag)
+                    i.log_action = "observe"
+                    i.log_note = tag[:80]
+                    n_vwap += 1
+                    continue
         dist = (px / entry - 1.0) * 100.0
         if -below <= dist <= above:
             _append_note(notes, code, f"ENTRY_ZONE(dist={dist:+.1f}%)")
@@ -582,7 +668,9 @@ def apply_entry_zone_gate(result, *, market_open: bool | None = None) -> None:
             i.log_note = tag[:80]
             n_high += 1
     result.rule_notes = notes
-    if n_dip or n_high or n_stop or n_nolive:
+    if n_vwap:
+        result.close_tightened_demotes = int(getattr(result, "close_tightened_demotes", 0) or 0) + n_vwap
+    if n_dip or n_high or n_stop or n_nolive or n_vwap:
         result.ranked = _soft_demote(result.ranked, notes)
     bits = []
     if n_zone:
@@ -595,10 +683,57 @@ def apply_entry_zone_gate(result, *, market_open: bool | None = None) -> None:
         bits.append(f"손절이하 {n_stop}")
     if n_nolive:
         bits.append(f"시세미확인 {n_nolive}")
+    if n_vwap:
+        bits.append(f"마감VWAP {n_vwap}")
     if bits:
         prev = result.rule_summary or ""
         bit = " · ".join(bits)
         result.rule_summary = f"{prev} · {bit}".strip(" ·") if prev else bit
+
+
+def format_backfill_close_guard_summary(result) -> str:
+    """백필·마감가드 텔레그램 요약 (이모지 없음)."""
+    from trading.report_format import SEP
+
+    scanned = int(getattr(result, "live_scanned", 0) or 0)
+    passed = int(getattr(result, "live_passed", 0) or 0)
+    cfg = get_recmtotal_settings()
+    target = int(cfg.get("live_check_top_n", 5))
+    max_scan = int(cfg.get("live_check_max_scan", 12))
+    close_demotes = int(getattr(result, "close_tightened_demotes", 0) or 0)
+    notes = getattr(result, "rule_notes", None) or {}
+    reason_counts: dict[str, int] = {}
+    for note in notes.values():
+        for token in (
+            "PREMIUM",
+            "CHASE_LIVE",
+            "TAPE_WAIT",
+            "CLOSE_VWAP_CHASE",
+            "LIVE_SCAN_CAP",
+            "LIVE_SKIP",
+        ):
+            if token in (note or ""):
+                reason_counts[token] = reason_counts.get(token, 0) + 1
+    reason_bits = ", ".join(f"{k} {v}" for k, v in list(reason_counts.items())[:6]) or "없음"
+    phase = getattr(result, "timing_phase", "") or session_act_phase()
+    close_str = float(cfg.get("tape_close_min_strength", 105.0))
+    vwap_cap = float(cfg.get("close_max_vwap_premium_pct", 1.5))
+    lines = [
+        SEP,
+        "[1] 통합추천 실전룰 백필 및 마감가드 점검",
+        f"* 실시간 스캔: 총 {scanned}종목 스캔 (목표 통과 {passed}/{target}종목 확보, 스캔상한 {max_scan})",
+        f"- 강등 사유: {reason_bits}",
+    ]
+    if phase == "close_guard" or close_demotes:
+        lines.append(
+            f"- 마감 구간: 체결강도 하한 {close_str:g} / VWAP 괴리 상한 +{vwap_cap:g}% "
+            f"(마감강등 {close_demotes})"
+        )
+    lines.append(
+        f"> 요약: LIVE 백필 검증·마감가드 (스캔 {scanned} · 통과 {passed} · 마감강등 {close_demotes})"
+    )
+    lines.append(SEP)
+    return "\n".join(lines)
 
 
 def _sector_name(item) -> str:

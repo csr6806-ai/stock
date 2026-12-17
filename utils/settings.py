@@ -630,12 +630,22 @@ def get_recmtotal_settings() -> dict:
         # R10–R15 타이밍
         "live_entry_check": bool(merged.get("live_entry_check", True)),
         "live_check_top_n": max(1, int(merged.get("live_check_top_n", 5))),
+        "live_check_max_scan": max(
+            max(1, int(merged.get("live_check_top_n", 5))),
+            int(merged.get("live_check_max_scan", 12)),
+        ),
         "session_act_gate": bool(merged.get("session_act_gate", True)),
         "close_guard_min": max(0, int(merged.get("close_guard_min", 20))),
         "signal_max_age_sec": max(0, int(merged.get("signal_max_age_sec", 900))),
         "stale_demote": bool(merged.get("stale_demote", True)),
         "tape_confirm": bool(merged.get("tape_confirm", True)),
         "tape_min_strength": max(0.0, float(merged.get("tape_min_strength", 95))),
+        "tape_close_min_strength": max(
+            0.0, float(merged.get("tape_close_min_strength", 105.0))
+        ),
+        "close_max_vwap_premium_pct": max(
+            0.0, float(merged.get("close_max_vwap_premium_pct", 1.5))
+        ),
         "tape_fail_closed_intraday": bool(merged.get("tape_fail_closed_intraday", True)),
         "entry_zone_gate": bool(merged.get("entry_zone_gate", True)),
         "entry_zone_below_pct": max(0.0, float(merged.get("entry_zone_below_pct", 3.0))),
