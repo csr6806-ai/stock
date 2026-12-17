@@ -275,43 +275,51 @@ class TradeReview:
 
 def load_fills(start: date, end: date, mode_tag: str) -> tuple[list[Fill], int, int]:
     """기간 [start, end] 체결 CSV (현재 모드) → 시간순 Fill, 읽지 못한 행 수, 주말 파일 행 수.
-    주말(휴장일) 파일은 장마감 동기화가 직전 거래일 체결을 다시 적은 중복이라 읽지 않는다."""
-    from utils.trade_log_paths import log_csv_path
+    주말(휴장일) 파일은 장마감 동기화가 직전 거래일 체결을 다시 적은 중복이라 읽지 않는다.
+    모드별 파일과 구형식(legacy YYYYMMDD.csv)을 함께 읽는다."""
+    from utils.trade_log_paths import legacy_log_csv_path, log_csv_path
 
     fills, bad, weekend = [], 0, 0
     day = start
     while day <= end:
-        path: Path = log_csv_path(f"{day:%Y%m%d}", "real" if mode_tag == "real" else "paper")
+        day_key = f"{day:%Y%m%d}"
+        mode_path = log_csv_path(day_key, "real" if mode_tag == "real" else "paper")
+        paths: list[Path] = []
+        for p in (mode_path, legacy_log_csv_path(day_key)):
+            if p.is_file() and p not in paths:
+                paths.append(p)
         is_weekend = day.weekday() >= 5
         day += timedelta(days=1)
-        if not path.is_file():
+        if not paths:
             continue
         if is_weekend:
-            with path.open(encoding="utf-8-sig", newline="") as f:
-                weekend += sum(1 for row in csv.DictReader(f) if str(row.get("체결시간") or "")[:1].isdigit())
+            for path in paths:
+                with path.open(encoding="utf-8-sig", newline="") as f:
+                    weekend += sum(1 for row in csv.DictReader(f) if str(row.get("체결시간") or "")[:1].isdigit())
             continue
-        with path.open(encoding="utf-8-sig", newline="") as f:
-            for row in csv.DictReader(f):
-                when = str(row.get("체결시간") or "")
-                if not when or when.startswith("#"):
-                    continue
-                try:
-                    fill = Fill(
-                        datetime.strptime(when, "%Y-%m-%d %H:%M:%S"),
-                        str(row.get("종목명") or "").strip(),
-                        str(row.get("매수매도") or "").strip(),
-                        int(float(str(row.get("가격") or 0).replace(",", ""))),
-                        int(float(str(row.get("수량") or 0).replace(",", ""))),
-                        str(row.get("전략") or "").strip() or "미상",
-                        _code(row.get("종목코드")),
-                    )
-                except ValueError:
-                    bad += 1
-                    continue
-                if fill.price <= 0 or fill.qty <= 0 or fill.side not in ("매수", "매도") or not fill.name:
-                    bad += 1
-                    continue
-                fills.append(fill)
+        for path in paths:
+            with path.open(encoding="utf-8-sig", newline="") as f:
+                for row in csv.DictReader(f):
+                    when = str(row.get("체결시간") or "")
+                    if not when or when.startswith("#"):
+                        continue
+                    try:
+                        fill = Fill(
+                            datetime.strptime(when, "%Y-%m-%d %H:%M:%S"),
+                            str(row.get("종목명") or "").strip(),
+                            str(row.get("매수매도") or "").strip(),
+                            int(float(str(row.get("가격") or 0).replace(",", ""))),
+                            int(float(str(row.get("수량") or 0).replace(",", ""))),
+                            str(row.get("전략") or "").strip() or "미상",
+                            _code(row.get("종목코드")),
+                        )
+                    except ValueError:
+                        bad += 1
+                        continue
+                    if fill.price <= 0 or fill.qty <= 0 or fill.side not in ("매수", "매도") or not fill.name:
+                        bad += 1
+                        continue
+                    fills.append(fill)
     fills.sort(key=lambda f: f.time)
     return fills, bad, weekend
 

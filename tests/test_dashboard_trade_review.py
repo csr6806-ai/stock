@@ -251,6 +251,9 @@ class TradeReviewSnapshotTest(unittest.TestCase):
             pnl_pct = 2.4
             hold_days = 1.5
             pnl = 120000
+            qty = 10
+            entry_price = 10000
+            exit_price = 10240
 
         class _Stats:
             n = 1
@@ -263,9 +266,15 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         class _Review:
             trips = [_Trip()]
 
+        class _Empty:
+            trips = []
+
+        def _review(*, days=7, mode_tag=None, journal=None):
+            return _Review() if mode_tag == "real" else _Empty()
+
         with mock.patch(
             "trading.trade_review.review_trades",
-            return_value=_Review(),
+            side_effect=_review,
         ), mock.patch(
             "trading.trade_review.trip_stats",
             return_value=_Stats(),
@@ -278,6 +287,10 @@ class TradeReviewSnapshotTest(unittest.TestCase):
             snap = loader.load_analytics(days=7)
 
         self.assertEqual(snap["n_trips"], 1)
+        self.assertEqual(len(snap.get("daily_pnl") or []), 1)
+        self.assertEqual(snap["daily_pnl"][0]["date"], "2026-12-17")
+        self.assertEqual(snap["mode_trip_counts"]["real"], 1)
+        self.assertEqual(snap["mode_trip_counts"]["paper"], 0)
         self.assertTrue(snap.get("exit_details"))
         self.assertEqual(snap["exit_details"][0]["name"], "청산종목")
         self.assertEqual(snap["exit_details"][0]["result"], "profit")

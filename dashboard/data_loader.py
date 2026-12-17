@@ -426,6 +426,39 @@ def _followup_next_action(kind: str, status: str, row: dict[str, Any]) -> str:
     return "판정 기록 — 같은 패턴이 반복되면 설정을 조정하세요."
 
 
+def _collect_analytics_trips(days: int) -> tuple[list[Any], list[str], dict[str, int]]:
+    """paper+real 청산 트립을 모아 일별 손익이 한쪽 모드만 비어도 채워지게 한다."""
+    from trading.trade_review import review_trades
+
+    warnings: list[str] = []
+    trips: list[Any] = []
+    mode_counts: dict[str, int] = {"paper": 0, "real": 0}
+    seen: set[tuple] = set()
+    days = max(1, min(int(days or 30), 90))
+    for mode in ("paper", "real"):
+        try:
+            review = review_trades(days=days, mode_tag=mode)
+            mode_trips = getattr(review, "trips", None) or []
+            mode_counts[mode] = len(mode_trips)
+            for t in mode_trips:
+                exit_t = getattr(t, "exit_time", None)
+                key = (
+                    str(getattr(t, "name", "") or ""),
+                    exit_t.isoformat(timespec="seconds") if isinstance(exit_t, datetime) else str(exit_t),
+                    int(getattr(t, "qty", 0) or 0),
+                    float(getattr(t, "entry_price", 0) or 0),
+                    float(getattr(t, "exit_price", 0) or 0),
+                )
+                if key in seen:
+                    continue
+                seen.add(key)
+                trips.append(t)
+        except Exception as exc:
+            warnings.append(f"analytics_{mode}:{type(exc).__name__}")
+            mode_counts[mode] = -1
+    return trips, warnings, mode_counts
+
+
 def load_analytics(*, days: int = 30) -> dict:
     warnings: list[str] = []
     daily: list[dict] = []
@@ -437,26 +470,39 @@ def load_analytics(*, days: int = 30) -> dict:
     guard_reasons: list[dict] = []
     liquidation_reasons: list[dict] = []
     exit_details: list[dict] = []
+    mode_counts: dict[str, int] = {"paper": 0, "real": 0}
     try:
-        from trading.trade_review import review_trades, trip_stats
+        from trading.trade_review import trip_stats
 
-        review = review_trades(days=max(1, min(days, 90)))
-        trips = getattr(review, "trips", None) or []
-        stats = trip_stats(trips)
-        n_trips = int(getattr(stats, "n", 0) or 0)
-        win_rate = getattr(stats, "win_rate", None)
-        payoff = getattr(stats, "payoff", None)
-        profit_factor = getattr(stats, "profit_factor", None)
-        total_pnl = getattr(stats, "total_pnl", None)
+        trips, trip_warnings, mode_counts = _collect_analytics_trips(days)
+        warnings.extend(trip_warnings)
+        stats = trip_stats(trips) if trips else None
+        n_trips = int(getattr(stats, "n", 0) or 0) if stats else len(trips)
+        win_rate = getattr(stats, "win_rate", None) if stats else None
+        payoff = getattr(stats, "payoff", None) if stats else None
+        profit_factor = getattr(stats, "profit_factor", None) if stats else None
+        total_pnl = getattr(stats, "total_pnl", None) if stats else None
         by_day: dict[str, float] = {}
         for t in trips:
             try:
                 exit_t = getattr(t, "exit_time", None) or getattr(t, "exit_at", None)
                 if isinstance(exit_t, datetime):
-                    key = exit_t.strftime("%Y-%m-%d")
+                    # KST 기준 일자로 묶어 서버 UTC date.today 와 어긋나지 않게
+                    if exit_t.tzinfo is None:
+                        key = exit_t.strftime("%Y-%m-%d")
+                    else:
+                        key = exit_t.astimezone(_KST).strftime("%Y-%m-%d")
                 else:
                     key = str(exit_t)[:10]
-                pnl = float(getattr(t, "pnl", 0) or 0)
+                if len(key) < 8 or key.startswith("None"):
+                    continue
+                try:
+                    pnl = float(getattr(t, "pnl", 0) or 0)
+                except Exception:
+                    # pnl property 실패 시 대략 손익으로라도 일별 시리즈 유지
+                    pnl = float(getattr(t, "exit_price", 0) or 0) * float(
+                        getattr(t, "qty", 0) or 0
+                    ) - float(getattr(t, "entry_price", 0) or 0) * float(getattr(t, "qty", 0) or 0)
                 by_day[key] = by_day.get(key, 0.0) + pnl
             except (TypeError, ValueError):
                 continue
@@ -464,6 +510,11 @@ def load_analytics(*, days: int = 30) -> dict:
         for day in sorted(by_day):
             cum += by_day[day]
             daily.append({"date": day, "pnl": round(by_day[day], 0), "cum_pnl": round(cum, 0)})
+        if stats is None and trips:
+            try:
+                total_pnl = round(sum(by_day.values()), 0)
+            except Exception:
+                pass
         reason_counts: dict[str, int] = {}
         for t in trips:
             cat = str(getattr(t, "exit_category", "") or getattr(t, "exit_reason", "") or "기타")
@@ -473,6 +524,7 @@ def load_analytics(*, days: int = 30) -> dict:
             for k, v in sorted(reason_counts.items(), key=lambda x: -x[1])[:12]
         ]
         guard_reasons = list(liquidation_reasons)
+
         def _exit_sort_key(t: Any) -> datetime:
             et = getattr(t, "exit_time", None)
             if isinstance(et, datetime):
@@ -482,6 +534,8 @@ def load_analytics(*, days: int = 30) -> dict:
         # 최근 청산 상세 (최신순)
         sorted_trips = sorted(trips, key=_exit_sort_key, reverse=True)
         exit_details = [_trip_exit_detail(t) for t in sorted_trips[:20]]
+        if not daily and not trips:
+            warnings.append("daily_pnl:empty_trips")
     except Exception as exc:
         warnings.append(f"analytics:{type(exc).__name__}")
 
@@ -514,6 +568,7 @@ def load_analytics(*, days: int = 30) -> dict:
             "profit_factor": profit_factor,
             "total_pnl": total_pnl,
             "daily_pnl": daily,
+            "mode_trip_counts": mode_counts,
             "guard_reasons": guard_reasons[:15],
             "liquidation_reasons": liquidation_reasons[:12],
             "guard_skips": guard_skips[:8],
@@ -654,7 +709,7 @@ def load_trade_review(*, days: int = 7) -> dict:
         warnings.append(f"trade_review:{type(exc).__name__}")
 
     guide = (
-        "복기는 ‘끝난 매매의 손익’과 ‘추격·재주문·유예가 잘 됐는지’를 보는 화면입니다. "
+        "매매복기는 ‘끝난 매매의 손익’과 ‘추격·재주문·유예가 잘 됐는지’를 보는 화면입니다. "
         "수익이면 같은 패턴을 유지하고, 손실·가드취소면 아래 다음 행동 안내를 따라 조정하세요."
     )
 

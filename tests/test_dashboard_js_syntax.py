@@ -447,6 +447,20 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_maemae_review_and_analytics_visibility(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            "매매복기",
+            "pnlChartWrap",
+            "pnlEmptyDetail",
+            "mode_trip_counts",
+            "maintainAspectRatio:false",
+            "bg-slate-800 text-slate-100",
+            "text-slate-800 dark:text-slate-100",
+            "Shift+C",
+        ):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()
