@@ -144,6 +144,22 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_v13_controls_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            "is-busy",
+            "desktop-tabs .tab-btn.is-active::after",
+            "fab-top.is-shown",
+            "#reviewSummary",
+            "help-panel kbd",
+            "posSearch",
+            "posSort",
+            "doRefresh(true)",
+            "toggleSseFromDot",
+            "es.focus()",
+        ):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()
