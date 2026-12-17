@@ -103,6 +103,16 @@
     .pos-row-click { cursor:pointer; }
     .pos-row-click:hover { filter:brightness(1.08); }
     @media (prefers-reduced-motion:reduce){ .bot-live::after, .panel-enter:not(.hidden) { animation:none!important; } }
+
+    /* v8 */
+    .feed-toolbar { border-bottom:1px solid color-mix(in srgb, #64748b 35%, transparent); padding-bottom:.5rem; margin-bottom:.5rem; }
+    #analyticsMeta { font-weight:600; letter-spacing:.01em; }
+    .drawer-panel { transform:translateX(0); animation: drawer-in .2s ease-out; }
+    @keyframes drawer-in { from{ transform:translateX(18px); opacity:.55;} to{ transform:none; opacity:1;} }
+    .pill-accent-on { background:var(--accent)!important; color:#fff!important; border-color:transparent!important; }
+    .feed-count { font-size:11px; padding:.1rem .45rem; border-radius:999px; background:color-mix(in srgb, var(--accent-2) 20%, transparent); color:inherit; margin-left:.35rem; }
+    .poll-chip { color:#38bdf8; font-weight:600; }
+    @media (prefers-reduced-motion:reduce){ .drawer-panel { animation:none!important; } }
   </style>
 </head>
 <body class="min-h-full bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -153,8 +163,8 @@
       </section>
       <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div id="feedCard" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-col min-h-[28rem]">
-          <div class="flex flex-wrap gap-2 items-center mb-2">
-            <div id="catPills" class="flex flex-wrap gap-1"></div>
+          <div class="feed-toolbar flex flex-wrap gap-2 items-center mb-2">
+            <div id="catPills" class="flex flex-wrap gap-1"></div><span id="feedCountBadge" class="feed-count tabular">0</span>
             <div class="flex flex-col gap-1"><input id="eventSearch" placeholder="이벤트 검색" class="text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1 w-36 min-h-11" /><div id="eventSearchChips" class="search-chips"></div></div>
             <button id="timeModeBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">상대시각</button>
             <button id="densityBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">밀집</button>
@@ -173,6 +183,7 @@
             <button id="posSortBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">PnL 정렬</button>
             <button id="posPnlFilterBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">PnL전체</button>
             <button id="csvBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">CSV</button>
+            <button id="posCopyBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">요약복사</button>
           </div>
           <div id="posStatusPills" class="flex flex-wrap gap-1 mb-2"></div>
           <table class="w-full text-sm"><thead class="text-left text-slate-500"><tr><th class="py-1 pr-2">종목명</th><th class="py-1 pr-2">PnL%</th><th class="py-1">구간</th></tr></thead><tbody id="posBody" class="tabular"></tbody></table>
@@ -188,6 +199,7 @@
         <div id="reviewDays" class="flex gap-1"></div>
         <button id="reviewExpandAllBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">복기 펼침</button>
         <button id="reviewCollapseAllBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">복기 접기</button>
+        <button id="hideEmptyReviewBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">빈섹션</button>
       </div>
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3" id="reviewKpis"></div>
       <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
@@ -200,10 +212,10 @@
         <pre id="reviewSummary" class="mono-feed text-slate-600 dark:text-slate-300">-</pre>
       </div>
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3"><h2 class="text-sm font-semibold mb-2">매수 추격</h2><div id="buyStatusChips" class="flex flex-wrap gap-1 mb-2"></div><div id="buyRows" class="space-y-2 text-sm"></div></div>
-        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3"><h2 class="text-sm font-semibold mb-2">매도 재주문</h2><div id="sellStatusChips" class="flex flex-wrap gap-1 mb-2"></div><div id="sellRows" class="space-y-2 text-sm"></div></div>
+        <div id="reviewBuySec" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3"><h2 class="text-sm font-semibold mb-2">매수 추격</h2><div id="buyStatusChips" class="flex flex-wrap gap-1 mb-2"></div><div id="buyRows" class="space-y-2 text-sm"></div></div>
+        <div id="reviewSellSec" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3"><h2 class="text-sm font-semibold mb-2">매도 재주문</h2><div id="sellStatusChips" class="flex flex-wrap gap-1 mb-2"></div><div id="sellRows" class="space-y-2 text-sm"></div></div>
       </div>
-      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3"><h2 class="text-sm font-semibold mb-2">유예매도</h2><div id="deferStatusChips" class="flex flex-wrap gap-1 mb-2"></div><div id="deferRows" class="space-y-2 text-sm"></div></div>
+      <div id="reviewDeferSec" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3"><h2 class="text-sm font-semibold mb-2">유예매도</h2><div id="deferStatusChips" class="flex flex-wrap gap-1 mb-2"></div><div id="deferRows" class="space-y-2 text-sm"></div></div>
     </section>
     <section id="panel-analytics" class="space-y-4 hidden panel-enter">
       <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
@@ -246,7 +258,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     const PREF_KEY='ai-stock-fastapi-prefs-v2';
     let activeCat='', activeTab='overview', reviewDays=7, analyticsDays=30;
     let feedTimeMode='absolute', feedDensity='comfortable', posSort='pnl_asc', posStatus='', posPnlFilter='all';
-    let toastMuted=false, feedLimit=80, reviewNameQ='', accentTheme='teal', frozen=false, lastSeenAt=0, searchHistory=[];
+    let toastMuted=false, feedLimit=80, reviewNameQ='', accentTheme='teal', frozen=false, lastSeenAt=0, searchHistory=[], hideEmptyReview=false, positionsLoaded=false;
     let buySel=[], sellSel=[], deferSel=[];
     let pnlChart, guardChart, es=null;
     let lastPositions={positions:[],data_warning:''}, lastEvents=[], lastReview={}, lastOverview={};
@@ -255,7 +267,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
 
     function loadPrefs(){ try{ return JSON.parse(localStorage.getItem(PREF_KEY)||'{}'); }catch(_){ return {}; } }
     function savePrefs(){
-      const p={tab:activeTab,reviewDays,analyticsDays,category:activeCat,feedTimeMode,feedDensity,sse:document.getElementById('sseToggle').checked,toastMuted,feedLimit,pollMs:POLL_MS,accentTheme,posPnlFilter,frozen,lastSeenAt,searchHistory};
+      const p={tab:activeTab,reviewDays,analyticsDays,category:activeCat,feedTimeMode,feedDensity,sse:document.getElementById('sseToggle').checked,toastMuted,feedLimit,pollMs:POLL_MS,accentTheme,posPnlFilter,frozen,lastSeenAt,searchHistory,hideEmptyReview};
       localStorage.setItem(PREF_KEY, JSON.stringify(p));
       const sp=new URLSearchParams(location.search);
       sp.set('tab', activeTab);
@@ -324,7 +336,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
 
     const pills=document.getElementById('catPills');
     CATS.forEach(c=>{ const b=document.createElement('button'); b.textContent=c.label; b.dataset.cat=c.id; b.onclick=()=>{ activeCat=c.id; refreshPills(); savePrefs(); loadEvents(); }; pills.appendChild(b); });
-    function refreshPills(){ [...pills.children].forEach(b=>{ const on=b.dataset.cat===activeCat; b.className='text-xs px-2 py-1 rounded-full border min-h-11 '+(on?'bg-sky-600 text-white border-sky-600':'border-slate-300 dark:border-slate-700'); }); }
+    function refreshPills(){ [...pills.children].forEach(b=>{ const on=b.dataset.cat===activeCat; b.className='text-xs px-2 py-1 rounded-full border min-h-11 '+(on?'pill-accent-on':'border-slate-300 dark:border-slate-700'); }); }
     refreshPills();
 
     function mkDayBtns(el, days, getter, setter, reload){
@@ -348,6 +360,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     function renderFeed(events){
       lastEvents=events||[];
       const box=document.getElementById('feed'); box.innerHTML='';
+      const badge=document.getElementById('feedCountBadge'); if(badge) badge.textContent=String(lastEvents.length)+'건';
       document.getElementById('feedCard').classList.toggle('feed-compact', feedDensity==='compact');
       if(!lastEvents.length){
         box.innerHTML=`<div class="text-sm"><p class="font-semibold mb-1">표시할 이벤트 없음</p><p class="text-slate-500">${activeCat||document.getElementById('eventSearch').value?'필터·검색 조건을 넓혀 보세요.':'이벤트가 쌓이면 여기에 표시됩니다.'}</p>${(activeCat||document.getElementById('eventSearch').value)?`<button type="button" id="clearFeedFilters" class="mt-2 text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">필터 초기화</button>`:''}</div>`;
@@ -368,7 +381,9 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         const actions=document.createElement('div'); actions.className='mt-2 flex gap-2';
         const copyBtn=document.createElement('button'); copyBtn.type='button'; copyBtn.className='text-xs px-2 py-1 rounded border border-slate-300 dark:border-slate-700 min-h-11'; copyBtn.textContent='복사';
         copyBtn.onclick=async e=>{ e.preventDefault(); const text=`[${ev.category||'-'}] ${ev.title||''}\n${ev.body||''}`.trim(); if(/\b\d{6}\b/.test(text)) return; try{ await navigator.clipboard.writeText(text); flash('이벤트 복사됨'); }catch(_){}};
-        actions.appendChild(copyBtn); card.appendChild(sum); card.appendChild(pre); card.appendChild(actions); box.appendChild(card);
+        actions.appendChild(copyBtn); card.appendChild(sum); card.appendChild(pre); card.appendChild(actions);
+        card.ondblclick=(e)=>{ e.preventDefault(); document.querySelectorAll('#feed details').forEach(d=>{ if(d!==card) d.open=false; }); card.open=true; };
+        box.appendChild(card);
       });
     }
 
@@ -439,7 +454,9 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const ok=/active|running|on|ok/i.test(bot);
       const staleSec=Math.floor((nowMs-lastFetchMs)/1000);
       const stale=staleSec>60;
-      document.getElementById('healthStrip').innerHTML=`<span class="${ok?'text-emerald-500':'text-amber-500'}">봇 ${escapeHtml(bot)}</span><span>·</span><span>개요 ${escapeHtml(relativeAsOf(o.as_of))}</span><span>·</span><span>복기 ${escapeHtml(relativeAsOf(r.as_of))}</span><span>·</span><span class="${warn?'text-rose-400':'text-emerald-500'}">${warn?escapeHtml(warn.slice(0,80)):'경고 없음'}</span>${stale?`<span>·</span><span class="stale-chip" title="${staleSec}s">STALE ${staleSec}s</span>`:''}${frozen?'<span>·</span><span class="text-amber-400">동결</span>':''}`;
+      const sseOn=!!(document.getElementById('sseToggle')&&document.getElementById('sseToggle').checked);
+      const pollMode=!sseOn && !frozen;
+      document.getElementById('healthStrip').innerHTML=`<span class="${ok?'text-emerald-500':'text-amber-500'}">봇 ${escapeHtml(bot)}</span><span>·</span><span>개요 ${escapeHtml(relativeAsOf(o.as_of))}</span><span>·</span><span>복기 ${escapeHtml(relativeAsOf(r.as_of))}</span><span>·</span><span class="${warn?'text-rose-400':'text-emerald-500'}">${warn?escapeHtml(warn.slice(0,80)):'경고 없음'}</span>${stale?`<span>·</span><span class="stale-chip" title="${staleSec}s">STALE ${staleSec}s</span>`:''}${frozen?'<span>·</span><span class="text-amber-400">동결</span>':''}${pollMode?'<span>·</span><span class="poll-chip">POLL</span>':''}`;
     }
 
     async function loadOverview(){
@@ -473,7 +490,13 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       box.innerHTML=sched.length?sched.map(ev=>`<div class="rounded border border-slate-700 p-2"><div class="text-xs text-slate-500 tabular">${escapeHtml((ev.ts||'').slice(0,19))}</div><div class="font-medium">${escapeHtml(ev.title||'')}</div><pre class="mono-feed mt-1">${escapeHtml((ev.body||'').slice(0,400))}</pre></div>`).join(''):'<p class="text-slate-500">SCHEDULE 이벤트 없음</p>';
     }
 
-    async function loadPositions(){ renderPositions(await jget('/api/positions')); updateHealth(); }
+    async function loadPositions(){
+      if(!positionsLoaded){
+        const body=document.getElementById('posBody');
+        if(body) body.innerHTML='<tr><td colspan="3"><div class="skeleton"></div><div class="skeleton short"></div><div class="skeleton"></div></td></tr>';
+      }
+      renderPositions(await jget('/api/positions')); positionsLoaded=true; updateHealth();
+    }
 
     async function loadReview(){
       const d=await jget('/api/review?days='+reviewDays); lastReview=d;
@@ -498,6 +521,11 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       renderReviewSide(document.getElementById('buyRows'), buyRows, (buy.records||[]).length?'필터에 맞는 매수 판정 없음':'매수 followup 없음', BUY_STATUS, r=> r.chase_pct==null?(r.detail||''):`추격 ${Number(r.chase_pct).toFixed(2)}%${r.effective_rr!=null?` · R:R ${Number(r.effective_rr).toFixed(2)}`:''}`);
       renderReviewSide(document.getElementById('sellRows'), sellRows, (sell.records||[]).length?'필터에 맞는 매도 판정 없음':'매도 followup 없음', SELL_STATUS, r=>[r.qty?`${r.qty}주`:'', r.steps?`${r.steps}회`:'', r.detail||''].filter(Boolean).join(' · '));
       renderReviewSide(document.getElementById('deferRows'), deferRows, (deferred.records||[]).length?'필터에 맞는 유예매도 없음':'유예매도 없음', DEFER_STATUS, r=> r.close_vs_plan_pct==null?(r.detail||''):`계획가 대비 ${Number(r.close_vs_plan_pct)>=0?'+':''}${Number(r.close_vs_plan_pct).toFixed(2)}%`);
+      const hide=hideEmptyReview;
+      const buySec=document.getElementById('reviewBuySec'); if(buySec) buySec.classList.toggle('hidden', hide && buyRows.length===0);
+      const sellSec=document.getElementById('reviewSellSec'); if(sellSec) sellSec.classList.toggle('hidden', hide && sellRows.length===0);
+      const deferSec=document.getElementById('reviewDeferSec'); if(deferSec) deferSec.classList.toggle('hidden', hide && deferRows.length===0);
+      const heb=document.getElementById('hideEmptyReviewBtn'); if(heb) heb.textContent=hideEmptyReview?'빈숨김':'빈섹션';
       updateHealth();
     }
 
@@ -577,7 +605,15 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     (document.getElementById('resetPrefsBtn')||{}).onclick=()=>{ if(!confirm('대시보드 prefs를 초기화할까요?')) return; localStorage.removeItem(PREF_KEY); location.href='/'; };
     (document.getElementById('reviewExpandAllBtn')||{}).onclick=()=>document.querySelectorAll('#panel-review details.review-item').forEach(d=>d.open=true);
     (document.getElementById('reviewCollapseAllBtn')||{}).onclick=()=>document.querySelectorAll('#panel-review details.review-item').forEach(d=>d.open=false);
-    document.getElementById('sseToggle').onchange=connectSSE;
+    (document.getElementById('hideEmptyReviewBtn')||{}).onclick=()=>{ hideEmptyReview=!hideEmptyReview; savePrefs(); if(activeTab==='review') loadReview(); };
+    (document.getElementById('posCopyBtn')||{}).onclick=async()=>{
+      const rows=lastPositions.positions||[];
+      const lines=rows.slice(0,40).map(p=>`${p.name||'-'} ${p.pnl_pct==null?'-':Number(p.pnl_pct).toFixed(2)+'%'} ${p.status||''}`.trim());
+      const text=`포지션 ${rows.length}건\n`+lines.join('\n');
+      if(/\b\d{6}\b/.test(text)){ flash('복사 차단'); return; }
+      try{ await navigator.clipboard.writeText(text); flash('포지션 요약 복사'); }catch(_){ flash('복사 실패'); }
+    };
+    document.getElementById('sseToggle').onchange=()=>{ connectSSE(); updateHealth(); };
     document.getElementById('eventSearch').oninput=()=>{ clearTimeout(eventSearchTimer); eventSearchTimer=setTimeout(()=>{ const q=document.getElementById('eventSearch').value.trim(); if(q) pushSearchHistory(q); loadEvents(); },300); };
     document.getElementById('posSearch').oninput=()=>renderPositions(lastPositions);
     document.getElementById('timeModeBtn').onclick=()=>{ feedTimeMode=feedTimeMode==='relative'?'absolute':'relative'; document.getElementById('timeModeBtn').textContent=feedTimeMode==='relative'?'절대시각':'상대시각'; savePrefs(); renderFeed(lastEvents); };
@@ -636,6 +672,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       if(Number.isFinite(prefs.lastSeenAt)) lastSeenAt=Number(prefs.lastSeenAt);
       if(!lastSeenAt) lastSeenAt=Date.now();
       if(Array.isArray(prefs.searchHistory)) searchHistory=prefs.searchHistory.filter(x=>typeof x==='string').slice(0,5);
+      if(typeof prefs.hideEmptyReview==='boolean') hideEmptyReview=prefs.hideEmptyReview;
       applyAccent(); paintMute(); paintFeedLimit(); paintPollBtn(); paintPosPnl(); paintFreeze(); paintSearchChips();
 
       if(typeof prefs.sse==='boolean') document.getElementById('sseToggle').checked=prefs.sse;
