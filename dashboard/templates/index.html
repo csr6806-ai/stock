@@ -226,6 +226,13 @@
     #kpiStopsJump:hover { transform:translateY(-2px); }
     #botBadge { font-variant-numeric:tabular-nums; }
     @media (prefers-reduced-motion:reduce){ #kpiStopsJump:hover { transform:none; } }
+
+    /* v23 */
+    #helpBtn:hover { border-color:var(--accent-2)!important; }
+    #pollIntervalBtn { font-variant-numeric:tabular-nums; }
+    #feedCountBadge { letter-spacing:-0.02em; }
+    #reviewSearch { letter-spacing:.01em; }
+    #sseLabel:not(.is-muted) { font-weight:600; }
   </style>
 </head>
 <body class="min-h-full bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -364,6 +371,7 @@
         <li><kbd>x</kbd> 검색클리어 · <kbd>z</kbd> 빈섹션 · <kbd>q</kbd> PnL필터 · <kbd>k</kbd> 종목필터 · <kbd>j</kbd> 정렬</li>
         <li><kbd>i</kbd> 복기검색 · <kbd>v</kbd> 테마 · <kbd>0</kbd> 카테고리초기화 · <kbd>,</kbd> 폴링 · <kbd>.</kbd> 맨위</li>
         <li><kbd>Shift+E</kbd> 복기펼침 · <kbd>Shift+W</kbd> 복기접기 · <kbd>4</kbd> 포지션 · <kbd>5</kbd> 요약복사 · <kbd>6</kbd> 피드CSV</li>
+        <li><kbd>7</kbd> 분석메타 · <kbd>8</kbd> 손익차트 · <kbd>9</kbd> 30일 · <kbd>;</kbd> 복기요약 · Esc 복기검색클리어</li>
       </ul>
     </div>
   </div>
@@ -833,6 +841,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const t=e.target;
       if(t && t.id==='eventSearch' && e.key==='Escape'){ e.preventDefault(); t.value=''; savePrefs(); loadEvents(); return; }
       if(t && t.id==='posSearch' && e.key==='Escape'){ e.preventDefault(); t.value=''; savePrefs(); renderPositions(lastPositions); return; }
+      if(t && t.id==='reviewSearch' && e.key==='Escape'){ e.preventDefault(); t.value=''; savePrefs(); loadReview(); return; }
       if(t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.isContentEditable)) return;
       let used=false;
       if(e.key==='1'||e.code==='Digit1'||e.key==='o'||e.key==='O'){ setTab('overview'); used=true; }
@@ -872,6 +881,10 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       else if(e.key==='4'||e.code==='Digit4'){ e.preventDefault(); setTab('overview'); setTimeout(()=>{ const el=document.getElementById('positionsCard'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); },80); used=true; }
       else if(e.key==='5'||e.code==='Digit5'){ e.preventDefault(); const b=document.getElementById('posCopyBtn'); if(b) b.click(); used=true; }
       else if(e.key==='6'||e.code==='Digit6'){ e.preventDefault(); const b=document.getElementById('feedCsvBtn'); if(b) b.click(); used=true; }
+      else if(e.key==='7'||e.code==='Digit7'){ e.preventDefault(); const b=document.getElementById('copyAnalyticsBtn'); if(b){ setTab('analytics'); b.click(); } used=true; }
+      else if(e.key==='8'||e.code==='Digit8'){ e.preventDefault(); setTab('analytics'); setTimeout(()=>{ const el=document.getElementById('pnlChart'); if(el) el.scrollIntoView({behavior:'smooth',block:'center'}); },80); used=true; }
+      else if(e.key==='9'||e.code==='Digit9'){ e.preventDefault(); analyticsDays=30; refreshAnalyticsDays(); savePrefs(); setTab('analytics'); loadAnalytics(); flash('분석 30일'); used=true; }
+      else if(e.key===';'){ e.preventDefault(); const b=document.getElementById('copyReviewBtn'); if(b){ setTab('review'); b.click(); } used=true; }
       else if(e.key==='h'||e.key==='H'){ e.preventDefault(); const ho=document.getElementById('helpOverlay'); if(ho && ho.classList.contains('is-open')) closeHelp(); else openHelp(); used=true; }
       else if(e.key==='?' || (e.key==='/' && e.shiftKey)){ e.preventDefault(); openHelp(); }
       else if(e.key==='Escape'){ closeBrief(); closeHelp(); }
