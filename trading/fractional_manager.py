@@ -202,6 +202,7 @@ class FractionalOrderManager:
     def __init__(self, path: Path = _FILE) -> None:
         self.path = path
         self._thread: threading.Thread | None = None
+        self._resume_day: str = ""
 
     # ------------------------------------------------------------------ 저장소
 
@@ -508,13 +509,31 @@ class FractionalOrderManager:
             self._thread = threading.Thread(target=self._run, name="fractional_fill", daemon=True)
             self._thread.start()
 
-    def resume(self) -> str | None:
-        """프로그램 시작 시: 체결 대기 주문이 있으면 확인 스레드 재개 후 안내 문자열."""
+    def resume(self, *, force: bool = False) -> str | None:
+        """평일 장중에만 상태 복원·체결 확인을 재개한다.
+
+        장 마감·주말에는 동작하지 않는다. 야간 기동 분은 exit_scheduler 가
+        장 개시 직후 한 번 더 호출한다. 같은 날 중복 안내는 생략한다.
+        """
+        from utils.market_hours import is_weekday_session
+
+        today = datetime.now().date().isoformat()
+        if not is_weekday_session():
+            print(
+                "[fractional] 장 마감·휴장 — 분할 매매 상태 복원 생략 (평일 장 개시 시 스케줄러가 시작)",
+                flush=True,
+            )
+            return None
+        if not force and self._resume_day == today:
+            if any(s.pending for s in self.snapshot().values()):
+                self.ensure_running()
+            return None
         states = self.snapshot()
         if not states:
             return None
         if any(s.pending for s in states.values()):
             self.ensure_running()
+        self._resume_day = today
         return f"[OK] 분할 매매 상태 복원 ({len(states)}종목): " + ", ".join(
             f"{s.label} 매수 {s.buy_step}/{MAX_STEP}"
             + (f"·매도 {s.sell_step}/{MAX_STEP}" if s.sell_step else "")

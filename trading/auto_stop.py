@@ -45,6 +45,7 @@ _FILE = Path(__file__).resolve().parent.parent / "config" / "data" / "auto_stops
 _lock = threading.RLock()
 _thread: threading.Thread | None = None
 _last_sync = 0.0
+_resume_day: str = ""  # 당일 감시 재개·안내를 한 번만
 
 
 @dataclass
@@ -722,9 +723,26 @@ def refresh_final_levels(cfg: dict | None = None) -> int:
     return changed
 
 
-def resume_auto_stops() -> str | None:
-    """프로그램 시작 시 감시 재개 후 안내 문자열 (전 보유 감시가 켜져 있으면 등록 종목이 없어도 시작)."""
+def resume_auto_stops(*, force: bool = False) -> str | None:
+    """평일 장중에만 감시 스레드를 재개하고 안내 문자열을 반환한다.
+
+    장 마감·주말에는 동작하지 않는다. 야간 기동 분은 exit_scheduler 가
+    장 개시 직후 한 번 더 호출한다. 같은 날 중복 안내는 생략한다.
+    """
+    global _resume_day
+    from utils.market_hours import is_weekday_session
     from utils.settings import get_exit_policy
+
+    today = datetime.now().date().isoformat()
+    if not is_weekday_session():
+        print(
+            "[auto_stop] 장 마감·휴장 — 자동 청산 감시 재개 생략 (평일 장 개시 시 스케줄러가 시작)",
+            flush=True,
+        )
+        return None
+    if not force and _resume_day == today:
+        ensure_running()
+        return None
 
     refreshed = refresh_final_levels()
     entries = list_stops()
@@ -732,6 +750,7 @@ def resume_auto_stops() -> str | None:
     if not entries and not cover_all:
         return None
     ensure_running()
+    _resume_day = today
     if not entries:
         return "[OK] 자동 청산 감시 시작 — 장 시간에 보유 종목을 ATR 기준 손절·익절·트레일링으로 자동 등록합니다."
     names = ", ".join(f"{e.stk_nm} {e.stop_price:,}원" for e in entries)
