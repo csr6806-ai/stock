@@ -304,6 +304,24 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_v22_controls_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            "#refreshBtn.is-busy { border-color",
+            ".export-btn { letter-spacing",
+            "#freezeBtn:not(.btn-active)",
+            "#kpiStopsJump:hover",
+            "#botBadge { font-variant-numeric:tabular-nums",
+            "e.shiftKey){ e.preventDefault(); setTab('review'); document.querySelectorAll('#panel-review details.review-item').forEach(d=>d.open=true)",
+            "e.shiftKey){ e.preventDefault(); setTab('review'); document.querySelectorAll('#panel-review details.review-item').forEach(d=>d.open=false)",
+            "e.key==='4'",
+            "e.key==='5'",
+            "e.key==='6'",
+            "Shift+C",
+            "Shift+E",
+        ):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()

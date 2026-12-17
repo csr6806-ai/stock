@@ -217,6 +217,15 @@
     #posCountBadge { font-weight:600; }
     .help-panel kbd { border-color: color-mix(in srgb, var(--accent) 55%, #475569); }
     @media (prefers-reduced-motion:reduce){ #scrollTopFab.is-shown { transform:none; } }
+
+    /* v22 */
+    #refreshBtn.is-busy { border-color:var(--accent-2)!important; box-shadow:0 0 0 1px color-mix(in srgb, var(--accent-2) 35%, transparent); }
+    .export-btn { letter-spacing:-0.02em; }
+    #freezeBtn:not(.btn-active) { opacity:.78; }
+    #kpiStopsJump { transition: transform .15s ease; }
+    #kpiStopsJump:hover { transform:translateY(-2px); }
+    #botBadge { font-variant-numeric:tabular-nums; }
+    @media (prefers-reduced-motion:reduce){ #kpiStopsJump:hover { transform:none; } }
   </style>
 </head>
 <body class="min-h-full bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -354,6 +363,7 @@
         <li><kbd>d</kbd> 밀도 · <kbd>l</kbd> 건수 · <kbd>Shift+C</kbd> URL · <kbd>/</kbd> 검색 · <kbd>h</kbd> 도움말</li>
         <li><kbd>x</kbd> 검색클리어 · <kbd>z</kbd> 빈섹션 · <kbd>q</kbd> PnL필터 · <kbd>k</kbd> 종목필터 · <kbd>j</kbd> 정렬</li>
         <li><kbd>i</kbd> 복기검색 · <kbd>v</kbd> 테마 · <kbd>0</kbd> 카테고리초기화 · <kbd>,</kbd> 폴링 · <kbd>.</kbd> 맨위</li>
+        <li><kbd>Shift+E</kbd> 복기펼침 · <kbd>Shift+W</kbd> 복기접기 · <kbd>4</kbd> 포지션 · <kbd>5</kbd> 요약복사 · <kbd>6</kbd> 피드CSV</li>
       </ul>
     </div>
   </div>
@@ -838,7 +848,9 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       else if(e.key==='l'||e.key==='L'){ e.preventDefault(); feedLimit=FEED_LIMITS[(FEED_LIMITS.indexOf(feedLimit)+1)%FEED_LIMITS.length]; paintFeedLimit(); savePrefs(); loadEvents(); used=true; }
       else if(e.key==='y'||e.key==='Y'){ e.preventDefault(); reviewDays=REVIEW_DAYS[(REVIEW_DAYS.indexOf(reviewDays)+1)%REVIEW_DAYS.length]; buySel=[]; sellSel=[]; deferSel=[]; refreshReviewDays(); savePrefs(); setTab('review'); loadReview(); used=true; }
       else if(e.key==='u'||e.key==='U'){ e.preventDefault(); analyticsDays=ANALYTICS_DAYS[(ANALYTICS_DAYS.indexOf(analyticsDays)+1)%ANALYTICS_DAYS.length]; refreshAnalyticsDays(); savePrefs(); setTab('analytics'); loadAnalytics(); used=true; }
+      else if((e.key==='e'||e.key==='E') && e.shiftKey){ e.preventDefault(); setTab('review'); document.querySelectorAll('#panel-review details.review-item').forEach(d=>d.open=true); used=true; }
       else if(e.key==='e'||e.key==='E'){ e.preventDefault(); feedExpanded=true; document.querySelectorAll('#feed details').forEach(d=>d.open=true); savePrefs(); used=true; }
+      else if((e.key==='w'||e.key==='W') && e.shiftKey){ e.preventDefault(); setTab('review'); document.querySelectorAll('#panel-review details.review-item').forEach(d=>d.open=false); used=true; }
       else if(e.key==='w'||e.key==='W'){ e.preventDefault(); feedExpanded=false; document.querySelectorAll('#feed details').forEach(d=>d.open=false); savePrefs(); used=true; }
       else if(e.key==='n'||e.key==='N'){ e.preventDefault(); markSeenNow(); used=true; }
       else if(e.key==='b'||e.key==='B'){ e.preventDefault(); openBrief(); used=true; }
@@ -857,6 +869,9 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       else if(e.key==='0'||e.code==='Digit0'){ e.preventDefault(); activeCat=''; refreshPills(); savePrefs(); setTab('overview'); loadEvents(); flash('카테고리 전체'); used=true; }
       else if(e.key===','){ e.preventDefault(); POLL_MS=POLL_OPTIONS[(POLL_OPTIONS.indexOf(POLL_MS)+1)%POLL_OPTIONS.length]; paintPollBtn(); savePrefs(); restartPollTimer(); flash('poll '+(POLL_MS/1000)+'s'); used=true; }
       else if(e.key==='.'){ e.preventDefault(); window.scrollTo({top:0,behavior:'smooth'}); used=true; }
+      else if(e.key==='4'||e.code==='Digit4'){ e.preventDefault(); setTab('overview'); setTimeout(()=>{ const el=document.getElementById('positionsCard'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); },80); used=true; }
+      else if(e.key==='5'||e.code==='Digit5'){ e.preventDefault(); const b=document.getElementById('posCopyBtn'); if(b) b.click(); used=true; }
+      else if(e.key==='6'||e.code==='Digit6'){ e.preventDefault(); const b=document.getElementById('feedCsvBtn'); if(b) b.click(); used=true; }
       else if(e.key==='h'||e.key==='H'){ e.preventDefault(); const ho=document.getElementById('helpOverlay'); if(ho && ho.classList.contains('is-open')) closeHelp(); else openHelp(); used=true; }
       else if(e.key==='?' || (e.key==='/' && e.shiftKey)){ e.preventDefault(); openHelp(); }
       else if(e.key==='Escape'){ closeBrief(); closeHelp(); }
