@@ -312,8 +312,8 @@
     <div id="errBanner" class="err-banner max-w-7xl mx-auto px-3 sm:px-4 pb-2 text-xs items-center gap-2 text-rose-200 bg-rose-950/60 border-b border-rose-800/60" role="alert"><span id="errBannerText">연결 오류</span><button id="errBannerRetry" type="button" class="px-2 py-1 rounded border border-rose-400/50 min-h-11">재시도</button><button id="errBannerDismiss" type="button" class="px-2 py-1 rounded border border-rose-400/50 min-h-11">닫기</button></div>
     <div class="desktop-tabs max-w-7xl mx-auto px-3 sm:px-4 pb-2 flex gap-1 text-xs" role="tablist">
       <button type="button" data-tab="overview" class="tab-btn px-3 py-1.5 rounded-lg border border-sky-600 bg-sky-600 text-white min-h-11">개요</button>
-      <button type="button" data-tab="review" class="tab-btn px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">복기 <span id="reviewCount"></span></button>
-      <button type="button" data-tab="analytics" class="tab-btn px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">분석</button>
+      <button type="button" data-tab="review" class="tab-btn px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 min-h-11">매매복기 <span id="reviewCount"></span></button>
+      <button type="button" data-tab="analytics" class="tab-btn px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 min-h-11">분석</button>
     </div>
   </header>
   <main class="max-w-7xl mx-auto px-3 sm:px-4 py-4 space-y-4">
@@ -358,13 +358,13 @@
     <section id="panel-review" class="space-y-4 hidden panel-enter">
       <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-wrap gap-2 items-center justify-between">
         <div>
-          <h2 class="text-sm font-semibold">매매 복기</h2>
+          <h2 class="text-sm font-semibold">매매복기</h2>
           <p class="text-xs text-slate-500 mt-0.5">끝난 매매 손익 → 다음에 할 일 · 추격/재주문/유예 점검</p>
         </div>
-        <input id="reviewSearch" placeholder="복기 종목 검색" class="text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1 w-40 min-h-11" />
+        <input id="reviewSearch" placeholder="매매복기 종목 검색" class="text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1 w-40 min-h-11" />
         <div id="reviewDays" class="flex gap-1"></div>
-        <button id="reviewExpandAllBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">복기 펼침</button>
-        <button id="reviewCollapseAllBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">복기 접기</button>
+        <button id="reviewExpandAllBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">펼침</button>
+        <button id="reviewCollapseAllBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">접기</button>
         <button id="hideEmptyReviewBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">빈섹션</button>
       </div>
       <div id="reviewGuide" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 text-sm text-slate-600 dark:text-slate-300"></div>
@@ -417,7 +417,16 @@
         </div>
       </div>
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3"><h2 class="text-sm font-semibold mb-2">일별·누적 손익</h2><canvas id="pnlChart" height="140"></canvas><div id="pnlEmpty" class="hidden empty-cta empty-accent text-sm"><p class="font-semibold mb-1">일별 손익 없음</p><p class="text-slate-500">워커 sync 후 분석 스냅샷이 채워집니다.</p></div></div>
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+          <h2 class="text-sm font-semibold mb-2">일별·누적 손익</h2>
+          <div id="pnlChartWrap" class="relative w-full" style="height:220px">
+            <canvas id="pnlChart" aria-label="일별 누적 손익 차트"></canvas>
+          </div>
+          <div id="pnlEmpty" class="hidden empty-cta empty-accent text-sm">
+            <p class="font-semibold mb-1">일별 손익 없음</p>
+            <p id="pnlEmptyDetail" class="text-slate-500">체결 CSV(logs/*_paper.csv · *_real.csv) sync 후 다시 확인하세요.</p>
+          </div>
+        </div>
         <div id="guardSection" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
           <h2 class="text-sm font-semibold mb-0.5">청산·가드 사유</h2>
           <p class="text-xs text-slate-500 mb-2">건수 차트 + 실제 청산 상세(종목·사유·손익·다음 행동)</p>
@@ -435,8 +444,8 @@
   </main>
   <div class="bottom-tabs" role="tablist">
     <button type="button" data-tab="overview" class="tab-btn flex-1 px-2 py-2 rounded-lg border border-sky-600 bg-sky-600 text-white text-xs min-h-11">개요</button>
-    <button type="button" data-tab="review" class="tab-btn flex-1 px-2 py-2 rounded-lg border border-slate-600 text-xs min-h-11">복기</button>
-    <button type="button" data-tab="analytics" class="tab-btn flex-1 px-2 py-2 rounded-lg border border-slate-600 text-xs min-h-11">분석</button>
+    <button type="button" data-tab="review" class="tab-btn flex-1 px-2 py-2 rounded-lg border border-slate-500 bg-slate-800 text-slate-100 text-xs min-h-11">매매복기</button>
+    <button type="button" data-tab="analytics" class="tab-btn flex-1 px-2 py-2 rounded-lg border border-slate-500 bg-slate-800 text-slate-100 text-xs min-h-11">분석</button>
   </div>
   <div id="toastHost"></div>
   <button id="scrollTopFab" type="button" class="fab-top" aria-label="맨 위로" aria-hidden="true">↑</button>
@@ -444,7 +453,7 @@
     <div class="help-panel" onclick="event.stopPropagation()">
       <div class="flex justify-between items-center mb-3"><h2 class="font-semibold">단축키</h2><button id="closeHelpBtn" type="button" class="px-2 py-1 rounded-lg border border-slate-600 min-h-11">닫기</button></div>
       <ul class="text-sm space-y-1.5 tabular">
-        <li><kbd>1</kbd>/<kbd>o</kbd> 개요 · <kbd>2</kbd> 복기 · <kbd>3</kbd> 분석 · <kbd>c</kbd> 카테고리 · <kbd>b</kbd> 브리핑</li>
+        <li><kbd>1</kbd>/<kbd>o</kbd> 개요 · <kbd>2</kbd> 매매복기 · <kbd>3</kbd> 분석 · <kbd>c</kbd> 카테고리 · <kbd>b</kbd> 브리핑</li>
         <li><kbd>e</kbd> 펼침 · <kbd>w</kbd> 접기 · <kbd>y</kbd> 복기일 · <kbd>u</kbd> 분석일 · <kbd>n</kbd> 확인</li>
         <li><kbd>d</kbd> 밀도 · <kbd>l</kbd> 건수 · <kbd>Shift+C</kbd> URL · <kbd>/</kbd> 검색 · <kbd>h</kbd> 도움말</li>
         <li><kbd>x</kbd> 검색클리어 · <kbd>z</kbd> 빈섹션 · <kbd>q</kbd> PnL필터 · <kbd>k</kbd> 종목필터 · <kbd>j</kbd> 정렬</li>
@@ -558,7 +567,12 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       ['overview','review','analytics'].forEach(t=>document.getElementById('panel-'+t).classList.toggle('hidden', t!==tab));
       document.querySelectorAll('.tab-btn').forEach(b=>{
         const on=b.dataset.tab===tab;
-        b.className=(b.closest('.bottom-tabs')?'tab-btn flex-1 px-2 py-2 rounded-lg border text-xs min-h-11 ':'tab-btn px-3 py-1.5 rounded-lg border min-h-11 ')+(on?'is-active border-sky-600 bg-sky-600 text-white':'border-slate-300 dark:border-slate-700 border-slate-600');
+        const mobile=!!b.closest('.bottom-tabs');
+        const base=mobile?'tab-btn flex-1 px-2 py-2 rounded-lg border text-xs min-h-11 ':'tab-btn px-3 py-1.5 rounded-lg border min-h-11 ';
+        const idle=mobile
+          ? 'border-slate-500 bg-slate-800 text-slate-100'
+          : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100';
+        b.className=base+(on?'is-active border-sky-600 bg-sky-600 text-white':idle);
       });
       savePrefs();
       if(tab==='overview'){ requestAnimationFrame(()=>{ const f=document.getElementById('feed'); if(f) f.scrollTop=feedScrollTop; }); }
@@ -574,7 +588,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
 
     function mkDayBtns(el, days, getter, setter, reload){
       days.forEach(d=>{ const b=document.createElement('button'); b.textContent=d+'일'; b.dataset.d=d; b.onclick=()=>{ setter(d); paint(); savePrefs(); reload(); }; el.appendChild(b); });
-      function paint(){ [...el.children].forEach(b=>{ const on=Number(b.dataset.d)===getter(); b.className='text-xs px-2 py-1 rounded-lg border min-h-11 '+(on?'pill-accent-on':'border-slate-300 dark:border-slate-700'); }); }
+      function paint(){ [...el.children].forEach(b=>{ const on=Number(b.dataset.d)===getter(); b.className='text-xs px-2 py-1 rounded-lg border min-h-11 '+(on?'pill-accent-on':'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100'); }); }
       paint(); return paint;
     }
     const refreshReviewDays=mkDayBtns(document.getElementById('reviewDays'), REVIEW_DAYS, ()=>reviewDays, d=>{ reviewDays=d; buySel=[]; sellSel=[]; deferSel=[]; }, ()=>loadReview());
@@ -716,7 +730,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const sseOn=!!(document.getElementById('sseToggle')&&document.getElementById('sseToggle').checked);
       const pollMode=!sseOn && !frozen;
       const fmtHealth=(iso)=> healthAbs ? String(iso||'-').slice(0,19).replace('T',' ') : relativeAsOf(iso);
-      document.getElementById('healthStrip').innerHTML=`<span class="${ok?'text-emerald-500':'text-amber-500'}">봇 ${escapeHtml(bot)}</span><span>·</span><span class="health-asof" id="healthOverviewAsOf" title="클릭: 상대/절대">개요 ${escapeHtml(fmtHealth(o.as_of))}</span><span>·</span><span class="health-asof" id="healthReviewAsOf" title="클릭: 상대/절대">복기 ${escapeHtml(fmtHealth(r.as_of))}</span><span>·</span><span class="${warn?'text-rose-400':'text-emerald-500'}">${warn?escapeHtml(warn.slice(0,80)):'경고 없음'}</span>${stale?`<span>·</span><span class="stale-chip" title="${staleSec}s">STALE ${staleSec}s</span>`:''}${frozen?'<span>·</span><span class="text-amber-400">동결</span>':''}${pollMode?'<span>·</span><span class="poll-chip">POLL</span>':''}`;
+      document.getElementById('healthStrip').innerHTML=`<span class="${ok?'text-emerald-500':'text-amber-500'}">봇 ${escapeHtml(bot)}</span><span>·</span><span class="health-asof" id="healthOverviewAsOf" title="클릭: 상대/절대">개요 ${escapeHtml(fmtHealth(o.as_of))}</span><span>·</span><span class="health-asof" id="healthReviewAsOf" title="클릭: 상대/절대">매매복기 ${escapeHtml(fmtHealth(r.as_of))}</span><span>·</span><span class="${warn?'text-rose-400':'text-emerald-500'}">${warn?escapeHtml(warn.slice(0,80)):'경고 없음'}</span>${stale?`<span>·</span><span class="stale-chip" title="${staleSec}s">STALE ${staleSec}s</span>`:''}${frozen?'<span>·</span><span class="text-amber-400">동결</span>':''}${pollMode?'<span>·</span><span class="poll-chip">POLL</span>':''}`;
       const tog=()=>{ healthAbs=!healthAbs; savePrefs(); updateHealth(); };
       const ho=document.getElementById('healthOverviewAsOf'); if(ho) ho.onclick=tog;
       const hr=document.getElementById('healthReviewAsOf'); if(hr) hr.onclick=tog;
@@ -771,7 +785,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const total=Number(buy.total||0)+Number(sell.total||0)+Number(deferred.total||0)+closed.length;
       document.getElementById('reviewCount').textContent=total?`(${total})`:'';
       const guide=document.getElementById('reviewGuide');
-      if(guide) guide.textContent=d.guide||'복기는 끝난 매매의 손익과 다음에 할 일을 보는 화면입니다.';
+      if(guide) guide.textContent=d.guide||'매매복기는 끝난 매매의 손익과 다음에 할 일을 보는 화면입니다.';
       const lessonsEl=document.getElementById('reviewLessons');
       if(lessonsEl){
         const lessons=d.lessons||[];
@@ -818,11 +832,51 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       ring.classList.toggle('is-hot', wr!=null && wr>=50);
       document.getElementById('winRingTxt').textContent=wr==null?'-':wr.toFixed(0)+'%';
       const rows=d.daily_pnl||[]; const latestCum=rows.length?rows[rows.length-1].cum_pnl:null;
-      document.getElementById('analyticsMeta').textContent=`트립 ${d.n_trips||0} · 승률 ${wr==null?'-':wr.toFixed(1)+'%'} · 누적 ${latestCum==null?'-':Number(latestCum).toLocaleString()}`;
-      document.getElementById('pnlEmpty').classList.toggle('hidden', rows.length>0);
-      document.getElementById('pnlChart').classList.toggle('hidden', rows.length===0);
-      if(pnlChart) pnlChart.destroy();
-      if(rows.length){ const ac=getComputedStyle(document.documentElement).getPropertyValue('--accent-2').trim()||'#14b8a6'; pnlChart=new Chart(document.getElementById('pnlChart'),{type:'line',data:{labels:rows.map(x=>x.date.slice(5)),datasets:[{label:'누적',data:rows.map(x=>x.cum_pnl),borderColor:ac,tension:.25,yAxisID:'y'},{label:'일별',data:rows.map(x=>x.pnl),borderColor:'#94a3b8',tension:.25,yAxisID:'y1',borderDash:[4,4]}]},options:{responsive:true,plugins:{legend:{labels:{boxWidth:10}}},scales:{y:{position:'left'},y1:{position:'right',grid:{drawOnChartArea:false}}}}}); }
+      const mc=d.mode_trip_counts||{};
+      document.getElementById('analyticsMeta').textContent=`트립 ${d.n_trips||0} · 승률 ${wr==null?'-':wr.toFixed(1)+'%'} · 누적 ${latestCum==null?'-':Number(latestCum).toLocaleString()} · paper ${mc.paper??'-'}/real ${mc.real??'-'}`;
+      const pnlEmpty=document.getElementById('pnlEmpty');
+      const pnlWrap=document.getElementById('pnlChartWrap');
+      const pnlCanvas=document.getElementById('pnlChart');
+      pnlEmpty.classList.toggle('hidden', rows.length>0);
+      if(pnlWrap) pnlWrap.classList.toggle('hidden', rows.length===0);
+      if(pnlCanvas) pnlCanvas.classList.toggle('hidden', rows.length===0);
+      const emptyDetail=document.getElementById('pnlEmptyDetail');
+      if(emptyDetail && !rows.length){
+        const warn=String(d.data_warning||'').trim();
+        emptyDetail.textContent=warn
+          ? `데이터 경고: ${warn}`
+          : `paper ${mc.paper??0}건 · real ${mc.real??0}건. logs/YYYYMMDD_paper.csv·_real.csv 체결 sync 후 새로고침하세요.`;
+      }
+      if(pnlChart){ pnlChart.destroy(); pnlChart=null; }
+      if(rows.length){
+        const dark=document.documentElement.classList.contains('dark');
+        const ac=getComputedStyle(document.documentElement).getPropertyValue('--accent-2').trim()||'#14b8a6';
+        const dayColor=dark?'#cbd5e1':'#475569';
+        const gridColor=dark?'rgba(148,163,184,.25)':'rgba(100,116,139,.25)';
+        const tickColor=dark?'#e2e8f0':'#334155';
+        requestAnimationFrame(()=>{
+          pnlChart=new Chart(pnlCanvas,{
+            type:'line',
+            data:{
+              labels:rows.map(x=>String(x.date||'').slice(5)),
+              datasets:[
+                {label:'누적',data:rows.map(x=>x.cum_pnl),borderColor:ac,backgroundColor:ac,tension:.25,yAxisID:'y',pointRadius:2,borderWidth:2},
+                {label:'일별',data:rows.map(x=>x.pnl),borderColor:dayColor,backgroundColor:dayColor,tension:.25,yAxisID:'y1',borderDash:[4,4],pointRadius:2,borderWidth:2}
+              ]
+            },
+            options:{
+              responsive:true,
+              maintainAspectRatio:false,
+              plugins:{legend:{labels:{boxWidth:10,color:tickColor}}},
+              scales:{
+                x:{ticks:{color:tickColor},grid:{color:gridColor}},
+                y:{position:'left',ticks:{color:tickColor},grid:{color:gridColor}},
+                y1:{position:'right',ticks:{color:tickColor},grid:{drawOnChartArea:false}}
+              }
+            }
+          });
+        });
+      }
       const reasons=d.guard_reasons||[];
       const exits=d.exit_details||[];
       const hasGuard=reasons.length>0 || exits.length>0;
