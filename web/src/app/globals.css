@@ -120,12 +120,60 @@ input {
   color: var(--muted);
 }
 
+.feed-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding-top: 0.55rem;
+}
+
+.sticky-filters {
+  position: sticky;
+  top: 5.25rem;
+  z-index: 5;
+  margin: 0 -0.35rem 0.55rem;
+  padding: 0.45rem 0.35rem 0.55rem;
+  background: color-mix(in srgb, var(--panel) 94%, black);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+
 .feed {
   max-height: 28rem;
   overflow: auto;
   display: flex;
   flex-direction: column;
   gap: 0.55rem;
+}
+
+.feed-empty {
+  padding: 1.25rem 0.4rem 1rem;
+  text-align: left;
+}
+
+.feed-body.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  max-height: 2.8em;
+}
+
+.feed-body.expanded {
+  max-height: none;
+  -webkit-line-clamp: unset;
+}
+
+.btn-link {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  padding: 0.15rem 0;
+  font-size: 0.75rem;
+  margin-top: 0.15rem;
+}
+
+.btn-link:hover {
+  text-decoration: underline;
 }
 
 .feed-item {
