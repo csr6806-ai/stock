@@ -435,6 +435,13 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         for needle in (
             "exitDetailList",
             "guardReasonList",
+            "guardEventList",
+            "guardFilterChips",
+            "renderGuardAnalytics",
+            "exit_reason_full",
+            "guard_events",
+            "hdrElevated",
+            "paintHeaderScroll",
             "reviewGuide",
             "reviewLessons",
             "reviewClosedSec",

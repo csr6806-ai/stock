@@ -333,13 +333,19 @@ def load_overview() -> dict:
     )
 
 
+def _fmt_trip_ts(value: Any) -> str:
+    if isinstance(value, datetime):
+        try:
+            return value.astimezone(_KST).strftime("%m-%d %H:%M")
+        except Exception:
+            return value.strftime("%m-%d %H:%M")
+    return str(value or "")[:16]
+
+
 def _trip_exit_detail(trip: Any) -> dict[str, Any]:
-    """청산 1건 요약 — 종목코드 제외."""
-    exit_t = getattr(trip, "exit_time", None)
-    if isinstance(exit_t, datetime):
-        exit_at = exit_t.astimezone(_KST).strftime("%m-%d %H:%M")
-    else:
-        exit_at = str(exit_t or "")[:16]
+    """청산 1건 상세 — 종목코드 제외, 사유·MFE/MAE·전략 포함."""
+    exit_at = _fmt_trip_ts(getattr(trip, "exit_time", None))
+    entry_at = _fmt_trip_ts(getattr(trip, "entry_time", None))
     try:
         pnl_pct = float(getattr(trip, "pnl_pct", 0) or 0)
     except (TypeError, ValueError):
@@ -348,18 +354,83 @@ def _trip_exit_detail(trip: Any) -> dict[str, Any]:
         hold_days = float(getattr(trip, "hold_days", 0) or 0)
     except (TypeError, ValueError):
         hold_days = 0.0
+    try:
+        pnl_won = float(getattr(trip, "pnl", 0) or 0)
+    except (TypeError, ValueError):
+        pnl_won = 0.0
+    try:
+        entry_price = float(getattr(trip, "entry_price", 0) or 0)
+    except (TypeError, ValueError):
+        entry_price = 0.0
+    try:
+        exit_price = float(getattr(trip, "exit_price", 0) or 0)
+    except (TypeError, ValueError):
+        exit_price = 0.0
+    try:
+        qty = int(getattr(trip, "qty", 0) or 0)
+    except (TypeError, ValueError):
+        qty = 0
     cat = str(getattr(trip, "exit_category", "") or "기타")
     reason = str(getattr(trip, "exit_reason", "") or "")
     reason_short = reason.split(" · ")[0][:80] if reason else cat
+    reason_full = (reason or cat)[:800]
+    entry_reason = str(getattr(trip, "entry_reason", "") or "")[:300]
+    entry_strategy_raw = str(getattr(trip, "entry_strategy", "") or "")
+    exit_strategy_raw = str(getattr(trip, "exit_strategy", "") or "")
+    entry_label = entry_strategy_raw
+    exit_label = exit_strategy_raw
+    try:
+        from trading.trade_journal import strategy_label
+
+        if entry_strategy_raw:
+            entry_label = strategy_label(entry_strategy_raw)
+        if exit_strategy_raw:
+            exit_label = strategy_label(exit_strategy_raw)
+    except Exception:
+        pass
+    sector = str(getattr(trip, "sector_name", "") or "")
+    mfe = getattr(trip, "mfe_pct", None)
+    mae = getattr(trip, "mae_pct", None)
+    if mfe is None or mae is None:
+        try:
+            from trading.trade_review import parse_mae_pct, parse_mfe_pct
+
+            if mfe is None:
+                mfe = parse_mfe_pct(reason)
+            if mae is None:
+                mae = parse_mae_pct(reason)
+        except Exception:
+            pass
+    try:
+        mfe_out = round(float(mfe), 2) if mfe is not None else None
+    except (TypeError, ValueError):
+        mfe_out = None
+    try:
+        mae_out = round(float(mae), 2) if mae is not None else None
+    except (TypeError, ValueError):
+        mae_out = None
     return {
         "name": str(getattr(trip, "name", "") or "-"),
+        "entry_at": entry_at,
         "exit_at": exit_at,
         "exit_category": cat,
         "exit_reason": reason_short,
+        "exit_reason_full": reason_full,
+        "entry_reason": entry_reason,
+        "entry_strategy": entry_label,
+        "exit_strategy": exit_label,
+        "sector_name": sector,
+        "mfe_pct": mfe_out,
+        "mae_pct": mae_out,
+        "entry_price": round(entry_price, 0) if entry_price else None,
+        "exit_price": round(exit_price, 0) if exit_price else None,
+        "qty": qty or None,
         "pnl_pct": round(pnl_pct, 2),
+        "pnl_won": round(pnl_won, 0),
         "hold_days": round(hold_days, 1),
         "result": "profit" if pnl_pct > 0 else ("loss" if pnl_pct < 0 else "flat"),
-        "next_action": _closed_trade_next_action(pnl_pct, cat, reason_short),
+        "next_action": _closed_trade_next_action(pnl_pct, cat, reason_full or reason_short),
+        "kind": "liquidation",
     }
 
 
@@ -539,21 +610,41 @@ def load_analytics(*, days: int = 30) -> dict:
     except Exception as exc:
         warnings.append(f"analytics:{type(exc).__name__}")
 
-    # Supplement guard skips from recent dashboard events
+    # Supplement guard skips from recent dashboard events (counts + event bodies)
     guard_skips: list[dict] = []
+    guard_events: list[dict] = []
     try:
         from utils.dashboard_events import load_dashboard_events
 
         skip_counts: dict[str, int] = {}
+        skip_samples: dict[str, str] = {}
         for ev in load_dashboard_events(limit=300):
             body = str(ev.get("body") or "")
             title = str(ev.get("title") or "")
             blob = f"{title}\n{body}"
-            if "스킵" in blob or "차단" in blob or "HALT" in blob or "보류" in blob:
-                key = title[:60] or "스킵/차단"
+            if "스킵" in blob or "차단" in blob or "HALT" in blob or "보류" in blob or "가드" in blob:
+                key = title[:80] or "스킵/차단"
                 skip_counts[key] = skip_counts.get(key, 0) + 1
-        for k, v in sorted(skip_counts.items(), key=lambda x: -x[1])[:8]:
-            item = {"reason": k, "count": v, "kind": "guard"}
+                if key not in skip_samples and body.strip():
+                    skip_samples[key] = body.strip()[:600]
+                if len(guard_events) < 40:
+                    guard_events.append(
+                        {
+                            "ts": str(ev.get("ts") or "")[:19],
+                            "category": str(ev.get("category") or ""),
+                            "title": title[:160] or key,
+                            "body": body.strip()[:1200],
+                            "kind": "guard",
+                            "names": list(ev.get("names") or [])[:6],
+                        }
+                    )
+        for k, v in sorted(skip_counts.items(), key=lambda x: -x[1])[:10]:
+            item = {
+                "reason": k,
+                "count": v,
+                "kind": "guard",
+                "sample_body": skip_samples.get(k, ""),
+            }
             guard_skips.append(item)
             guard_reasons.append(item)
     except Exception:
@@ -569,10 +660,11 @@ def load_analytics(*, days: int = 30) -> dict:
             "total_pnl": total_pnl,
             "daily_pnl": daily,
             "mode_trip_counts": mode_counts,
-            "guard_reasons": guard_reasons[:15],
+            "guard_reasons": guard_reasons[:18],
             "liquidation_reasons": liquidation_reasons[:12],
-            "guard_skips": guard_skips[:8],
+            "guard_skips": guard_skips[:10],
             "exit_details": exit_details,
+            "guard_events": guard_events,
             "data_warning": "; ".join(warnings) if warnings else "",
             "as_of": datetime.now(_KST).isoformat(timespec="seconds"),
         }
