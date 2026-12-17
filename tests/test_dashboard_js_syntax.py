@@ -394,6 +394,24 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_v27_controls_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            "#reviewExpandAllBtn { letter-spacing",
+            "#reviewCollapseAllBtn { letter-spacing",
+            "#copyReviewBtn:hover",
+            "#posPnlFilterBtn:hover",
+            "#guard30Btn:hover",
+            "(e.key==='y'||e.key==='Y') && e.shiftKey",
+            "(e.key==='u'||e.key==='U') && e.shiftKey",
+            "(e.key==='t'||e.key==='T') && e.shiftKey",
+            "(e.key==='m'||e.key==='M') && e.shiftKey",
+            "(e.key==='j'||e.key==='J') && e.shiftKey",
+            "Shift+C",
+            "REVIEW_DAYS[0]",
+        ):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()
