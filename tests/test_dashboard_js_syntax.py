@@ -44,6 +44,21 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         self.assertIn("pollTimer=setInterval(", html.replace(" ", ""))
         self.assertIn("}, POLL_MS)", html)
 
+    def test_v6_controls_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            'id="freezeBtn"',
+            'id="helpOverlay"',
+            'id="feedCsvBtn"',
+            'id="markSeenBtn"',
+            'id="errBanner"',
+            "function setFrozen",
+            "flashKpi",
+            "stale-chip",
+            "focus-visible",
+        ):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()
