@@ -59,6 +59,22 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_v7_controls_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            "bot-live",
+            "panel-enter",
+            "brand-rail",
+            'id="posHeatLegend"',
+            'id="guardSection"',
+            'id="reviewExpandAllBtn"',
+            'id="eventSearchChips"',
+            'id="resetPrefsBtn"',
+            "pushSearchHistory",
+            "pos-row-click",
+        ):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()
