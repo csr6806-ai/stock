@@ -357,6 +357,29 @@ th {
   gap: 0.9rem;
 }
 
+.review-intro-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem 1rem;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.review-days {
+  margin-bottom: 0;
+  flex-shrink: 0;
+}
+
+.review-status-chips {
+  margin-bottom: 0.55rem;
+}
+
+.btn-active {
+  background: var(--accent);
+  border-color: transparent;
+  color: #fff;
+}
+
 .review-sub {
   margin-top: 0.35rem;
   line-height: 1.35;

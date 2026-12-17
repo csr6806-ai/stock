@@ -107,6 +107,9 @@ const TABS: { id: TabId; label: string }[] = [
 
 const POLL_MS = 4000;
 
+const REVIEW_DAYS = [1, 3, 7] as const;
+type ReviewDays = (typeof REVIEW_DAYS)[number];
+
 const BUY_STATUS: Record<string, string> = {
   amended: "정정",
   cancelled: "가드취소",
@@ -147,6 +150,24 @@ function statusTone(status?: string): string {
   return "";
 }
 
+function uniqueStatuses(rows: ReviewRecord[], labelMap: Record<string, string>): string[] {
+  const set = new Set<string>();
+  for (const r of rows) {
+    const s = String(r.status || "").trim();
+    if (s) set.add(s);
+  }
+  return Array.from(set).sort((a, b) => {
+    const la = labelMap[a] || a;
+    const lb = labelMap[b] || b;
+    return la.localeCompare(lb, "ko");
+  });
+}
+
+function filterByStatus(rows: ReviewRecord[], status: string): ReviewRecord[] {
+  if (!status) return rows;
+  return rows.filter((r) => String(r.status || "") === status);
+}
+
 export function DashboardClient() {
   const router = useRouter();
   const [tab, setTab] = useState<TabId>("overview");
@@ -162,6 +183,10 @@ export function DashboardClient() {
   const [expandedBodies, setExpandedBodies] = useState<Record<string, boolean>>({});
   const [analytics, setAnalytics] = useState<Analytics>({});
   const [review, setReview] = useState<Review>({});
+  const [reviewDays, setReviewDays] = useState<ReviewDays>(7);
+  const [buyStatus, setBuyStatus] = useState("");
+  const [sellStatus, setSellStatus] = useState("");
+  const [deferStatus, setDeferStatus] = useState("");
   const [category, setCategory] = useState("");
   const [q, setQ] = useState("");
   const [error, setError] = useState("");
@@ -176,7 +201,7 @@ export function DashboardClient() {
         fetch("/api/positions"),
         fetch(`/api/events?limit=80&category=${encodeURIComponent(category)}&q=${encodeURIComponent(q)}`),
         fetch("/api/analytics?days=30"),
-        fetch("/api/review?days=7"),
+        fetch(`/api/review?days=${reviewDays}`),
       ]);
       if ([oRes, pRes, eRes, aRes, rRes].some((r) => r.status === 401)) {
         router.replace("/login");
@@ -201,7 +226,7 @@ export function DashboardClient() {
     } finally {
       if (showSpinner) setEventsLoading(false);
     }
-  }, [category, q, router, eventsBootstrapped]);
+  }, [category, q, router, eventsBootstrapped, reviewDays]);
 
   useEffect(() => {
     void refresh();
@@ -257,6 +282,32 @@ export function DashboardClient() {
   const deferred = review.deferred || {};
   const reviewTotal =
     Number(buy.total || 0) + Number(sell.total || 0) + Number(deferred.total || 0);
+
+  const buyStatuses = useMemo(
+    () => uniqueStatuses(buy.records || [], BUY_STATUS),
+    [buy.records],
+  );
+  const sellStatuses = useMemo(
+    () => uniqueStatuses(sell.records || [], SELL_STATUS),
+    [sell.records],
+  );
+  const deferStatuses = useMemo(
+    () => uniqueStatuses(deferred.records || [], DEFER_STATUS),
+    [deferred.records],
+  );
+
+  const buyRows = useMemo(
+    () => filterByStatus(buy.records || [], buyStatus),
+    [buy.records, buyStatus],
+  );
+  const sellRows = useMemo(
+    () => filterByStatus(sell.records || [], sellStatus),
+    [sell.records, sellStatus],
+  );
+  const deferRows = useMemo(
+    () => filterByStatus(deferred.records || [], deferStatus),
+    [deferred.records, deferStatus],
+  );
 
   function onTabKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     const idx = TABS.findIndex((t) => t.id === tab);
@@ -543,10 +594,34 @@ export function DashboardClient() {
       {tab === "review" ? (
         <section className="review-stack">
           <div className="review-intro card">
-            <h2 className="panel-title">매수·매도 복기 ({review.days ?? 7}일)</h2>
-            <p className="muted" style={{ margin: "0.25rem 0 0" }}>
-              추격정정 · 미체결 재주문 · 유예매도 판정을 한 화면에서 사후 검증합니다.
-            </p>
+            <div className="review-intro-head">
+              <div>
+                <h2 className="panel-title">
+                  매수·매도 복기 ({review.days ?? reviewDays}일)
+                </h2>
+                <p className="muted" style={{ margin: "0.25rem 0 0" }}>
+                  추격정정 · 미체결 재주문 · 유예매도 판정을 한 화면에서 사후 검증합니다.
+                </p>
+              </div>
+              <div className="panel-tools review-days" role="group" aria-label="복기 기간">
+                {REVIEW_DAYS.map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`btn ${reviewDays === d ? "btn-active" : ""}`}
+                    aria-pressed={reviewDays === d}
+                    onClick={() => {
+                      setReviewDays(d);
+                      setBuyStatus("");
+                      setSellStatus("");
+                      setDeferStatus("");
+                    }}
+                  >
+                    {d}일
+                  </button>
+                ))}
+              </div>
+            </div>
             {review.data_warning ? <p className="warn">{review.data_warning}</p> : null}
           </div>
 
@@ -595,6 +670,12 @@ export function DashboardClient() {
           <div className="grid-2">
             <div className="card">
               <h2 className="panel-title">매수 추격 판정</h2>
+              <StatusFilterChips
+                statuses={buyStatuses}
+                value={buyStatus}
+                onChange={setBuyStatus}
+                labelMap={BUY_STATUS}
+              />
               {(buy.cancelled ?? 0) > 0 ? (
                 <p className="muted review-sub">
                   가드취소 상세: R:R {buy.cancelled_rr ?? 0} · 노후화 {buy.cancelled_stale ?? 0} ·
@@ -602,8 +683,12 @@ export function DashboardClient() {
                 </p>
               ) : null}
               <ReviewTable
-                rows={buy.records || []}
-                empty="매수 followup 없음"
+                rows={buyRows}
+                empty={
+                  (buy.records || []).length === 0
+                    ? "매수 followup 없음"
+                    : "필터에 맞는 매수 판정 없음"
+                }
                 statusMap={BUY_STATUS}
                 extra={(r) =>
                   r.chase_pct == null
@@ -616,9 +701,19 @@ export function DashboardClient() {
             </div>
             <div className="card">
               <h2 className="panel-title">매도 재주문 판정</h2>
+              <StatusFilterChips
+                statuses={sellStatuses}
+                value={sellStatus}
+                onChange={setSellStatus}
+                labelMap={SELL_STATUS}
+              />
               <ReviewTable
-                rows={sell.records || []}
-                empty="매도 followup 없음"
+                rows={sellRows}
+                empty={
+                  (sell.records || []).length === 0
+                    ? "매도 followup 없음"
+                    : "필터에 맞는 매도 판정 없음"
+                }
                 statusMap={SELL_STATUS}
                 extra={(r) =>
                   [r.qty ? `${r.qty}주` : "", r.steps ? `${r.steps}회` : "", r.detail || ""]
@@ -631,9 +726,19 @@ export function DashboardClient() {
 
           <div className="card">
             <h2 className="panel-title">유예매도 판정</h2>
+            <StatusFilterChips
+              statuses={deferStatuses}
+              value={deferStatus}
+              onChange={setDeferStatus}
+              labelMap={DEFER_STATUS}
+            />
             <ReviewTable
-              rows={deferred.records || []}
-              empty="유예매도 이벤트 없음"
+              rows={deferRows}
+              empty={
+                (deferred.records || []).length === 0
+                  ? "유예매도 이벤트 없음"
+                  : "필터에 맞는 유예매도 없음"
+              }
               statusMap={DEFER_STATUS}
               extra={(r) =>
                 r.close_vs_plan_pct == null
@@ -678,6 +783,43 @@ export function DashboardClient() {
         </section>
       ) : null}
       </div>
+    </div>
+  );
+}
+
+function StatusFilterChips({
+  statuses,
+  value,
+  onChange,
+  labelMap,
+}: {
+  statuses: string[];
+  value: string;
+  onChange: (next: string) => void;
+  labelMap: Record<string, string>;
+}) {
+  if (statuses.length === 0) return null;
+  return (
+    <div className="panel-tools review-status-chips" role="group" aria-label="판정 상태 필터">
+      <button
+        type="button"
+        className={`btn ${value === "" ? "btn-active" : ""}`}
+        aria-pressed={value === ""}
+        onClick={() => onChange("")}
+      >
+        전체
+      </button>
+      {statuses.map((st) => (
+        <button
+          key={st}
+          type="button"
+          className={`btn ${value === st ? "btn-active" : ""}`}
+          aria-pressed={value === st}
+          onClick={() => onChange(st)}
+        >
+          {statusLabel(labelMap, st)}
+        </button>
+      ))}
     </div>
   );
 }

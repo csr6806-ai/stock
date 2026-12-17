@@ -145,7 +145,12 @@ def push_all(*, events_limit: int = 200) -> dict[str, str]:
     ok, msg = upsert_snapshot("analytics", analytics, data_warning=str(analytics.get("data_warning") or ""))
     out["analytics"] = "ok" if ok else msg
 
-    review = loader.load_trade_review(days=7)
+    # 웹 복기 탭 1/3/7일 전환용 windows 포함 (기본 payload는 7일)
+    windows = {str(d): loader.load_trade_review(days=d) for d in (1, 3, 7)}
+    review = {
+        **windows["7"],
+        "windows": windows,
+    }
     ok, msg = upsert_snapshot("review", review, data_warning=str(review.get("data_warning") or ""))
     out["review"] = "ok" if ok else msg
 
