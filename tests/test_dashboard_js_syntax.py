@@ -160,6 +160,22 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_v14_controls_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            "err-slide",
+            "scale(1.04)",
+            "#posHeatLegend",
+            "win-ring.is-hot",
+            "is-elevated .brand-rail",
+            "pollPill",
+            "activeCat=ids",
+            "reviewSearch",
+            "posSearch' && e.key==='Escape'",
+            "봇상태 복사",
+        ):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()
