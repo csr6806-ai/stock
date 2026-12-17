@@ -105,6 +105,19 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             self.assertIn(needle, html, needle)
         self.assertIn("border-teal-500/40", login)
 
+    def test_v10_controls_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            "toast-in",
+            "hdr-compact",
+            "empty-accent",
+            "export-btn",
+            "lastToast",
+            "showFreezeBanner",
+            "err-banner.soft",
+        ):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()
