@@ -278,6 +278,7 @@
     "risk_sizing_min_scale": 0.3,
     "max_soften_flags": 1,
     "min_combined_scale": 0.35,
+    "orthogonal_soften_flags": ["GEMINI_BORDER"],
     "min_order_amount_krw": 100000,
     "cascade_reallocate_unused": true
   },
