@@ -110,7 +110,13 @@ class DashboardAuthApiTest(unittest.TestCase):
             follow_redirects=False,
         )
         with mock.patch.dict("os.environ", {}, clear=False):
-            for path in ("/api/overview", "/api/events", "/api/positions", "/api/analytics"):
+            for path in (
+                "/api/overview",
+                "/api/events",
+                "/api/positions",
+                "/api/analytics",
+                "/api/review",
+            ):
                 payload = self.client.get(path).text
                 for val in secrets.values():
                     self.assertNotIn(val, payload)

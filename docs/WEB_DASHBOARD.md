@@ -61,7 +61,7 @@ python -m utils.supabase_sync status
 python -m utils.supabase_sync push
 ```
 
-- `push`: overview / positions / analytics 스냅샷 + 최근 이벤트
+- `push`: overview / positions / analytics / review 스냅샷 + 최근 이벤트
 - 텔레그램 이벤트 기록 시 `record_dashboard_event` 가 설정돼 있으면 단건도 best-effort 전송
 
 스케줄 예: 1~5분마다 `push` (cron / systemd timer).
@@ -88,6 +88,7 @@ python -m utils.supabase_sync push
 - `GET /api/positions`
 - `GET /api/events?category=&q=&limit=`
 - `GET /api/analytics?days=30`
+- `GET /api/review?days=7` (매수 추격·매도 재주문·유예매도 복기)
 - `GET /api/setup/status` (비로그인 가능, 시크릿 미노출)
 
 ## 완료 체크

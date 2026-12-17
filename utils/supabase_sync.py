@@ -5,7 +5,7 @@
   SUPABASE_SERVICE_ROLE_KEY
 
 CLI:
-  python -m utils.supabase_sync push          # overview/positions/analytics + 최근 이벤트
+  python -m utils.supabase_sync push          # overview/positions/analytics/review + 최근 이벤트
   python -m utils.supabase_sync push-events   # 로컬 JSONL → dashboard_events
 """
 
@@ -145,6 +145,10 @@ def push_all(*, events_limit: int = 200) -> dict[str, str]:
     ok, msg = upsert_snapshot("analytics", analytics, data_warning=str(analytics.get("data_warning") or ""))
     out["analytics"] = "ok" if ok else msg
 
+    review = loader.load_trade_review(days=7)
+    ok, msg = upsert_snapshot("review", review, data_warning=str(review.get("data_warning") or ""))
+    out["review"] = "ok" if ok else msg
+
     events = load_dashboard_events(limit=events_limit) or []
     ok_n = 0
     err = ""
@@ -184,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="python -m utils.supabase_sync")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("push", help="overview/positions/analytics + 최근 이벤트 적재")
+    sub.add_parser("push", help="overview/positions/analytics/review + 최근 이벤트 적재")
     pe = sub.add_parser("push-events", help="로컬 이벤트만 적재")
     pe.add_argument("--limit", type=int, default=500)
     sub.add_parser("status", help="설정 여부만 확인 (시크릿 미출력)")
