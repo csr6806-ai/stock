@@ -167,6 +167,14 @@
     .new-badge { background:var(--accent)!important; color:#fff!important; font-weight:700; box-shadow:0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
     .hdr-more-panel { padding:.3rem; }
     #versionChip, #asOfText { cursor:pointer; }
+
+    /* v16 */
+    #freezeBtn.btn-active { background:#9f1239!important; color:#fff!important; border-color:transparent!important; }
+    #feed details:hover { border-color:color-mix(in srgb, var(--accent-2) 55%, #64748b); }
+    #healthStrip { font-variant-numeric:tabular-nums; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; }
+    #reviewDays .pill-accent-on { box-shadow:inset 0 -3px 0 0 #fff; }
+    .fab-top { border-color:color-mix(in srgb, var(--accent-2) 65%, #334155)!important; }
+    #posCountBadge, #memPill { cursor:pointer; }
   </style>
 </head>
 <body class="min-h-full bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -300,8 +308,8 @@
       <div class="flex justify-between items-center mb-3"><h2 class="font-semibold">단축키</h2><button id="closeHelpBtn" type="button" class="px-2 py-1 rounded-lg border border-slate-600 min-h-11">닫기</button></div>
       <ul class="text-sm space-y-1.5 tabular">
         <li><kbd>1</kbd> 개요 · <kbd>2</kbd> 복기 · <kbd>3</kbd> 분석 · <kbd>c</kbd> 카테고리</li>
-        <li><kbd>r</kbd> 새로고침 · <kbd>Shift+R</kbd> 강제 · <kbd>p</kbd> SSE · <kbd>f</kbd> 동결</li>
-        <li><kbd>/</kbd> 검색 · <kbd>h</kbd>/<kbd>?</kbd> 도움말 · <kbd>Esc</kbd> 닫기</li>
+        <li><kbd>r</kbd> 새로고침 · <kbd>Shift+R</kbd> 강제 · <kbd>p</kbd> SSE · <kbd>f</kbd> 동결 · <kbd>m</kbd> 토스트</li>
+        <li><kbd>t</kbd> 시각 · <kbd>Shift+C</kbd> URL · <kbd>/</kbd> 검색 · <kbd>h</kbd> 도움말 · <kbd>Esc</kbd> 닫기</li>
       </ul>
     </div>
   </div>
@@ -766,7 +774,10 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       else if(e.key==='3'||e.code==='Digit3'){ setTab('analytics'); used=true; }
       else if((e.key==='r'||e.key==='R') && e.shiftKey){ e.preventDefault(); doRefresh(true); used=true; }
       else if(e.key==='r'||e.key==='R'){ e.preventDefault(); doRefresh(false); used=true; }
+      else if((e.key==='c'||e.key==='C') && e.shiftKey){ e.preventDefault(); navigator.clipboard.writeText(location.href).then(()=>flash('URL 복사됨')).catch(()=>flash('복사 실패: 권한/차단')); used=true; }
       else if(e.key==='c'||e.key==='C'){ e.preventDefault(); const ids=CATS.map(x=>x.id); const i=Math.max(0, ids.indexOf(activeCat)); activeCat=ids[(i+1)%ids.length]; refreshPills(); savePrefs(); setTab('overview'); loadEvents(); used=true; }
+      else if(e.key==='m'||e.key==='M'){ e.preventDefault(); toastMuted=!toastMuted; paintMute(); savePrefs(); flash(toastMuted?'토스트 OFF':'토스트 ON'); used=true; }
+      else if(e.key==='t'||e.key==='T'){ e.preventDefault(); feedTimeMode=feedTimeMode==='relative'?'absolute':'relative'; document.getElementById('timeModeBtn').textContent=feedTimeMode==='relative'?'절대시각':'상대시각'; savePrefs(); renderFeed(lastEvents); used=true; }
       else if(e.key==='p'||e.key==='P'){ e.preventDefault(); const s=document.getElementById('sseToggle'); s.checked=!s.checked; connectSSE(); updateHealth(); used=true; }
       else if(e.key==='f'||e.key==='F'){ e.preventDefault(); setFrozen(!frozen); used=true; }
       else if(e.key==='/' && !e.shiftKey){ e.preventDefault(); const es=document.getElementById('eventSearch'); if(es){ setTab('overview'); es.focus(); es.select(); } used=true; }
@@ -832,6 +843,14 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       nowMs=Date.now();
       const el=document.getElementById('asOf'); const at=document.getElementById('asOfText');
       if(el && el.title){ const v='갱신 '+relativeAsOf(el.title); if(at) at.textContent=v; else el.textContent=v; }
+    };
+    (document.getElementById('memPill')||{}).ondblclick=async()=>{
+      const text=(document.getElementById('memPill')?.textContent||'').trim();
+      try{ await navigator.clipboard.writeText(text); flash('MEM 복사'); }catch(err){ flash('복사 실패: 권한/차단'); }
+    };
+    (document.getElementById('posCountBadge')||{}).onclick=()=>{
+      const ps=document.getElementById('posSearch'); if(ps) ps.value='';
+      posStatus=''; posPnlFilter='all'; paintPosPnl(); savePrefs(); renderPositions(lastPositions); flash('포지션 필터 초기화');
     };
     boot().catch(console.error);
   </script>
