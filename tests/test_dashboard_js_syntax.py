@@ -1,4 +1,4 @@
-"""Ensure FastAPI dashboard inline JS parses (node --check).
+"""Ensure FastAPI dashboard main inline JS parses (node --check).
 python -m pytest tests/test_dashboard_js_syntax.py -q
 """
 
@@ -20,9 +20,11 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         if not shutil.which("node"):
             self.skipTest("node not installed")
         html = INDEX.read_text(encoding="utf-8")
-        m = re.search(r"<script>\s*(.*?)\s*</script>\s*</body>", html, re.S)
-        self.assertIsNotNone(m, "inline script not found")
-        js = m.group(1)
+        scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
+        # Main dashboard logic is the largest inline script (skip tiny tailwind config).
+        js = max((s.strip() for s in scripts), key=len, default="")
+        self.assertGreater(len(js), 1000, "main dashboard script not found")
+        self.assertIn("async function boot", js)
         with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as f:
             f.write(js)
             path = f.name
