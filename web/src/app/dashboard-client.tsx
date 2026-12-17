@@ -90,8 +90,14 @@ type ReviewRecord = {
   date?: string;
   name?: string;
   status?: string;
+  status_label?: string;
   action?: string;
   detail?: string;
+  reason?: string;
+  reason_detail?: string;
+  next_action?: string;
+  priority?: string;
+  budget_blocked_krw?: number | null;
   chase_pct?: number | null;
   effective_rr?: number | null;
   qty?: number;
@@ -174,11 +180,13 @@ const SELL_STATUS: Record<string, string> = {
 };
 
 const DEFER_STATUS: Record<string, string> = {
-  executed: "즉시실행",
-  escalated_sell: "긴급전환",
-  escalated_drop: "긴급전환",
-  invalidated_rebound: "반등무효",
-  budget_deferred: "예산보류",
+  executed: "유예 후 실행",
+  escalated_sell: "긴급매도 전환",
+  escalated_drop: "긴급매도 전환",
+  invalidated_rebound: "반등으로 유예 취소",
+  budget_deferred: "매도한도 초과 보류",
+  recheck: "재확인 대기",
+  hold_cancel: "보유로 취소",
 };
 
 function statusLabel(map: Record<string, string>, status?: string) {
@@ -1081,8 +1089,8 @@ export function DashboardClient() {
               <div className="kpi-label">유예매도</div>
               <div className="kpi-value tabular">{deferred.total ?? 0}</div>
               <div className="muted review-sub">
-                긴급 {deferred.escalated_sell ?? 0} · 반등무효{" "}
-                {deferred.invalidated_rebound ?? 0} · 예산보류 {deferred.budget_deferred ?? 0}
+                긴급 {deferred.escalated_sell ?? 0} · 반등취소{" "}
+                {deferred.invalidated_rebound ?? 0} · 한도보류 {deferred.budget_deferred ?? 0}
               </div>
             </div>
             <div className="card kpi-card kpi-primary">
@@ -1175,6 +1183,10 @@ export function DashboardClient() {
 
           <div className="card">
             <h2 className="panel-title">유예매도 판정</h2>
+            <p className="muted review-sub">
+              「매도한도 초과 보류」는 예수금 부족이 아니라, 한 회차 매도비중 상한을 넘겨 미룬
+              것입니다.
+            </p>
             <StatusFilterChips
               statuses={deferStatuses}
               value={deferStatusesSel}
@@ -1189,13 +1201,23 @@ export function DashboardClient() {
                   : "필터에 맞는 유예매도 없음"
               }
               statusMap={DEFER_STATUS}
-              extra={(r) =>
-                r.close_vs_plan_pct == null
-                  ? r.detail || ""
-                  : `계획가 대비 ${Number(r.close_vs_plan_pct) >= 0 ? "+" : ""}${Number(
+              extra={(r) => {
+                const bits: string[] = [];
+                if (r.close_vs_plan_pct != null) {
+                  bits.push(
+                    `계획가 대비 ${Number(r.close_vs_plan_pct) >= 0 ? "+" : ""}${Number(
                       r.close_vs_plan_pct,
-                    ).toFixed(2)}%`
-              }
+                    ).toFixed(2)}%`,
+                  );
+                }
+                if (r.budget_blocked_krw != null && Number(r.budget_blocked_krw) > 0) {
+                  bits.push(`보류금액 약 ${Number(r.budget_blocked_krw).toLocaleString("ko-KR")}원`);
+                }
+                if (r.priority) bits.push(`우선순위 ${r.priority}`);
+                if (r.reason) bits.push(`유형 ${r.reason}`);
+                if (r.detail) bits.push(String(r.detail));
+                return bits.join(" · ") || "사유 없음";
+              }}
             />
           </div>
         </section>
@@ -1482,13 +1504,24 @@ function ReviewTable({
               <div className="review-card-top">
                 <strong>{r.name || "-"}</strong>
                 <span className={`status-chip ${statusTone(r.status)}`}>
-                  {statusLabel(statusMap, r.status)}
+                  {r.status_label || statusLabel(statusMap, r.status)}
                 </span>
               </div>
               <div className="muted tabular">{(r.at || r.date || "-").slice(0, 16)}</div>
-              <p className="muted" style={{ margin: "0.35rem 0 0" }}>
-                {extra(r) || "-"}
-              </p>
+              {r.reason_detail ? (
+                <pre className="summary-block" style={{ marginTop: "0.35rem", whiteSpace: "pre-wrap" }}>
+                  {r.reason_detail}
+                </pre>
+              ) : (
+                <p className="muted" style={{ margin: "0.35rem 0 0" }}>
+                  {extra(r) || "-"}
+                </p>
+              )}
+              {r.next_action ? (
+                <p className="muted" style={{ margin: "0.35rem 0 0", color: "var(--accent, #0284c7)" }}>
+                  → {r.next_action}
+                </p>
+              ) : null}
             </article>
           ))
         )}
@@ -1516,10 +1549,13 @@ function ReviewTable({
                 <td>{r.name || "-"}</td>
                 <td>
                   <span className={`status-chip ${statusTone(r.status)}`}>
-                    {statusLabel(statusMap, r.status)}
+                    {r.status_label || statusLabel(statusMap, r.status)}
                   </span>
                 </td>
-                <td className="muted">{extra(r) || "-"}</td>
+                <td className="muted" style={{ whiteSpace: "pre-wrap" }}>
+                  {r.reason_detail || extra(r) || "-"}
+                  {r.next_action ? `\n→ ${r.next_action}` : ""}
+                </td>
               </tr>
             ))
           )}

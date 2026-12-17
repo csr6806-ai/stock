@@ -313,7 +313,12 @@ def apply_sell_pending_budget_detail(
                 current_price=int(p.price or 0),
                 priority="P2_REBALANCE" if p.kind == KIND_REBALANCE else "P1_NORMAL",
                 reason=p.sell_type or "",
-                detail=f"budget used={used:.1f}/{cap:g}% need={cost_pct:.1f}%",
+                detail=(
+                    f"매도 상한 {cap:g}% 중 {used:.1f}% 사용, "
+                    f"이 종목 필요 {cost_pct:.1f}% → 한도 초과 보류 "
+                    f"(약 {float(notional):,.0f}원) "
+                    f"[used={used:.1f}/{cap:g}% need={cost_pct:.1f}%]"
+                ),
                 budget_blocked_krw=float(notional),
             )
         except Exception:

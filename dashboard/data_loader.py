@@ -452,6 +452,113 @@ def _closed_trade_next_action(pnl_pct: float, category: str, reason: str) -> str
     return "보합 청산 — 비용·슬리피지만 남았는지 확인하세요."
 
 
+_DEFER_STATUS_LABELS: dict[str, str] = {
+    "executed": "유예 후 실행",
+    "escalated_sell": "긴급매도 전환",
+    "escalated_drop": "긴급매도 전환",
+    "invalidated_rebound": "반등으로 유예 취소",
+    "budget_deferred": "매도한도 초과 보류",
+    "recheck": "재확인 대기",
+    "hold_cancel": "보유로 취소",
+}
+
+
+def defer_status_label(status: str) -> str:
+    """유예매도 상태 코드를 사용자용 짧은 라벨로."""
+    st = str(status or "").strip()
+    return _DEFER_STATUS_LABELS.get(st, st or "-")
+
+
+def _parse_budget_used_need(detail: str) -> tuple[str | None, str | None, str | None]:
+    """`budget used=12.3/35% need=8.1%` → (used, cap, need)."""
+    import re
+
+    text = str(detail or "")
+    m = re.search(
+        r"used\s*=\s*([0-9.]+)\s*/\s*([0-9.]+)\s*%?\s*need\s*=\s*([0-9.]+)\s*%?",
+        text,
+        flags=re.I,
+    )
+    if m:
+        return m.group(1), m.group(2), m.group(3)
+    m2 = re.search(
+        r"상한\s*([0-9.]+)\s*%\s*중\s*([0-9.]+)\s*%\s*사용.*?필요\s*([0-9.]+)\s*%",
+        text,
+    )
+    if m2:
+        return m2.group(2), m2.group(1), m2.group(3)
+    return None, None, None
+
+
+def defer_reason_detail(row: dict[str, Any]) -> str:
+    """유예매도 1건 사유를 사람이 읽기 쉬운 여러 줄로."""
+    st = str(row.get("status") or "")
+    lines: list[str] = []
+    label = defer_status_label(st)
+    if st == "budget_deferred":
+        lines.append(
+            f"[{label}] 예수금 부족이 아닙니다. "
+            "한 회차에 팔 수 있는 매도 비중(평가금 대비 상한)을 넘어서 "
+            "긴급도가 낮은 매도를 이번엔 미뤄 둔 상태입니다."
+        )
+        used, cap, need = _parse_budget_used_need(str(row.get("detail") or ""))
+        if used and cap and need:
+            lines.append(
+                f"· 매도 상한 {cap}% 중 이미 {used}% 사용 · 이 종목에 추가로 {need}% 필요 → 상한 초과로 보류"
+            )
+        blocked = row.get("budget_blocked_krw")
+        try:
+            if blocked is not None and float(blocked) > 0:
+                lines.append(f"· 보류된 매도 예상금액: 약 {float(blocked):,.0f}원")
+        except (TypeError, ValueError):
+            pass
+        pri = str(row.get("priority") or "").strip()
+        if pri:
+            pri_ko = {
+                "P0": "긴급(손절 우선)",
+                "P1_NORMAL": "일반 매도",
+                "P2_REBALANCE": "리밸런싱(후순위)",
+            }.get(pri, pri)
+            lines.append(f"· 우선순위: {pri_ko}")
+        reason = str(row.get("reason") or "").strip()
+        if reason:
+            lines.append(f"· 매도 유형/태그: {reason}")
+        detail = str(row.get("detail") or "").strip()
+        if detail and "used=" not in detail and "상한" not in detail:
+            lines.append(f"· 기록: {detail}")
+        cvp = row.get("close_vs_plan_pct")
+        try:
+            if cvp is not None:
+                lines.append(f"· 계획가 대비 종가/현재: {float(cvp):+.2f}%")
+        except (TypeError, ValueError):
+            pass
+        return "\n".join(lines)
+    if st == "invalidated_rebound":
+        lines.append(f"[{label}] 장 개시 후 가격이 반등해 유예해 둔 매도가 취소되었습니다.")
+    elif st in ("escalated_sell", "escalated_drop"):
+        lines.append(f"[{label}] 갭·추가 하락으로 유예 대신 즉시 긴급 매도로 올렸습니다.")
+    elif st == "executed":
+        lines.append(f"[{label}] 유예 후 재검증을 통과해 매도를 실행했습니다.")
+    else:
+        lines.append(f"[{label}] 유예매도 판정 기록입니다.")
+    reason = str(row.get("reason") or "").strip()
+    detail = str(row.get("detail") or "").strip()
+    if reason:
+        lines.append(f"· 사유: {reason}")
+    if detail:
+        lines.append(f"· 상세: {detail}")
+    cvp = row.get("close_vs_plan_pct")
+    try:
+        if cvp is not None:
+            lines.append(f"· 계획가 대비: {float(cvp):+.2f}%")
+    except (TypeError, ValueError):
+        pass
+    pri = str(row.get("priority") or "").strip()
+    if pri:
+        lines.append(f"· 우선순위: {pri}")
+    return "\n".join(lines)
+
+
 def _followup_next_action(kind: str, status: str, row: dict[str, Any]) -> str:
     """추격·재주문·유예 판정별 다음 행동."""
     st = str(status or "")
@@ -487,13 +594,24 @@ def _followup_next_action(kind: str, status: str, row: dict[str, Any]) -> str:
             return "장종료로 미체결 — 익일 시초 대응을 준비하세요."
     if kind == "defer":
         if st == "invalidated_rebound":
-            return "반등으로 유예 무효 — 손절 계획을 다시 세우세요."
+            return "반등으로 유예 매도가 취소됨 — 손절·목표가 계획을 다시 세우세요."
         if st in ("escalated_sell", "escalated_drop"):
-            return "긴급 매도 전환 — 체결·슬리피지를 확인하세요."
+            return "긴급 매도로 전환됨 — 체결·슬리피지를 확인하세요."
         if st == "executed":
-            return "유예 후 실행 — 계획가 대비 괴리를 확인하세요."
+            return "유예 후 매도 실행됨 — 계획가 대비 괴리를 확인하세요."
         if st == "budget_deferred":
-            return "예산 보류 — 가용 예수금·비중을 점검하세요."
+            blocked = row.get("budget_blocked_krw")
+            amt = ""
+            try:
+                if blocked is not None and float(blocked) > 0:
+                    amt = f" (약 {float(blocked):,.0f}원)"
+            except (TypeError, ValueError):
+                pass
+            return (
+                f"매도 비중 상한에 걸려 보류됨{amt} — "
+                "긴급(손절) 매도가 먼저 나가고, 남은 물량은 다음 회차·장중에 다시 검토하세요. "
+                "예수금이 아니라 ‘한 번에 팔 수 있는 비중’ 한도입니다."
+            )
     return "판정 기록 — 같은 패턴이 반복되면 설정을 조정하세요."
 
 
@@ -731,6 +849,9 @@ def load_trade_review(*, days: int = 7) -> dict:
             "plan_ref_price",
             "close_price",
             "detail",
+            "reason",
+            "priority",
+            "budget_blocked_krw",
         )
 
         def _pack(summary: dict, keep: tuple[str, ...], kind: str, limit: int = 25) -> dict:
@@ -739,7 +860,11 @@ def load_trade_review(*, days: int = 7) -> dict:
                 if not isinstance(r, dict):
                     continue
                 slim = _slim_review_row(r, keep=keep)
-                slim["next_action"] = _followup_next_action(kind, str(r.get("status") or ""), r)
+                st = str(r.get("status") or "")
+                slim["next_action"] = _followup_next_action(kind, st, r)
+                if kind == "defer":
+                    slim["status_label"] = defer_status_label(st)
+                    slim["reason_detail"] = defer_reason_detail(r)
                 records.append(slim)
             out = {k: v for k, v in summary.items() if k != "records"}
             out["records"] = list(reversed(records[-limit:]))
