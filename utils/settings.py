@@ -1010,6 +1010,22 @@ def get_portfolio_risk() -> dict:
     block["include_external_accounts"] = bool(block.get("include_external_accounts", True))
     # 섹터 과노출(종목 수·비중)은 기본 키움만 — 타사(한투·삼증) 제외
     block["sector_include_external"] = bool(block.get("sector_include_external", False))
+    try:
+        block["sector_max_count"] = int(block.get("sector_max_count", 3))
+    except (TypeError, ValueError):
+        block["sector_max_count"] = 3
+    try:
+        block["sector_soft_count"] = int(block.get("sector_soft_count", 2))
+    except (TypeError, ValueError):
+        block["sector_soft_count"] = 2
+    try:
+        block["sector_soft_scale"] = max(0.1, min(1.0, float(block.get("sector_soft_scale", 0.6))))
+    except (TypeError, ValueError):
+        block["sector_soft_scale"] = 0.6
+    try:
+        block["rebalance_min_sell_krw"] = max(0.0, float(block.get("rebalance_min_sell_krw", 100000)))
+    except (TypeError, ValueError):
+        block["rebalance_min_sell_krw"] = 100000.0
     scope = block.get("external_accounts_scope", ["한투", "삼증"])
     if not isinstance(scope, list) or not scope:
         scope = ["한투", "삼증"]

@@ -146,6 +146,7 @@ class RebalancePlan:
     excess: int  # 이미 매도 대기분을 뺀 초과액
     sells: list[RebalanceSell] = field(default_factory=list)
     external_sync_status: str = STATUS_OK
+    skipped_dust: int = 0
 
     @property
     def needed(self) -> bool:
@@ -175,9 +176,14 @@ def _safe_amt(raw, default: float = 0.0) -> float:
         return default
 
 
+_UNKNOWN_SECTORS = frozenset({"", "기타", "미분류", "UNKNOWN", "unknown"})
+
+
 def _norm_sector(raw: str | None) -> str:
     sector = str(raw or "").strip()
-    return sector if sector else "기타"
+    if not sector or sector in _UNKNOWN_SECTORS or sector.upper() == "UNKNOWN":
+        return "기타"
+    return sector
 
 
 def _scope_match(scope: list[str], label: str) -> bool:
@@ -360,21 +366,31 @@ def format_multi_account_risk_block(
     room: float,
     sector: str = "",
     sector_count: int = 0,
+    sector_max_count: int = 3,
     sector_pct: float = 0.0,
     hard_pct: float = 30.0,
+    skipped_dust: int = 0,
+    sector_include_external: bool = False,
     verdict: str = "OK",
     detail: str = "",
 ) -> str:
     """텔레그램용 다계좌 리스크 요약 (이모지 금지)."""
     lines = [
         "====================",
-        "[1] 다계좌 포트폴리오 리스크 점검",
+        "[1] 포트폴리오 리스크 및 섹터 종목수 점검",
         f"* 기준 자산: 키움 {kiwoom_assets:,.0f}원 + 타사(한투/삼증) {ext_eval_total:,.0f}원 = {total_base:,.0f}원",
         f"* 총 주식 비중: {equity_pct:.1f}% / 한도 {limit_pct:.1f}% (여력 {room:,.0f}원)",
     ]
     if sector and sector != "기타":
         over = " 초과" if sector_pct > hard_pct else ""
-        lines.append(f"- 섹터 [{sector}]: {sector_count}종목 / {sector_pct:.1f}% (한도 {hard_pct:.1f}%{over})")
+        lines.append(
+            f"* 섹터 종목수: {sector} {sector_count}/{sector_max_count} "
+            f"({sector_pct:.1f}% / 한도 {hard_pct:.1f}%{over})"
+        )
+    ext_mode = "다계좌 합산" if sector_include_external else "키움 단독 집계 유지"
+    lines.append(f"- 외부계좌 반영: sector_include_external={sector_include_external} ({ext_mode})")
+    if skipped_dust > 0:
+        lines.append(f"- 리밸런싱 우선순위: 저점수·손실 종목 우선, 소액 더스트 {skipped_dust}건 제외")
     if detail:
         lines.append(f"- {detail}")
     lines.append(f"> 판정: {verdict}")
@@ -557,6 +573,8 @@ class PortfolioRiskManager:
                     members[c] = members.get(c, 0.0) + float(a)
                     pending_sector += float(a)
             held = code in members
+            # 후보 본인 제외한 기존 보유 종목 수 (스케일인 시 카운트 게이트 면제)
+            sector_count = len(members) if not held else max(0, len(members) - 1)
             count_after = len(members) if held else len(members) + 1
             # held 면 members 에 이미 평가액만 있고 주문액은 추가
             if held:
@@ -566,7 +584,21 @@ class PortfolioRiskManager:
             # 비중 분모: 타사 섹터 제외 시 키움 자산 기준, 합산 시 total_base
             weight_base = total_base if use_ext_sector else max(kiwoom_total, 1.0)
             weight_after = value_after / weight_base * 100.0
-            max_n = int(cfg["sector_max_count"])
+            try:
+                max_n = int(cfg.get("sector_max_count", 3))
+            except (TypeError, ValueError):
+                max_n = 3
+            try:
+                soft_count = int(cfg.get("sector_soft_count", 2))
+            except (TypeError, ValueError):
+                soft_count = 2
+            try:
+                soft_scale = float(cfg.get("sector_soft_scale", 0.6))
+            except (TypeError, ValueError):
+                soft_scale = 0.6
+            soft_scale = max(0.1, min(1.0, soft_scale))
+            if soft_count >= max_n > 0:
+                soft_count = max_n  # soft >= hard 이면 soft 스케일 생략(하드만)
             hard = float(cfg["sector_hard_pct"])
             soft_pct = float(cfg["sector_soft_pct"])
             soft2 = float(cfg["sector_soft2_pct"])
@@ -576,8 +608,14 @@ class PortfolioRiskManager:
                 if use_ext_sector
                 else f"키움 {kiwoom_sector:,.0f}원 (타사 제외)"
             )
-            if count_after > max_n or weight_after > hard:
-                why = f"{count_after}종목 > {max_n}" if count_after > max_n else f"비중 {weight_after:.1f}% > {hard:g}%"
+            count_gate_on = max_n > 0
+            count_hard_hit = (not held) and count_gate_on and sector_count >= max_n
+            if count_hard_hit or weight_after > hard:
+                why = (
+                    f"SECTOR_MAX_COUNT {sector_count}>={max_n}"
+                    if count_hard_hit
+                    else f"비중 {weight_after:.1f}% > {hard:g}%"
+                )
                 decision.action, decision.allowed = ACTION_REJECT, 0
                 decision.reasons.append(
                     f"[Risk] {sector} 섹터 과노출({why})로 매수 기각 ({breakdown})"
@@ -586,18 +624,30 @@ class PortfolioRiskManager:
                     decision.reasons.append(f"[Risk] {STATUS_FALLBACK}")
                 self._log(decision, label)
                 return decision
-            count_warn = not held and count_after == max_n
+            count_soft_hit = (
+                (not held)
+                and count_gate_on
+                and soft_count < max_n
+                and sector_count >= soft_count
+            )
             weight_warn = weight_after > soft_pct
             if not soft:
                 pass
-            elif weight_after > soft2 or (count_warn and weight_warn):
-                scale = 1 / 3
-            elif count_warn or weight_warn:
-                scale = 1 / 2
-            if scale < 1:
+            else:
+                if weight_after > soft2:
+                    scale = min(scale, 1 / 3)
+                elif weight_warn:
+                    scale = min(scale, 1 / 2)
+                if count_soft_hit:
+                    scale = min(scale, soft_scale)
+                    decision.reasons.append(
+                        f"[Risk] SECTOR_SOFT_COUNT {sector_count}>={soft_count} "
+                        f"→ scale {soft_scale:g}x ({breakdown})"
+                    )
+            if scale < 1 and not any("SECTOR_SOFT_COUNT" in r for r in decision.reasons):
                 decision.reasons.append(
-                    f"[Risk] {state} (경고 {soft_pct:g}%·{max_n}번째 종목 · {breakdown}) "
-                    f"→ 배정액 1/{round(1 / scale)} 축소"
+                    f"[Risk] {state} (경고 {soft_pct:g}% · {breakdown}) "
+                    f"→ 배정액 축소 scale={scale:.2f}"
                 )
         allowed = int(amount * scale)
 
@@ -720,21 +770,26 @@ class PortfolioRiskManager:
         *,
         remaining: float,
     ) -> None:
+        min_sell_krw = float(self.cfg.get("rebalance_min_sell_krw", 100000) or 0)
         candidates = []
         for p in portfolio.positions.values():
             if p.code in already_selling or p.price <= 0 or p.qty <= 0:
                 continue
-            score = int(score_by_code.get(p.code, 0))
+            score = _score_for_liquidation(p.code, score_by_code)
             if self._is_protected_holding(p, score):
                 continue
             candidates.append(p)
-        candidates.sort(key=lambda p: _liquidation_key(p, score_by_code.get(p.code, 0)))
+        candidates.sort(key=lambda p: _liquidation_key(p, _score_for_liquidation(p.code, score_by_code)))
         left = float(remaining)
         for p in candidates:
             if left <= 0:
                 break
             qty = min(p.qty, math.ceil(left / p.price))
-            score = int(score_by_code.get(p.code, 0))
+            sell_amt = qty * p.price
+            if min_sell_krw > 0 and sell_amt < min_sell_krw:
+                plan.skipped_dust += 1
+                continue
+            score = _score_for_liquidation(p.code, score_by_code)
             ret = "수익률 미확인" if p.return_bp is None else f"수익률 {p.return_bp / 100:+.2f}%"
             plan.sells.append(
                 RebalanceSell(
@@ -746,7 +801,7 @@ class PortfolioRiskManager:
                     f"현금 비중 리밸런싱 ({ret} · 점수 {score} 하위 순)",
                 )
             )
-            left -= qty * p.price
+            left -= sell_amt
 
     def _append_sector_rebalance_sells(
         self,
@@ -797,10 +852,11 @@ class PortfolioRiskManager:
             sector_excess_won = sector_value - (assets * hard / 100.0) - sector_already
             if sector_excess_won < assets * min_excess_pct / 100.0:
                 continue
+            min_sell_krw = float(self.cfg.get("rebalance_min_sell_krw", 100000) or 0)
             candidates = []
             protected_n = 0
             for p in positions:
-                score = int(score_by_code.get(p.code, 0))
+                score = _score_for_liquidation(p.code, score_by_code)
                 if self._is_protected_holding(p, score):
                     protected_n += 1
                     continue
@@ -813,12 +869,18 @@ class PortfolioRiskManager:
                         f"이나 전 종목 보호 — 강제 매도 생략",
                     )
                 continue
-            candidates.sort(key=lambda p: _liquidation_key(p, score_by_code.get(p.code, 0)))
+            candidates.sort(
+                key=lambda p: _liquidation_key(p, _score_for_liquidation(p.code, score_by_code))
+            )
             remaining = sector_excess_won
             for p in candidates:
                 if remaining <= 0:
                     break
                 qty = min(p.qty, math.ceil(remaining / p.price))
+                sell_amt = qty * p.price
+                if min_sell_krw > 0 and sell_amt < min_sell_krw:
+                    plan.skipped_dust += 1
+                    continue
                 plan.sells.append(
                     RebalanceSell(
                         p.code,
@@ -829,13 +891,23 @@ class PortfolioRiskManager:
                         f"섹터 비중 초과({sector}:{sector_pct:.1f}%>{hard:.0f}%)",
                     )
                 )
-                remaining -= qty * p.price
+                remaining -= sell_amt
 
 
-def _liquidation_key(p: Position, score: int = 0) -> tuple:
-    """청산 우선순위: 점수 낮은 순 → 수익률 낮은 순 → 평가금 큰 순."""
-    ret = p.return_bp if p.return_bp is not None else 10**9
-    return (int(score), ret, -p.evaluation)
+def _score_for_liquidation(code: str, score_by_code: dict[str, int] | None) -> int:
+    """점수 미제공 시 중립 50 (저점수·손실 우선 청산과 맞춤)."""
+    if not score_by_code or code not in score_by_code:
+        return 50
+    try:
+        return int(score_by_code[code])
+    except (TypeError, ValueError):
+        return 50
+
+
+def _liquidation_key(p: Position, score: int = 50) -> tuple:
+    """청산 우선순위: 점수 낮은 순 → 수익률 낮은 순 → 평가금 큰 순 → 코드."""
+    ret = p.return_bp if p.return_bp is not None else 0
+    return (int(score), int(ret), -int(p.evaluation), str(p.code))
 
 
 def risk_manager() -> PortfolioRiskManager:

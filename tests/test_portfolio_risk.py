@@ -98,7 +98,7 @@ class SectorLimitTest(unittest.TestCase):
         pf = _portfolio(8_000_000, _pos("A1", 2_000_000))  # 20% + 2% = 22% → 1/2
         d = _manager().evaluate_buy(pf, "A2", 200_000, markets=BULL)
         self.assertEqual((d.action, d.allowed), (ACTION_SCALE, 100_000))
-        self.assertIn("1/2", d.message)
+        self.assertIn("scale=0.50", d.message)
 
     def test_soft_third(self) -> None:
         pf = _portfolio(7_400_000, _pos("A1", 2_600_000))  # 26% → 1/3
@@ -107,8 +107,11 @@ class SectorLimitTest(unittest.TestCase):
 
     def test_third_stock_count_warning(self) -> None:
         pf = _portfolio(98_000_000, _pos("A1", 1_000_000), _pos("A2", 1_000_000))
-        d = _manager().evaluate_buy(pf, "A3", 1_000_000, markets=BULL)
-        self.assertEqual(d.allowed, 500_000)
+        d = _manager(sector_soft_count=2, sector_soft_scale=0.6).evaluate_buy(
+            pf, "A3", 1_000_000, markets=BULL
+        )
+        self.assertEqual(d.allowed, 600_000)
+        self.assertIn("SECTOR_SOFT_COUNT", d.message)
 
     def test_soft_disabled_for_final_gate(self) -> None:
         pf = _portfolio(8_000_000, _pos("A1", 2_000_000))
