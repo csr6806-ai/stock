@@ -233,6 +233,15 @@
     #feedCountBadge { letter-spacing:-0.02em; }
     #reviewSearch { letter-spacing:.01em; }
     #sseLabel:not(.is-muted) { font-weight:600; }
+
+    /* v24 */
+    #themeBtn:hover { border-color:var(--accent-2)!important; }
+    #expandAllBtn { letter-spacing:-0.02em; }
+    #kpiBuyJump { transition: transform .15s ease; }
+    #kpiBuyJump:hover { transform:translateY(-2px); }
+    #closeHelpBtn:hover { border-color:var(--accent-2)!important; }
+    #posHeatLegend { letter-spacing:-0.01em; }
+    @media (prefers-reduced-motion:reduce){ #kpiBuyJump:hover { transform:none; } }
   </style>
 </head>
 <body class="min-h-full bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -372,6 +381,7 @@
         <li><kbd>i</kbd> 복기검색 · <kbd>v</kbd> 테마 · <kbd>0</kbd> 카테고리초기화 · <kbd>,</kbd> 폴링 · <kbd>.</kbd> 맨위</li>
         <li><kbd>Shift+E</kbd> 복기펼침 · <kbd>Shift+W</kbd> 복기접기 · <kbd>4</kbd> 포지션 · <kbd>5</kbd> 요약복사 · <kbd>6</kbd> 피드CSV</li>
         <li><kbd>7</kbd> 분석메타 · <kbd>8</kbd> 손익차트 · <kbd>9</kbd> 30일 · <kbd>;</kbd> 복기요약 · Esc 복기검색클리어</li>
+        <li><kbd>[</kbd> 검색 · <kbd>]</kbd> 종목필터 · <kbd>-</kbd> 포지션CSV · <kbd>=</kbd> 확인 · <kbd>'</kbd> 브리핑</li>
       </ul>
     </div>
   </div>
@@ -885,6 +895,11 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       else if(e.key==='8'||e.code==='Digit8'){ e.preventDefault(); setTab('analytics'); setTimeout(()=>{ const el=document.getElementById('pnlChart'); if(el) el.scrollIntoView({behavior:'smooth',block:'center'}); },80); used=true; }
       else if(e.key==='9'||e.code==='Digit9'){ e.preventDefault(); analyticsDays=30; refreshAnalyticsDays(); savePrefs(); setTab('analytics'); loadAnalytics(); flash('분석 30일'); used=true; }
       else if(e.key===';'){ e.preventDefault(); const b=document.getElementById('copyReviewBtn'); if(b){ setTab('review'); b.click(); } used=true; }
+      else if(e.key==='['){ e.preventDefault(); const es=document.getElementById('eventSearch'); if(es){ setTab('overview'); es.focus(); es.select(); } used=true; }
+      else if(e.key===']'){ e.preventDefault(); const ps=document.getElementById('posSearch'); if(ps){ setTab('overview'); ps.focus(); ps.select(); } used=true; }
+      else if(e.key==='-'){ e.preventDefault(); const b=document.getElementById('csvBtn'); if(b) b.click(); used=true; }
+      else if(e.key==='='){ e.preventDefault(); markSeenNow(); used=true; }
+      else if(e.key==="'"){ e.preventDefault(); openBrief(); used=true; }
       else if(e.key==='h'||e.key==='H'){ e.preventDefault(); const ho=document.getElementById('helpOverlay'); if(ho && ho.classList.contains('is-open')) closeHelp(); else openHelp(); used=true; }
       else if(e.key==='?' || (e.key==='/' && e.shiftKey)){ e.preventDefault(); openHelp(); }
       else if(e.key==='Escape'){ closeBrief(); closeHelp(); }
