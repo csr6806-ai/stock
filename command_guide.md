@@ -464,7 +464,7 @@ rank 4 cmd 10 gdcrs add () 100000
 
 | 패턴 | 동작 |
 |------|------|
-| `auto` / `auto buy` / `auto buy {투자금액} [조건식번호…] [news]` | **`auto`·`auto buy`만** 입력 시 D+2 추정예수금 **전액** · 조건 **0,1,2** (NBSP·`autobuy` 붙여쓰기도 동일). 금액 지정 시 조건식 생략하면 `auto_buy.cond_seq`(기본 **0**) → recmtotal · **총점 `min_score`↑** 매수. 예: `auto` · `auto buy` · `auto buy max` · `auto buy 1000000 0 1 2`. **정기 스케줄:** `auto_buy_schedule` 기본 평일 **08:15~15:15 매시 :15** · **최대 예수금**(budget=0) · 조건 `0,1,2` |
+| `auto` / `auto buy` / `auto buy {투자금액} [조건식번호…] [news]` | **`auto`·`auto buy`만** 입력 시 D+2 추정예수금 **전액** · 조건 **0,1,2** (NBSP·`autobuy` 붙여쓰기도 동일). 금액 지정 시 조건식 생략하면 `auto_buy.cond_seq`(기본 **0**) → recmtotal · **총점 `min_score`↑** 매수. 예: `auto` · `auto buy` · `auto buy max` · `auto buy 1000000 0 1 2`. **정기 스케줄:** `auto_buy_schedule` 기본 평일 **09:00~15:00 30분 간격** · **최대 예수금**(budget=0) · 조건 `0,1,2` |
 | `auto score [0~100]` | auto buy 종합 점수 매수 하한(`auto_buy.min_score`) 조회·변경. 예: `auto score` · `auto score 50` (별칭 `min`/`minscore`) |
 | `auto trade [confirm\|auto]` | 자동 매수·매도 **수동승인/자동집행**. 모의는 항상 y 생략. 실전 기본 `confirm` |
 | `auto review` | 키움 보유 auto 포지션 **Gemini 장중 리뷰** (주문 없음 · 기본 스케줄 11:00·14:00 `auto_position_advisor`) |
