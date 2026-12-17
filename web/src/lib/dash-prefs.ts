@@ -1,4 +1,5 @@
 export type DashTab = "overview" | "review" | "analytics";
+export type FeedDensity = "comfortable" | "compact";
 
 export type DashPrefs = {
   tab: DashTab;
@@ -6,9 +7,10 @@ export type DashPrefs = {
   analyticsDays: 7 | 14 | 30;
   category: string;
   pollingPaused: boolean;
+  feedDensity: FeedDensity;
 };
 
-const KEY = "ai-stock-dash-prefs-v2";
+const KEY = "ai-stock-dash-prefs-v3";
 
 const TABS: DashTab[] = ["overview", "review", "analytics"];
 
@@ -31,6 +33,7 @@ export function defaultPrefs(): DashPrefs {
     analyticsDays: 30,
     category: "",
     pollingPaused: false,
+    feedDensity: "comfortable",
   };
 }
 
@@ -38,15 +41,20 @@ export function loadPrefs(): DashPrefs {
   const base = defaultPrefs();
   if (typeof window === "undefined") return base;
   try {
-    const raw = window.localStorage.getItem(KEY);
+    const raw = window.localStorage.getItem(KEY) || window.localStorage.getItem("ai-stock-dash-prefs-v2");
     if (!raw) return base;
     const parsed = JSON.parse(raw) as Partial<DashPrefs>;
+    const density =
+      parsed.feedDensity === "compact" || parsed.feedDensity === "comfortable"
+        ? parsed.feedDensity
+        : base.feedDensity;
     return {
       tab: TABS.includes(parsed.tab as DashTab) ? (parsed.tab as DashTab) : base.tab,
       reviewDays: normalizeReviewDays(Number(parsed.reviewDays ?? base.reviewDays)),
       analyticsDays: normalizeAnalyticsDays(Number(parsed.analyticsDays ?? base.analyticsDays)),
       category: typeof parsed.category === "string" ? parsed.category : "",
       pollingPaused: Boolean(parsed.pollingPaused),
+      feedDensity: density,
     };
   } catch {
     return base;
@@ -70,8 +78,6 @@ export function prefsFromUrl(search: string): Partial<DashPrefs> {
   if (sp.has("days")) {
     const d = Number(sp.get("days"));
     if (Number.isFinite(d)) {
-      // review days are 1/3/7; analytics uses same param when on analytics tab —
-      // store both normalized candidates; caller picks by tab.
       out.reviewDays = normalizeReviewDays(d);
       out.analyticsDays = normalizeAnalyticsDays(d);
     }

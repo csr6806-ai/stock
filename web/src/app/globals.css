@@ -940,3 +940,102 @@ button.kpi-card.kpi-sell::before {
     bottom: 1.25rem;
   }
 }
+
+/* --- dashboard 10pack v3 --- */
+:root {
+  --focus-ring: color-mix(in srgb, var(--accent) 75%, white);
+  --muted-strong: #a8c2c8;
+}
+
+.muted {
+  color: var(--muted-strong);
+}
+
+.btn:focus-visible,
+.tab-btn:focus-visible,
+.kpi-card.kpi-clickable:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.reason-bars {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.reason-bar-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--muted-strong);
+}
+
+.reason-bar-track {
+  height: 0.45rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel-2) 80%, black);
+  overflow: hidden;
+}
+
+.reason-bar-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+}
+
+.empty-state {
+  padding: 0.85rem 0.2rem 0.35rem;
+}
+
+.feed-density-compact .feed {
+  gap: 0.3rem;
+}
+
+.feed-density-compact .feed-item {
+  padding-left: 0.5rem;
+}
+
+.feed-density-compact .feed-body {
+  font-size: 11px;
+}
+
+.review-card-list {
+  display: none;
+}
+
+.review-desktop-table {
+  width: 100%;
+}
+
+.review-card {
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  padding: 0.65rem 0.75rem;
+  background: color-mix(in srgb, var(--panel-2) 85%, black);
+}
+
+.review-card-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.25rem;
+}
+
+@media (max-width: 720px) {
+  .review-card-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+
+  .review-desktop-table {
+    display: none;
+  }
+}
