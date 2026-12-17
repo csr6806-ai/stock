@@ -236,6 +236,22 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         self.assertIn("login-version-chip", login)
         self.assertIn("letter-spacing", login)
 
+    def test_v18_controls_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            "sse-label.is-muted",
+            "#catPills button:hover",
+            "#panel-review details[open]",
+            "max-width:min(280px",
+            "dash-sticky.is-elevated { border-bottom-color",
+            "e.key==='l'",
+            "reviewCount",
+            "e.key==='n'",
+            "다크 테마",
+            "e.key==='b'",
+        ):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()
