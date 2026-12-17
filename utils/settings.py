@@ -410,6 +410,17 @@ def get_auto_buy_settings() -> dict:
         "risk_sizing_enabled": bool(merged.get("risk_sizing_enabled", True)),
         "risk_per_trade_pct": max(0.0, float(merged.get("risk_per_trade_pct", 1.0))),
         "risk_sizing_min_scale": max(0.0, min(1.0, float(merged.get("risk_sizing_min_scale", 0.3)))),
+        # 1R 사이징에 쓰는 손절폭 상한 (계획 손절이 더 깊어도 이 값으로 클램프)
+        "risk_sizing_stop_max_pct": max(
+            0.0, float(merged.get("risk_sizing_stop_max_pct", 6.0))
+        ),
+        # 예산 ≥ 예수금×threshold 이면 최대예수금 모드 — 1차 타겟 전액 집행
+        "max_deposit_mode_threshold": max(
+            0.0, min(1.0, float(merged.get("max_deposit_mode_threshold", 0.9)))
+        ),
+        "max_deposit_first_tranche_ratio": max(
+            0.0, min(1.0, float(merged.get("max_deposit_first_tranche_ratio", 1.0)))
+        ),
         # 복합 완화 상한 · cascade 재배분
         "max_soften_flags": (
             999

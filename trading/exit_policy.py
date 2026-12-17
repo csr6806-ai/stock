@@ -109,6 +109,9 @@ def calc_risk_capped_alloc(
     risk_cap_alloc = max_risk_won ÷ (stop_pct_abs / 100)
     capped = min(base_alloc, max(base_alloc × min_scale, risk_cap_alloc))
     stop_pct ≤ 0 이면 exit_policy.stop_min_pct 폴백.
+
+    계획 손절이 ATR 실효 손절(stop_max_pct)보다 깊으면 사이징에만 stop_max 로 클램프한다.
+    (깊은 지지 손절을 그대로 쓰면 1R 배정이 백만원대로 붕괴하는 문제 방지)
     """
     from utils.settings import get_auto_buy_settings
 
@@ -125,13 +128,23 @@ def calc_risk_capped_alloc(
         stop_abs = abs(float(stop_pct_val))
     except (TypeError, ValueError):
         stop_abs = 0.0
+    raw_stop = stop_abs
     if stop_abs <= 0:
         try:
             stop_abs = abs(float(ep.get("stop_min_pct", 3.0)))
         except (TypeError, ValueError):
             stop_abs = 3.0
+        raw_stop = stop_abs
     if stop_abs <= 0:
         return base, ""
+
+    # 사이징용 손절폭 상한 — 계획 손절이 과하게 깊어도 실효 손절 상한 이상으로는 안 씀
+    try:
+        stop_max = abs(float(buy_cfg.get("risk_sizing_stop_max_pct", ep.get("stop_max_pct", 6.0))))
+    except (TypeError, ValueError):
+        stop_max = 6.0
+    if stop_max > 0 and stop_abs > stop_max + 1e-9:
+        stop_abs = stop_max
 
     try:
         risk_pct = max(0.0, float(buy_cfg.get("risk_per_trade_pct", 1.0)))
@@ -148,7 +161,11 @@ def calc_risk_capped_alloc(
     min_alloc = int(base * min_scale)
     capped = min(base, max(min_alloc, risk_cap_alloc))
     if capped < base:
-        note = f"1R리스크캡 {base:,}→{capped:,}원 (손절폭 {stop_abs:.1f}%)"
+        if raw_stop > stop_abs + 1e-9:
+            stop_txt = f"손절폭 {raw_stop:.1f}%→사이징 {stop_abs:.1f}%"
+        else:
+            stop_txt = f"손절폭 {stop_abs:.1f}%"
+        note = f"1R리스크캡 {base:,}→{capped:,}원 ({stop_txt})"
         return capped, note
     return base, ""
 
