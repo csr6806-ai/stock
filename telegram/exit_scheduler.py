@@ -7,12 +7,13 @@
   recm_perf_time(기본 16:10)                      : recm_log.csv · review/signal_log.csv 의 5·10·20거래일 수익률(ret5/10/20) 채우기
   daily_briefing.time(기본 10:45)                 : AI 시스템 점검 브리핑·오류 시 auto_fix (telegram/daily_reviewer.py)
   watch_real_schedule.accounts                    : 타사 계좌 정기 점검 — mode=eval|anal (account_modes)
-                                                   (기본 한투 anal 10:00·12:00·14:00 · 삼증 eval 11:00·13:00·15:00)
+                                                   (기본 둘 다 anal · 삼증 08:15·16:00·18:00 · 한투 08:30·17:00·19:00·20:00)
   watch_real_log.eod_digest_time(기본 15:40)      : 당일 snapshots·pulse·advisor EOD 다이제스트 TG
   deferred_sells (장 개시 1회)                    : 장외 watch/auto sell 유예 → 잔고 재검증 후 y/n 승인 대기
   git_sync.time(기본 00:00, 주말 포함 매일)        : GitHub 자동 업로드 (utils/git_sync.py) — 변경 있을 때만 커밋·푸시·알림
   elevate_cycle(기본 OFF, interval 10분)           : 고도화 승인 사이클 — 제안 후 y 승인 시 Gemini 패치 (telegram/elevate_*.py)
-매도 진단·성과 갱신·타사 계좌 점검은 로그인 세션이 없거나 장 시간(mkhr)이 아니면 그 회차는 건너뛴다.
+매도 진단·성과 갱신은 로그인 세션이 없거나 장 시간(mkhr)이 아니면 그 회차는 건너뛴다.
+타사 계좌 정기 점검은 장 시간 밖(조조·장후) 슬롯도 실행한다 — 로그인만 필요.
 """
 
 from __future__ import annotations
@@ -164,9 +165,11 @@ def _run_watch_real_eod() -> None:
 
 
 def _run_watch_real(account: str, hhmm: str, mode: str = "eval") -> None:
-    """타사 계좌 정기 점검 — mode=eval|anal. watch real / kis watch real."""
+    """타사 계좌 정기 점검 — mode=eval|anal. watch real / kis watch real.
+
+    조조(08:xx)·장후(16~20시) 슬롯도 돌린다. 장 시간 게이트 없음 — 로그인만 확인.
+    """
     from telegram.commands.watch_real_cmd import handle_watch_real
-    from utils.market_hours import is_market_open
 
     mode = mode if mode in ("eval", "anal") else "eval"
     cmd_tail = f"anal {account}" if mode == "anal" else account
@@ -180,9 +183,6 @@ def _run_watch_real(account: str, hhmm: str, mode: str = "eval") -> None:
             use_kis = False
 
     if use_kis:
-        if not is_market_open():
-            print(f"[exit_scheduler] {hhmm} 타사 계좌({account}) KIS 점검 건너뜀 (장 시간 아님)", flush=True)
-            return
         # 한투 실잔고 sync dry-run TG 안내는 제외 (수동: kis watch real 한투 sync)
         from telegram.commands.kis_watch_real_cmd import handle_kis_watch_real
 
@@ -192,8 +192,8 @@ def _run_watch_real(account: str, hhmm: str, mode: str = "eval") -> None:
             send_message(f"[정기 계좌 점검 {hhmm} · KIS · {mode} · {account}] {reply}")
         return
 
-    if not _logged_in_host() or not is_market_open():
-        print(f"[exit_scheduler] {hhmm} 타사 계좌 정기 점검({account}) 건너뜀 (로그인·장 시간 아님)", flush=True)
+    if not _logged_in_host():
+        print(f"[exit_scheduler] {hhmm} 타사 계좌 정기 점검({account}) 건너뜀 (로그인 아님)", flush=True)
         return
     print(f"[exit_scheduler] {hhmm} 타사 계좌 정기 점검({mode}): watch real {cmd_tail}", flush=True)
     reply = handle_watch_real(cmd_tail)

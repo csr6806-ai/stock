@@ -37,10 +37,14 @@ class WatchRealModeTest(_IsolatedSettings):
     def test_jobs_default_account_modes(self) -> None:
         jobs = st.get_watch_real_jobs()
         by_acc = {}
+        times = {}
         for account, hhmm, mode in jobs:
             by_acc.setdefault(account, set()).add(mode)
+            times.setdefault(account, []).append(hhmm)
         self.assertIn("anal", by_acc.get("한투", set()))
-        self.assertIn("eval", by_acc.get("삼증", set()))
+        self.assertIn("anal", by_acc.get("삼증", set()))
+        self.assertEqual(sorted(times.get("삼증", [])), ["08:15", "16:00", "18:00"])
+        self.assertEqual(sorted(times.get("한투", [])), ["08:30", "17:00", "19:00", "20:00"])
 
     def test_legacy_times_only_eval(self) -> None:
         """mode·account_modes 없으면 전역 mode(기본 eval) — 계좌별 mode 미지정."""

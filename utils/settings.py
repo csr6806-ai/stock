@@ -1237,7 +1237,7 @@ def get_git_sync_time() -> str:
 
 
 def get_watch_real_schedule() -> dict[str, list[str]]:
-    """장중 타사 계좌 정기 점검 {계좌: [HH:MM, …]} (하위호환). enabled=false 면 빈 dict."""
+    """타사 계좌 정기 점검 {계좌: [HH:MM, …]} (하위호환). enabled=false 면 빈 dict."""
     cfg = _merged_block("watch_real_schedule")
     if not cfg.get("enabled", True):
         return {}

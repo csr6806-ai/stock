@@ -585,7 +585,7 @@ Panic 시장에서 무조건 '매수 금지' 대신, 이 패닉이 반등 기회
 | `watch real {계좌} pulse [건수]` | 최근 리스크 펄스 조회 (기본 10). 예: `watch real 한투 pulse` |
 | `watch real {계좌} del {종목}` · `list` · `clear` | 종목 삭제 · 등록 잔고 확인 · 계좌 삭제 |
 
-- **장중 정기 점검(자동):** 평일 장 시간에 `watch real` / `watch real anal` 을 계좌·모드별로 자동 실행 — 기본 **한투 anal 10:00·12:00·14:00 · 삼증 eval 11:00·13:00·15:00**. `watch_real_schedule.mode` · `account_modes`. 실잔고 sync dry-run TG 안내는 **하지 않음**(수동 `kis watch real 한투 sync`). anal 후 `external_watch_state.json`에 floor·액션 저장 → eval 시 **리스크 펄스**(골든타임·방어선·액션악화) → `external_pulse.jsonl`. 장중 스냅샷·AI·펄스는 `logs/review/external_*.jsonl`. **EOD 다이제스트** 기본 15:40(`watch_real_log.eod_digest_time`).
+- **타사 계좌 정기 점검(자동):** 평일 `watch real` / `watch real anal` 을 계좌·모드별로 자동 실행 — 기본 **둘 다 anal** · **삼증 08:15·16:00·18:00** · **한투 08:30·17:00·19:00·20:00** (장중 슬롯 없음 · 조조 1회 후 16시부터 재개). 장 시간 밖도 로그인만 되면 실행. `watch_real_schedule.mode` · `account_modes`. 실잔고 sync dry-run TG 안내는 **하지 않음**(수동 `kis watch real 한투 sync`). anal 후 `external_watch_state.json`에 floor·액션 저장 → eval 시 **리스크 펄스** → `external_pulse.jsonl`. 스냅샷·AI·펄스는 `logs/review/external_*.jsonl`. **EOD 다이제스트** 기본 15:40(`watch_real_log.eod_digest_time`).
 - **한투 실잔고 sync:** `kis watch real 한투 sync` (dry-run) · `… sync apply` (JSON 반영). 실잔고 0건인데 JSON에 종목이 있으면 apply를 막고 `kis r`/실전 로그인 확인을 안내 · 강제 비우기는 `… sync apply force`. 삼증 등 타 계좌 덮어쓰기 금지.
 - **장외 `watch sell` 유예:** 장외 진단 → `deferred_sells.json` → 장 개시 방향성 재검증(갭하락 긴급상향·상방반등 무효화·open_guard 유지) 후 y/n
 
