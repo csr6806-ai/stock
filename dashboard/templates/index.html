@@ -404,7 +404,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       document.getElementById('pnlEmpty').classList.toggle('hidden', rows.length>0);
       document.getElementById('pnlChart').classList.toggle('hidden', rows.length===0);
       if(pnlChart) pnlChart.destroy();
-      if(rows.length){ pnlChart=new Chart(document.getElementById('pnlChart'),{type:'line',data:{labels:rows.map(x=>x.date.slice(5)),datasets:[{label:'누적',data:rows.map(x=>x.cum_pnl),borderColor:'#0ea5e9',tension:.25,yAxisID:'y'},{label:'일별',data:rows.map(x=>x.pnl),borderColor:'#94a3b8',tension:.25,yAxisID:'y1',borderDash:[4,4]}]},options:{responsive:true,plugins:{legend:{labels:{boxWidth:10}}},scales:{y:{position:'left'},y1:{position:'right',grid:{drawOnChartArea:false}}}}); }
+      if(rows.length){ pnlChart=new Chart(document.getElementById('pnlChart'),{type:'line',data:{labels:rows.map(x=>x.date.slice(5)),datasets:[{label:'누적',data:rows.map(x=>x.cum_pnl),borderColor:'#0ea5e9',tension:.25,yAxisID:'y'},{label:'일별',data:rows.map(x=>x.pnl),borderColor:'#94a3b8',tension:.25,yAxisID:'y1',borderDash:[4,4]}]},options:{responsive:true,plugins:{legend:{labels:{boxWidth:10}}},scales:{y:{position:'left'},y1:{position:'right',grid:{drawOnChartArea:false}}}}}); }
       const reasons=d.guard_reasons||[];
       document.getElementById('guardEmpty').classList.toggle('hidden', reasons.length>0);
       document.getElementById('guardChart').classList.toggle('hidden', reasons.length===0);
@@ -426,13 +426,13 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     function paintFeedLimit(){ const b=document.getElementById('feedLimitBtn'); if(b) b.textContent=feedLimit+'건'; }
     function paintPollBtn(){ const b=document.getElementById('pollIntervalBtn'); if(b) b.textContent=(POLL_MS/1000)+'s'; }
     function paintPosPnl(){ const b=document.getElementById('posPnlFilterBtn'); if(b) b.textContent=posPnlFilter==='profit'?'수익만':posPnlFilter==='loss'?'손실만':'PnL전체'; }
-    document.getElementById('accentBtn').onclick=()=>{ accentTheme=ACCENTS[(ACCENTS.indexOf(accentTheme)+1)%ACCENTS.length]; applyAccent(); savePrefs(); };
-    document.getElementById('toastMuteBtn').onclick=()=>{ toastMuted=!toastMuted; paintMute(); savePrefs(); };
-    document.getElementById('feedLimitBtn').onclick=()=>{ feedLimit=FEED_LIMITS[(FEED_LIMITS.indexOf(feedLimit)+1)%FEED_LIMITS.length]; paintFeedLimit(); savePrefs(); loadEvents(); };
-    document.getElementById('pollIntervalBtn').onclick=()=>{ POLL_MS=POLL_OPTIONS[(POLL_OPTIONS.indexOf(POLL_MS)+1)%POLL_OPTIONS.length]; paintPollBtn(); savePrefs(); restartPollTimer(); };
-    document.getElementById('posPnlFilterBtn').onclick=()=>{ posPnlFilter=posPnlFilter==='all'?'profit':posPnlFilter==='profit'?'loss':'all'; paintPosPnl(); renderPositions(lastPositions); savePrefs(); };
+    (document.getElementById('accentBtn')||{}).onclick=()=>{ accentTheme=ACCENTS[(ACCENTS.indexOf(accentTheme)+1)%ACCENTS.length]; applyAccent(); savePrefs(); };
+    (document.getElementById('toastMuteBtn')||{}).onclick=()=>{ toastMuted=!toastMuted; paintMute(); savePrefs(); };
+    (document.getElementById('feedLimitBtn')||{}).onclick=()=>{ feedLimit=FEED_LIMITS[(FEED_LIMITS.indexOf(feedLimit)+1)%FEED_LIMITS.length]; paintFeedLimit(); savePrefs(); loadEvents(); };
+    (document.getElementById('pollIntervalBtn')||{}).onclick=()=>{ POLL_MS=POLL_OPTIONS[(POLL_OPTIONS.indexOf(POLL_MS)+1)%POLL_OPTIONS.length]; paintPollBtn(); savePrefs(); restartPollTimer(); };
+    (document.getElementById('posPnlFilterBtn')||{}).onclick=()=>{ posPnlFilter=posPnlFilter==='all'?'profit':posPnlFilter==='profit'?'loss':'all'; paintPosPnl(); renderPositions(lastPositions); savePrefs(); };
     let reviewSearchTimer=null;
-    document.getElementById('reviewSearch').oninput=()=>{ clearTimeout(reviewSearchTimer); reviewSearchTimer=setTimeout(()=>loadReview(),300); };
+    (document.getElementById('reviewSearch')||{}).oninput=()=>{ clearTimeout(reviewSearchTimer); reviewSearchTimer=setTimeout(()=>loadReview(),300); };
     let pollTimer=null;
     function restartPollTimer(){ if(pollTimer) clearInterval(pollTimer); pollTimer=restartPollTimer(); }
 
