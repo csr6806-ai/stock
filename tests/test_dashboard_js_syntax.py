@@ -285,6 +285,25 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_v21_controls_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            "#densityBtn.is-on",
+            "#timeModeBtn { letter-spacing",
+            "#scrollTopFab.is-shown { transform",
+            "#posCountBadge { font-weight:600",
+            ".help-panel kbd { border-color",
+            "e.key==='i'",
+            "e.key==='v'",
+            "e.key==='0'",
+            "e.key===','",
+            "e.key==='.'",
+            "Shift+C",
+            "paintDensity",
+            "toggleTheme",
+        ):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()
