@@ -4,11 +4,21 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { useRouter } from "next/navigation";
 import { formatRelativeAsOf } from "@/lib/relative-time";
+import {
+  defaultPrefs,
+  loadPrefs,
+  normalizeAnalyticsDays,
+  prefsFromUrl,
+  savePrefs,
+  writePrefsToUrl,
+  type DashPrefs,
+} from "@/lib/dash-prefs";
 
 type Overview = {
   active_stop_count?: number;
@@ -39,6 +49,7 @@ type EventRow = {
 };
 
 type Analytics = {
+  days?: number;
   daily_pnl?: { date: string; pnl: number; cum_pnl: number }[];
   guard_reasons?: { reason: string; count: number }[];
   win_rate?: number | null;
@@ -46,6 +57,29 @@ type Analytics = {
   n_trips?: number;
   data_warning?: string;
 };
+
+const ANALYTICS_DAYS = [7, 14, 30] as const;
+type AnalyticsDays = (typeof ANALYTICS_DAYS)[number];
+
+type ToastState = { id: number; text: string; category: string } | null;
+
+function pnlHeatClass(pnl: number | null | undefined): string {
+  if (pnl == null || Number.isNaN(pnl)) return "";
+  if (pnl <= -5) return "pnl-heat pnl-heat-strong-down";
+  if (pnl < 0) return "pnl-heat pnl-heat-down";
+  if (pnl >= 5) return "pnl-heat pnl-heat-strong-up";
+  if (pnl > 0) return "pnl-heat pnl-heat-up";
+  return "";
+}
+
+function catBadgeClass(cat?: string): string {
+  const c = String(cat || "").toUpperCase();
+  if (c === "BUY") return "cat-badge token-buy";
+  if (c === "SELL" || c === "STOP") return "cat-badge token-sell";
+  if (c === "SCHEDULE") return "cat-badge token-schedule";
+  if (c === "DEPLOY") return "cat-badge token-deploy";
+  return "cat-badge";
+}
 
 type ReviewRecord = {
   at?: string;
@@ -176,6 +210,7 @@ function filterByStatus(rows: ReviewRecord[], status: string): ReviewRecord[] {
 
 export function DashboardClient() {
   const router = useRouter();
+  const [hydrated, setHydrated] = useState(false);
   const [tab, setTab] = useState<TabId>("overview");
   const [overview, setOverview] = useState<Overview>({});
   const [positions, setPositions] = useState<Position[]>([]);
@@ -188,6 +223,7 @@ export function DashboardClient() {
   const [eventsBootstrapped, setEventsBootstrapped] = useState(false);
   const [expandedBodies, setExpandedBodies] = useState<Record<string, boolean>>({});
   const [analytics, setAnalytics] = useState<Analytics>({});
+  const [analyticsDays, setAnalyticsDays] = useState<AnalyticsDays>(30);
   const [review, setReview] = useState<Review>({});
   const [reviewDays, setReviewDays] = useState<ReviewDays>(7);
   const [buyStatus, setBuyStatus] = useState("");
@@ -200,6 +236,8 @@ export function DashboardClient() {
   const [pollingPaused, setPollingPaused] = useState(false);
   const [copyMsg, setCopyMsg] = useState("");
   const [briefingOpen, setBriefingOpen] = useState(false);
+  const [toast, setToast] = useState<ToastState>(null);
+  const seenEventKeyRef = useRef<string>("");
 
   const refresh = useCallback(async () => {
     const showSpinner = !eventsBootstrapped;
@@ -209,7 +247,7 @@ export function DashboardClient() {
         fetch("/api/overview"),
         fetch("/api/positions"),
         fetch(`/api/events?limit=80&category=${encodeURIComponent(category)}&q=${encodeURIComponent(q)}`),
-        fetch("/api/analytics?days=30"),
+        fetch(`/api/analytics?days=${analyticsDays}`),
         fetch(`/api/review?days=${reviewDays}`),
       ]);
       if ([oRes, pRes, eRes, aRes, rRes].some((r) => r.status === 401)) {
@@ -224,7 +262,22 @@ export function DashboardClient() {
       setOverview(o);
       setPositions(Array.isArray(p.positions) ? p.positions : []);
       setPosWarn(p.data_warning || "");
-      setEvents(Array.isArray(e.events) ? e.events : []);
+      const nextEvents = Array.isArray(e.events) ? e.events : [];
+      if (eventsBootstrapped && seenEventKeyRef.current) {
+        const newest = nextEvents[0];
+        const newestKey = newest ? `${newest.ts}|${newest.category}|${newest.title}` : "";
+        if (newestKey && newestKey !== seenEventKeyRef.current) {
+          const cat = String(newest?.category || "").toUpperCase();
+          if (cat === "BUY" || cat === "SELL" || cat === "STOP") {
+            const msg = `${cat} · ${(newest?.title || "새 이벤트").slice(0, 48)}`;
+            setToast({ id: Date.now(), text: msg, category: cat === "STOP" ? "SELL" : cat });
+          }
+        }
+      }
+      if (nextEvents[0]) {
+        seenEventKeyRef.current = `${nextEvents[0].ts}|${nextEvents[0].category}|${nextEvents[0].title}`;
+      }
+      setEvents(nextEvents);
       setEventsWarn(e.data_warning && e.data_warning !== "empty" ? e.data_warning : "");
       setAnalytics(a);
       setReview(rv);
@@ -235,7 +288,7 @@ export function DashboardClient() {
     } finally {
       if (showSpinner) setEventsLoading(false);
     }
-  }, [category, q, router, eventsBootstrapped, reviewDays]);
+  }, [category, q, router, eventsBootstrapped, reviewDays, analyticsDays]);
 
   useEffect(() => {
     void refresh();
@@ -261,6 +314,57 @@ export function DashboardClient() {
     return () => window.removeEventListener("keydown", onKey);
   }, [briefingOpen]);
 
+  useEffect(() => {
+    const ls = loadPrefs();
+    const url = prefsFromUrl(window.location.search);
+    const merged: DashPrefs = { ...defaultPrefs(), ...ls, ...url };
+    setTab(merged.tab);
+    setReviewDays(merged.reviewDays);
+    setAnalyticsDays(merged.analyticsDays);
+    setCategory(merged.category);
+    setPollingPaused(merged.pollingPaused);
+    setHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const prefs: DashPrefs = {
+      tab,
+      reviewDays,
+      analyticsDays,
+      category,
+      pollingPaused,
+    };
+    savePrefs(prefs);
+    writePrefsToUrl(prefs);
+  }, [hydrated, tab, reviewDays, analyticsDays, category, pollingPaused]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    function onKey(e: KeyboardEvent) {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      if (e.key === "1") setTab("overview");
+      else if (e.key === "2") setTab("review");
+      else if (e.key === "3") setTab("analytics");
+      else if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        void refresh();
+      } else if (e.key === "p" || e.key === "P") {
+        e.preventDefault();
+        setPollingPaused((v) => !v);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [hydrated, refresh]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const id = window.setTimeout(() => setToast(null), 4500);
+    return () => window.clearTimeout(id);
+  }, [toast]);
+
   const botLabel = overview.bot?.active || "unknown";
   const mem = overview.memory || {};
   const relativeAsOf = formatRelativeAsOf(overview.as_of, nowMs);
@@ -279,6 +383,12 @@ export function DashboardClient() {
   const latestCum = useMemo(() => {
     const rows = analytics.daily_pnl || [];
     return rows.length ? rows[rows.length - 1].cum_pnl : null;
+  }, [analytics.daily_pnl]);
+
+  const pnlBarMax = useMemo(() => {
+    const rows = analytics.daily_pnl || [];
+    const m = Math.max(0, ...rows.map((r) => Math.abs(Number(r.pnl) || 0)));
+    return m || 1;
   }, [analytics.daily_pnl]);
 
   const positionStatuses = useMemo(() => {
@@ -412,7 +522,7 @@ export function DashboardClient() {
   }
 
   return (
-    <div className="shell">
+    <div className="shell density-rhythm">
       <div className="dash-sticky">
         <header className="dash-header">
           <div className="dash-brand">
@@ -564,8 +674,11 @@ export function DashboardClient() {
               </div>
               <div className="feed" aria-busy={eventsLoading}>
                 {eventsLoading && events.length === 0 ? (
-                  <div className="feed-empty">
-                    <p className="muted">이벤트 불러오는 중…</p>
+                  <div className="skeleton-stack" aria-hidden>
+                    <div className="skeleton-line" />
+                    <div className="skeleton-line short" />
+                    <div className="skeleton-line" />
+                    <div className="skeleton-line short" />
                   </div>
                 ) : events.length === 0 ? (
                   <div className="feed-empty">
@@ -597,9 +710,10 @@ export function DashboardClient() {
                     const body = (ev.body || "").slice(0, 800);
                     const long = body.length > 120 || body.split("\n").length > 2;
                     return (
-                      <div key={key} className={`feed-item ${ev.category || ""}`}>
-                        <div className="muted tabular">
-                          {(ev.ts || "").slice(0, 19)} · {ev.category || "-"}
+                      <div key={key} className={`feed-item feed-enter ${ev.category || ""}`}>
+                        <div className="muted tabular" style={{ display: "flex", gap: "0.45rem", alignItems: "center" }}>
+                          <span>{(ev.ts || "").slice(0, 19)}</span>
+                          <span className={catBadgeClass(ev.category)}>{ev.category || "-"}</span>
                         </div>
                         <div style={{ fontWeight: 600 }}>{ev.title || "(제목 없음)"}</div>
                         {body ? (
@@ -699,13 +813,14 @@ export function DashboardClient() {
                       const pnl = p.pnl_pct;
                       const cls = pnl == null ? "" : pnl >= 0 ? "up" : "down";
                       return (
-                        <tr key={`${p.name}-${i}`}>
+                        <tr key={`${p.name}-${i}`} className={pnlHeatClass(pnl)}>
                           <td>{p.name || "-"}</td>
                           <td className={`tabular ${cls}`}>
                             {pnl == null ? "-" : `${pnl.toFixed(2)}%`}
                           </td>
-                          <td className="muted">
-                            s{p.stage ?? 0} · {p.status || "-"}
+                          <td>
+                            <span className="stage-badge">s{p.stage ?? 0}</span>{" "}
+                            <span className="status-chip">{p.status || "-"}</span>
                           </td>
                         </tr>
                       );
@@ -894,32 +1009,69 @@ export function DashboardClient() {
       ) : null}
 
       {tab === "analytics" ? (
-        <section className="grid-2">
-          <div className="card">
-            <h2 className="panel-title">분석 요약 (30일)</h2>
-            <p className="muted tabular">
-              트립 {analytics.n_trips ?? 0} · 승률{" "}
-              {analytics.win_rate == null ? "-" : `${Number(analytics.win_rate).toFixed(1)}%`} ·
-              누적 {latestCum == null ? "-" : latestCum.toLocaleString()}
-            </p>
-            <ul className="muted" style={{ margin: "0.5rem 0 0", paddingLeft: "1.1rem" }}>
-              {(analytics.daily_pnl || []).slice(-8).map((d) => (
-                <li key={d.date} className="tabular">
-                  {d.date}: {d.pnl.toLocaleString()} (누적 {d.cum_pnl.toLocaleString()})
-                </li>
-              ))}
-            </ul>
+        <section className="section-stack">
+          <div className="card panel-depth-2">
+            <div className="review-intro-head">
+              <div>
+                <h2 className="panel-title">분석 요약 ({analytics.days ?? analyticsDays}일)</h2>
+                <p className="muted tabular" style={{ margin: "0.25rem 0 0" }}>
+                  트립 {analytics.n_trips ?? 0} · 승률{" "}
+                  {analytics.win_rate == null ? "-" : `${Number(analytics.win_rate).toFixed(1)}%`} ·
+                  누적 {latestCum == null ? "-" : latestCum.toLocaleString()}
+                </p>
+              </div>
+              <div className="panel-tools review-days" role="group" aria-label="분석 기간">
+                {ANALYTICS_DAYS.map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`btn ${analyticsDays === d ? "btn-active" : ""}`}
+                    aria-pressed={analyticsDays === d}
+                    onClick={() => setAnalyticsDays(normalizeAnalyticsDays(d))}
+                  >
+                    {d}일
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="pnl-bars" aria-label="일별 손익">
+              {(analytics.daily_pnl || []).slice(-14).map((d) => {
+                const h = Math.max(6, Math.round((Math.abs(d.pnl) / pnlBarMax) * 64));
+                const up = d.pnl >= 0;
+                return (
+                  <div key={d.date} className="pnl-bar-col" title={`${d.date}: ${d.pnl.toLocaleString()}`}>
+                    <div
+                      className={`pnl-bar ${up ? "up" : "down"}`}
+                      style={{ height: `${h}px` }}
+                    />
+                    <span className="pnl-bar-label">{d.date.slice(5)}</span>
+                  </div>
+                );
+              })}
+            </div>
             {analytics.data_warning ? <p className="warn">{analytics.data_warning}</p> : null}
           </div>
-          <div className="card">
-            <h2 className="panel-title">청산·가드 사유</h2>
-            <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
-              {(analytics.guard_reasons || []).slice(0, 10).map((g) => (
-                <li key={g.reason} className="muted">
-                  {g.reason} · {g.count}
-                </li>
-              ))}
-            </ul>
+          <div className="grid-2">
+            <div className="card">
+              <h2 className="panel-title">일별 손익</h2>
+              <ul className="muted" style={{ margin: "0.5rem 0 0", paddingLeft: "1.1rem" }}>
+                {(analytics.daily_pnl || []).slice(-8).map((d) => (
+                  <li key={d.date} className="tabular">
+                    {d.date}: {d.pnl.toLocaleString()} (누적 {d.cum_pnl.toLocaleString()})
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="card">
+              <h2 className="panel-title">청산·가드 사유</h2>
+              <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
+                {(analytics.guard_reasons || []).slice(0, 10).map((g) => (
+                  <li key={g.reason} className="muted">
+                    {g.reason} · {g.count}
+                  </li>
+                ))}
+              </ul>
+            </div>
           </div>
         </section>
       ) : null}
@@ -946,6 +1098,19 @@ export function DashboardClient() {
           </button>
         ))}
       </div>
+
+      {toast ? (
+        <button
+          type="button"
+          className="event-toast"
+          onClick={() => {
+            jumpToEvents(toast.category === "BUY" ? "BUY" : "SELL");
+            setToast(null);
+          }}
+        >
+          {toast.text}
+        </button>
+      ) : null}
 
       {briefingOpen ? (
         <div
