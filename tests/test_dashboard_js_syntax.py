@@ -34,6 +34,16 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         finally:
             Path(path).unlink(missing_ok=True)
 
+    def test_poll_timer_not_recursive(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        self.assertNotIn(
+            "pollTimer=restartPollTimer()",
+            html.replace(" ", ""),
+            "restartPollTimer must not recurse into itself",
+        )
+        self.assertIn("pollTimer=setInterval(", html.replace(" ", ""))
+        self.assertIn("}, POLL_MS)", html)
+
 
 if __name__ == "__main__":
     unittest.main()

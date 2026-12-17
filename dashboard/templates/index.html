@@ -434,7 +434,19 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     let reviewSearchTimer=null;
     (document.getElementById('reviewSearch')||{}).oninput=()=>{ clearTimeout(reviewSearchTimer); reviewSearchTimer=setTimeout(()=>loadReview(),300); };
     let pollTimer=null;
-    function restartPollTimer(){ if(pollTimer) clearInterval(pollTimer); pollTimer=restartPollTimer(); }
+    function restartPollTimer(){
+      if(pollTimer) clearInterval(pollTimer);
+      pollTimer=setInterval(()=>{
+        if(document.getElementById('sseToggle').checked) return;
+        Promise.all([
+          loadOverview(),
+          loadEvents(),
+          loadPositions(),
+          activeTab==='review'?loadReview():Promise.resolve(),
+          activeTab==='analytics'?loadAnalytics():Promise.resolve(),
+        ]);
+      }, POLL_MS);
+    }
 
     document.getElementById('sseToggle').onchange=connectSSE;
     document.getElementById('eventSearch').oninput=()=>{ clearTimeout(eventSearchTimer); eventSearchTimer=setTimeout(()=>loadEvents(),300); };
