@@ -1034,7 +1034,16 @@ def apply_buy_gemini_gate(
         result.gemini_gate_summary = f"게이트 {gate}: 경계 점수 대상 없음 ({min_score}~{band_max})"
         return
     if progress:
-        progress(f"[auto buy] AI 매수 게이트 검토 중 ({len(gated)}종목 · {min_score}~{band_max}점)")
+        from utils.stage_progress import format_stage
+
+        progress(
+            format_stage(
+                "[auto buy]",
+                f"AI 매수 게이트 검토 중 ({len(gated)}종목 · {min_score}~{band_max}점)",
+                "자동통과 점수 미만·매수하한 이상인 ‘경계 점수’ 후보만 AI가 APPROVE/CAUTION/REJECT합니다.",
+                "REJECT면 이번 cascade에서 빼고, CAUTION은 배정을 줄이거나 후순위로 둡니다.",
+            )
+        )
     items = [
         ReviewItem(
             key=c.code,

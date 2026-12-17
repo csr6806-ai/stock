@@ -256,10 +256,28 @@ def run_total(
             else:
                 result.failed.append(data.label)
         if progress and idx % _PROGRESS_EVERY == 0 and idx < len(targets):
-            progress(f"[recmtotal] {idx}/{len(targets)} 종목 분석 완료")
+            from utils.stage_progress import format_stage
+
+            progress(
+                format_stage(
+                    "[recmtotal]",
+                    f"{idx}/{len(targets)} 종목 분석 완료",
+                    "조건검색 종목마다 수급·차트·유동성·섹터 점수를 모아 총점을 만듭니다.",
+                    "이후 AI 단계는 이 순위표를 바탕으로 매수 후보를 가립니다.",
+                )
+            )
     if news and items:
         if progress:
-            progress(f"[recmtotal] AI 뉴스·공시 분석 중 ({len(items)}종목, 최대 약 2분)")
+            from utils.stage_progress import format_stage
+
+            progress(
+                format_stage(
+                    "[recmtotal]",
+                    f"AI 뉴스·공시 분석 중 ({len(items)}종목)",
+                    "종목별 최근 뉴스·공시 리스크를 읽어 치명 재료면 매수 후보에서 빼거나 감점합니다.",
+                    "API·모델 응답에 따라 수십 초~2분 걸릴 수 있습니다.",
+                )
+            )
         scores = analyze_news([(i.chart.code, i.chart.name) for i in items])
         for i in items:
             i.news = scores.get(i.chart.code)
