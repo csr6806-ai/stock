@@ -401,7 +401,7 @@
       </div>
       <div id="reviewDeferSec" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
         <h2 class="text-sm font-semibold mb-0.5">유예매도</h2>
-        <p class="text-xs text-slate-500 mb-2">매도를 미룬 뒤 실행·긴급전환·반등무효 여부</p>
+        <p class="text-xs text-slate-500 mb-2">장외·비중 한도 때문에 미룬 매도. 「매도한도 초과 보류」= 예수금 부족이 아니라, 한 회차 매도비중 상한을 넘겨 미룬 것</p>
         <div id="deferStatusChips" class="flex flex-wrap gap-1 mb-2"></div>
         <div id="deferRows" class="space-y-2 text-sm"></div>
       </div>
@@ -485,7 +485,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     let POLL_MS=15000;
     const BUY_STATUS={amended:'정정',cancelled:'가드취소',cancelled_rr:'R:R 취소',cancelled_stale:'노후화 취소',cancelled_vwap:'VWAP 취소',cancelled_safety:'VI/안전 취소',filled:'체결',exhausted:'한도초과'};
     const SELL_STATUS={filled:'체결',reordered:'재주문',reorder_failed:'재주문 실패',exhausted:'한도초과',session_end:'장종료'};
-    const DEFER_STATUS={executed:'즉시실행',escalated_sell:'긴급전환',escalated_drop:'긴급전환',invalidated_rebound:'반등무효',budget_deferred:'예산보류'};
+    const DEFER_STATUS={executed:'유예 후 실행',escalated_sell:'긴급매도 전환',escalated_drop:'긴급매도 전환',invalidated_rebound:'반등으로 유예 취소',budget_deferred:'매도한도 초과 보류',recheck:'재확인 대기',hold_cancel:'보유로 취소'};
     const PREF_KEY='ai-stock-fastapi-prefs-v2';
     let activeCat='', activeTab='overview', reviewDays=7, analyticsDays=30;
     let feedTimeMode='absolute', feedDensity='comfortable', posSort='pnl_asc', posStatus='', posPnlFilter='all';
@@ -698,9 +698,13 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         const card=document.createElement('details'); card.className='review-item rounded-lg border border-slate-200 dark:border-slate-800 p-2 review-card-rail '+statusTone(r.status);
         card.open=true;
         const tip=r.next_action?`<div class="text-xs mt-1.5 text-sky-700 dark:text-sky-300">→ ${escapeHtml(r.next_action)}</div>`:'';
-        card.innerHTML=`<summary class="cursor-pointer flex justify-between gap-2 list-none"><strong>${escapeHtml(r.name||'-')}</strong><span class="status-chip ${statusTone(r.status)}">${escapeHtml(statusLabel(map,r.status))}</span></summary>
+        const stLabel=r.status_label||statusLabel(map,r.status);
+        const body=r.reason_detail
+          ? `<pre class="mono-feed mt-1 text-slate-700 dark:text-slate-200">${escapeHtml(r.reason_detail)}</pre>`
+          : `<div class="text-xs text-slate-600 dark:text-slate-300 mt-1">${escapeHtml(extra(r)||r.detail||'')}</div>`;
+        card.innerHTML=`<summary class="cursor-pointer flex justify-between gap-2 list-none"><strong>${escapeHtml(r.name||'-')}</strong><span class="status-chip ${statusTone(r.status)}">${escapeHtml(stLabel)}</span></summary>
           <div class="text-xs text-slate-500 tabular mt-1">${escapeHtml((r.at||r.date||'-')).slice(0,16)}</div>
-          <div class="text-xs text-slate-600 dark:text-slate-300 mt-1">${escapeHtml(extra(r)||r.detail||'')}</div>${tip}`;
+          ${body}${tip}`;
         el.appendChild(card);
       });
     }
@@ -811,7 +815,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 border-l-4 border-l-sky-500"><div class="text-xs text-slate-500">청산 매매</div><div class="text-2xl font-semibold tabular">${closed.length}</div><div class="text-xs text-slate-500">수익 ${closedProf} · 손실 ${closedLoss}</div></div>
         <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 border-l-4 border-l-teal-500"><div class="text-xs text-slate-500">매수 추격</div><div class="text-2xl font-semibold tabular">${buy.total||0}</div><div class="text-xs text-slate-500">정정 ${buy.amended||0} · 가드취소 ${buy.cancelled||0} · 체결 ${buy.filled||0}</div></div>
         <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 border-l-4 border-l-rose-500"><div class="text-xs text-slate-500">매도 재주문</div><div class="text-2xl font-semibold tabular">${sell.total||0}</div><div class="text-xs text-slate-500">재주문 ${sell.reordered||0} · 실패 ${sell.reorder_failed||0} · 체결 ${sell.filled||0}</div></div>
-        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 border-l-4 border-l-amber-500"><div class="text-xs text-slate-500">유예매도</div><div class="text-2xl font-semibold tabular">${deferred.total||0}</div><div class="text-xs text-slate-500">긴급 ${deferred.escalated_sell||0} · 반등무효 ${deferred.invalidated_rebound||0}</div></div>`;
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 border-l-4 border-l-amber-500"><div class="text-xs text-slate-500">유예매도</div><div class="text-2xl font-semibold tabular">${deferred.total||0}</div><div class="text-xs text-slate-500">긴급 ${deferred.escalated_sell||0} · 반등취소 ${deferred.invalidated_rebound||0} · 한도보류 ${deferred.budget_deferred||0}</div></div>`;
       const lines=d.summary_lines||[]; document.getElementById('reviewSummary').textContent=lines.length?lines.join('\n'):'요약 라인 없음';
       const rq=(document.getElementById('reviewSearch')?.value||reviewNameQ||'').trim().toLowerCase();
       reviewNameQ=rq;
@@ -826,7 +830,15 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       renderStatusChips(document.getElementById('deferStatusChips'), uniqueStatuses(deferred.records,DEFER_STATUS), deferSel, DEFER_STATUS, n=>{ deferSel=n; loadReview(); });
       renderReviewSide(document.getElementById('buyRows'), buyRows, (buy.records||[]).length?'필터에 맞는 매수 판정 없음':'매수 추격 기록 없음', BUY_STATUS, r=> r.chase_pct==null?(r.detail||''):`추격 ${Number(r.chase_pct).toFixed(2)}%${r.effective_rr!=null?` · R:R ${Number(r.effective_rr).toFixed(2)}`:''}`);
       renderReviewSide(document.getElementById('sellRows'), sellRows, (sell.records||[]).length?'필터에 맞는 매도 판정 없음':'매도 재주문 기록 없음', SELL_STATUS, r=>[r.qty?`${r.qty}주`:'', r.steps?`${r.steps}회`:'', r.detail||''].filter(Boolean).join(' · '));
-      renderReviewSide(document.getElementById('deferRows'), deferRows, (deferred.records||[]).length?'필터에 맞는 유예매도 없음':'유예매도 기록 없음', DEFER_STATUS, r=> r.close_vs_plan_pct==null?(r.detail||''):`계획가 대비 ${Number(r.close_vs_plan_pct)>=0?'+':''}${Number(r.close_vs_plan_pct).toFixed(2)}%`);
+      renderReviewSide(document.getElementById('deferRows'), deferRows, (deferred.records||[]).length?'필터에 맞는 유예매도 없음':'유예매도 기록 없음', DEFER_STATUS, r=>{
+        const bits=[];
+        if(r.close_vs_plan_pct!=null) bits.push(`계획가 대비 ${Number(r.close_vs_plan_pct)>=0?'+':''}${Number(r.close_vs_plan_pct).toFixed(2)}%`);
+        if(r.budget_blocked_krw!=null && Number(r.budget_blocked_krw)>0) bits.push(`보류금액 약 ${Number(r.budget_blocked_krw).toLocaleString('ko-KR')}원`);
+        if(r.priority) bits.push(`우선순위 ${r.priority}`);
+        if(r.reason) bits.push(`유형 ${r.reason}`);
+        if(r.detail) bits.push(String(r.detail));
+        return bits.join(' · ')||'사유 없음';
+      });
       const hide=hideEmptyReview;
       const closedSec=document.getElementById('reviewClosedSec'); if(closedSec) closedSec.classList.toggle('hidden', hide && closedRows.length===0);
       const buySec=document.getElementById('reviewBuySec'); if(buySec) buySec.classList.toggle('hidden', hide && buyRows.length===0);

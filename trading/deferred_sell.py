@@ -416,7 +416,7 @@ def record_defer_outcome(
         "close_vs_plan_pct": None if close_vs_plan is None else round(close_vs_plan, 4),
         "priority": priority,
         "reason": reason,
-        "detail": str(detail or "")[:240],
+        "detail": str(detail or "")[:400],
         "budget_blocked_krw": float(budget_blocked_krw or 0),
     }
     try:

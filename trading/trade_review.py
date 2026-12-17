@@ -1020,7 +1020,7 @@ def format_deferred_sell_review_block(
     *,
     days: int = 1,
 ) -> list[str]:
-    """[유예매도 및 매도예산 복기] 텔레그램 블록. 이벤트 0건이면 빈 리스트."""
+    """[유예매도 및 매도비중 한도 복기] 텔레그램 블록. 이벤트 0건이면 빈 리스트."""
     summary = summary if summary is not None else summarize_deferred_sell_outcomes(days=days)
     if int(summary.get("total") or 0) <= 0:
         return []
@@ -1030,35 +1030,37 @@ def format_deferred_sell_review_block(
     bud_avg = av.get("budget_deferred")
     lines = [
         "====================",
-        "[1] 유예매도 및 매도예산 복기",
+        "[1] 유예매도 및 매도비중 한도 복기",
         (
             f"* 전체 이벤트: {summary['total']}건 "
-            f"(즉시실행 {summary['executed']} / 긴급전환 {summary['escalated_sell']} / "
-            f"반등무효화 {summary['invalidated_rebound']} / 예산보류 {summary['budget_deferred']})"
+            f"(유예후실행 {summary['executed']} / 긴급매도전환 {summary['escalated_sell']} / "
+            f"반등유예취소 {summary['invalidated_rebound']} / "
+            f"매도한도초과보류 {summary['budget_deferred']})"
         ),
         (
-            f"- 긴급전환(P0): {summary['escalated_sell']}건"
+            f"- 긴급매도 전환(P0): {summary['escalated_sell']}건"
             + (
-                f" (예산 우회 체결 {summary['escalated_sell']}건"
+                f" (매도한도 우회 체결 {summary['escalated_sell']}건"
                 + (f", 평균 계획가 대비 {esc_avg:+.1f}%)" if esc_avg is not None else ")")
             )
         ),
         (
-            f"- 반등무효화: {summary['invalidated_rebound']}건"
+            f"- 반등으로 유예 취소: {summary['invalidated_rebound']}건"
             + (f" (종가 기준 계획가 대비 {reb_avg:+.1f}% 회복)" if reb_avg is not None else "")
         ),
         (
-            f"- 예산보류: {summary['budget_deferred']}건"
+            f"- 매도한도 초과 보류: {summary['budget_deferred']}건"
             + (f" (종가 기준 계획가 대비 {bud_avg:+.1f}%)" if bud_avg is not None else "")
+            + " — 예수금 부족이 아니라 회차 매도비중 상한 초과"
         ),
     ]
     tips = []
     if summary["invalidated_rebound"] and reb_avg is not None and reb_avg > 0:
-        tips.append("반등무효화 방어 유효")
+        tips.append("반등 시 유예 취소로 불필요 매도 방지")
     if summary["escalated_sell"]:
-        tips.append("P0 우회 청산으로 추가 하락 차단")
+        tips.append("긴급(손절) 매도가 한도를 우회해 추가 하락 차단")
     if summary["budget_deferred"] and bud_avg is not None and bud_avg < 0:
-        tips.append("예산보류 후 추가 하락 — 상한 재검토")
+        tips.append("한도 보류 후 추가 하락 — 매도비중 상한·우선순위 재검토")
     lines.append("> 요약: " + (", ".join(tips) if tips else "유예매도 판정 집계"))
     lines.append("====================")
     return lines

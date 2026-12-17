@@ -468,6 +468,17 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_defer_budget_plain_labels(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            "매도한도 초과 보류",
+            "예수금 부족이 아니라",
+            "reason_detail",
+            "status_label",
+            "한도보류",
+        ):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()

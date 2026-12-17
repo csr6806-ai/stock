@@ -62,7 +62,19 @@ class TradeReviewSnapshotTest(unittest.TestCase):
                 "code": "005380",
                 "name": "현대차",
                 "close_vs_plan_pct": 1.5,
-            }
+            },
+            {
+                "at": "2026-12-17T12:10:00",
+                "date": "2026-12-17",
+                "status": "budget_deferred",
+                "code": "066570",
+                "name": "LG전자",
+                "close_vs_plan_pct": -0.8,
+                "priority": "P2_REBALANCE",
+                "reason": "rebalance",
+                "detail": "budget used=30.0/35% need=8.5%",
+                "budget_blocked_krw": 2500000,
+            },
         ]
 
         class _Trip:
@@ -97,6 +109,7 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertEqual(snap["buy"]["amended"], 1)
         self.assertEqual(snap["sell"]["reordered"], 1)
         self.assertEqual(snap["deferred"]["invalidated_rebound"], 1)
+        self.assertEqual(snap["deferred"]["budget_deferred"], 1)
         self.assertTrue(snap.get("guide"))
         self.assertTrue(snap.get("lessons"))
         self.assertEqual(len(snap.get("closed_trades") or []), 1)
@@ -104,11 +117,19 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertIn("next_action", snap["closed_trades"][0])
         buy_recs = snap["buy"]["records"]
         self.assertTrue(any(r.get("next_action") for r in buy_recs))
+        defer_recs = snap["deferred"]["records"]
+        budget = next(r for r in defer_recs if r.get("status") == "budget_deferred")
+        self.assertEqual(budget.get("status_label"), "매도한도 초과 보류")
+        self.assertIn("예수금 부족이 아닙니다", budget.get("reason_detail") or "")
+        self.assertIn("매도 비중 상한", budget.get("next_action") or "")
+        self.assertIn("2,500,000", budget.get("reason_detail") or "")
         blob = json.dumps(snap, ensure_ascii=False)
         self.assertNotIn("005930", blob)
         self.assertNotIn("000660", blob)
         self.assertNotIn("035720", blob)
+        self.assertNotIn("066570", blob)
         self.assertIn("삼성전자", blob)
+        self.assertIn("LG전자", blob)
         self.assertTrue(any("매수 추격" in line for line in snap.get("summary_lines") or []))
 
     def test_api_review_requires_auth_and_returns_json(self) -> None:

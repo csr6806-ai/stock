@@ -213,9 +213,11 @@ class OutcomeSummaryTest(unittest.TestCase):
         self.assertAlmostEqual(summary["avg_close_vs_plan"]["invalidated_rebound"], 3.1)
         block = "\n".join(format_deferred_sell_review_block(summary))
         self.assertIn("====================", block)
-        self.assertIn("[1] 유예매도 및 매도예산 복기", block)
+        self.assertIn("[1] 유예매도 및 매도비중 한도 복기", block)
+        self.assertIn("매도한도 초과 보류", block)
+        self.assertIn("예수금 부족이 아니라", block)
         self.assertIn("* 전체 이벤트: 4건", block)
-        self.assertIn("- 긴급전환(P0):", block)
+        self.assertIn("- 긴급매도 전환(P0):", block)
         self.assertIn("> 요약:", block)
         self.assertIsNone(re.search(r"[\U0001F300-\U0001FAFF]", block))
 
