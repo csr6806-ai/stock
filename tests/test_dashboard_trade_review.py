@@ -65,6 +65,18 @@ class TradeReviewSnapshotTest(unittest.TestCase):
             }
         ]
 
+        class _Trip:
+            name = "테스트전자"
+            exit_time = __import__("datetime").datetime(2026, 12, 17, 14, 0)
+            exit_category = "자동 청산 · 손절가 이탈"
+            exit_reason = "손절가 이탈 · MFE 1.2"
+            pnl_pct = -1.5
+            pnl = -15000
+            hold_days = 2.0
+
+        class _Review:
+            trips = [_Trip()]
+
         with mock.patch(
             "trading.buy_followup.load_buy_followup_outcomes",
             return_value=buy_rows,
@@ -74,6 +86,9 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         ), mock.patch(
             "trading.deferred_sell.load_defer_outcomes",
             return_value=defer_rows,
+        ), mock.patch(
+            "trading.trade_review.review_trades",
+            return_value=_Review(),
         ):
             snap = loader.load_trade_review(days=7)
 
@@ -82,6 +97,13 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertEqual(snap["buy"]["amended"], 1)
         self.assertEqual(snap["sell"]["reordered"], 1)
         self.assertEqual(snap["deferred"]["invalidated_rebound"], 1)
+        self.assertTrue(snap.get("guide"))
+        self.assertTrue(snap.get("lessons"))
+        self.assertEqual(len(snap.get("closed_trades") or []), 1)
+        self.assertEqual(snap["closed_trades"][0]["name"], "테스트전자")
+        self.assertIn("next_action", snap["closed_trades"][0])
+        buy_recs = snap["buy"]["records"]
+        self.assertTrue(any(r.get("next_action") for r in buy_recs))
         blob = json.dumps(snap, ensure_ascii=False)
         self.assertNotIn("005930", blob)
         self.assertNotIn("000660", blob)
@@ -135,6 +157,9 @@ class TradeReviewSnapshotTest(unittest.TestCase):
     def test_load_trade_review_honors_days_arg(self) -> None:
         from dashboard import data_loader as loader
 
+        class _EmptyReview:
+            trips = []
+
         with mock.patch(
             "trading.trade_review.summarize_buy_followup_outcomes",
             return_value={"total": 0, "records": []},
@@ -150,6 +175,9 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         ), mock.patch(
             "trading.trade_review.format_deferred_sell_review_block",
             return_value=[],
+        ), mock.patch(
+            "trading.trade_review.review_trades",
+            return_value=_EmptyReview(),
         ):
             snap = loader.load_trade_review(days=3)
 
@@ -209,6 +237,55 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertEqual(payload["windows"]["1"]["days"], 1)
         self.assertEqual(payload["windows"]["3"]["buy"]["total"], 3)
         self.assertEqual(payload["days"], 7)
+
+
+    def test_load_analytics_exit_details(self) -> None:
+        from dashboard import data_loader as loader
+        from datetime import datetime
+
+        class _Trip:
+            name = "청산종목"
+            exit_time = datetime(2026, 12, 17, 15, 0)
+            exit_category = "자동 청산 · 1차 익절"
+            exit_reason = "1차 익절 · MFE 3.0"
+            pnl_pct = 2.4
+            hold_days = 1.5
+            pnl = 120000
+
+        class _Stats:
+            n = 1
+            win_rate = 100.0
+            payoff = 2.0
+            profit_factor = 2.0
+            total_pnl = 120000
+            avg_pct = 2.4
+
+        class _Review:
+            trips = [_Trip()]
+
+        with mock.patch(
+            "trading.trade_review.review_trades",
+            return_value=_Review(),
+        ), mock.patch(
+            "trading.trade_review.trip_stats",
+            return_value=_Stats(),
+        ), mock.patch(
+            "utils.dashboard_events.load_dashboard_events",
+            return_value=[
+                {"title": "매수 스킵 · R:R", "body": "가드 차단", "category": "BUY"},
+            ],
+        ):
+            snap = loader.load_analytics(days=7)
+
+        self.assertEqual(snap["n_trips"], 1)
+        self.assertTrue(snap.get("exit_details"))
+        self.assertEqual(snap["exit_details"][0]["name"], "청산종목")
+        self.assertEqual(snap["exit_details"][0]["result"], "profit")
+        self.assertIn("next_action", snap["exit_details"][0])
+        self.assertTrue(any(r.get("kind") == "liquidation" for r in snap.get("liquidation_reasons") or []))
+        self.assertTrue(any(r.get("kind") == "guard" for r in snap.get("guard_skips") or []))
+        blob = json.dumps(snap, ensure_ascii=False)
+        self.assertNotIn("005930", blob)
 
 
 if __name__ == "__main__":

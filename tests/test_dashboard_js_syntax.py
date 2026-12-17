@@ -430,6 +430,23 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_guard_review_ux_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            "exitDetailList",
+            "guardReasonList",
+            "reviewGuide",
+            "reviewLessons",
+            "reviewClosedSec",
+            "closedTradeRows",
+            "renderClosedTrades",
+            "exit_details",
+            "next_action",
+            "청산 결과 · 다음 행동",
+            "Shift+C",
+        ):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()
