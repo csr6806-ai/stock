@@ -14,6 +14,7 @@ def _cfg(**overrides) -> dict:
         "risk_sizing_enabled": True,
         "risk_per_trade_pct": 1.0,
         "risk_sizing_min_scale": 0.3,
+        "risk_sizing_stop_max_pct": 6.0,
     }
     base.update(overrides)
     return base
@@ -35,10 +36,23 @@ class CalcRiskCappedAllocTest(unittest.TestCase):
         self.assertIn("1,666,666", note)
 
     def test_min_scale_floor(self) -> None:
-        # stop -20% → raw cap=500_000, min_scale 0.3 → min_alloc=900_000
-        capped, note = calc_risk_capped_alloc(3_000_000, 10_000_000, 20.0, _cfg())
+        # stop -20% · stop_max도 20% → 클램프 없음 · raw cap=500_000, min_scale 0.3 → 900_000
+        capped, note = calc_risk_capped_alloc(
+            3_000_000, 10_000_000, 20.0, _cfg(risk_sizing_stop_max_pct=20.0)
+        )
         self.assertEqual(capped, 900_000)
         self.assertIn("1R리스크캡", note)
+
+    def test_deep_stop_clamped_to_stop_max(self) -> None:
+        # 계획 손절 39% → 사이징 6% · 1R≈949,867 → cap = int(949867.4/0.06)=15,831,123
+        # (클램프 없으면 ≈2.43M — 최대예수금 소액 집행의 원인)
+        capped, note = calc_risk_capped_alloc(
+            19_992_407, 94_986_740, 39.0, _cfg(risk_sizing_stop_max_pct=6.0)
+        )
+        self.assertEqual(capped, 15_831_123)
+        self.assertIn("1R리스크캡", note)
+        self.assertIn("39.0%", note)
+        self.assertIn("사이징 6.0%", note)
 
     def test_disabled_passthrough(self) -> None:
         capped, note = calc_risk_capped_alloc(3_000_000, 10_000_000, 6.0, _cfg(risk_sizing_enabled=False))

@@ -99,6 +99,8 @@ class BuyCandidate:
     risk_stop_pct: float = 0.0  # 1R 사이징에 쓴 손절폭 %
     risk_alloc_before: int = 0  # 1R 캡 전 배정
     risk_alloc_after: int = 0  # 1R 캡 후 배정
+    buy_to_step: int | None = None  # 주문 시 fractional to_step 오버라이드 (최대예수금 1차 전액 등)
+    max_deposit_full: bool = False  # 최대예수금 모드에서 1차 타겟 전액 집행
     maxed: bool = False  # 분할 매수 MAX_STEP 완료로 차단
     price: int = 0
     order_price: int = 0  # 0 = 시장가
@@ -146,6 +148,8 @@ class BuyCandidate:
 
     @property
     def next_step(self) -> int:
+        if self.buy_to_step is not None:
+            return min(max(int(self.buy_to_step), self.step + 1), MAX_STEP)
         return min(self.step + 1, MAX_STEP)
 
     @property
@@ -231,6 +235,7 @@ class AutoBuyResult:
     risk_sizing_report: str = ""  # 1R 리스크 사이징 요약
     vi_guard_report: str = ""  # 장중 VI 변동성 안전장치 요약
     compound_soften_summary: str = ""  # 복합감액·재배분 요약
+    max_deposit_mode: bool = False  # 예산≈예수금 최대예수금 모드
 
     @property
     def spent(self) -> int:
@@ -430,6 +435,57 @@ def check_deposit(host: str, budget: int) -> int:
             f"예수금 부족 — D+2 추정예수금 {deposit:,}원 < 투자금액 {budget:,}원. 실행을 취소합니다."
         )
     return deposit
+
+
+def is_max_deposit_mode(
+    budget: int,
+    deposit: int,
+    cfg: dict | None = None,
+) -> bool:
+    """예산이 예수금×threshold 이상이면 최대예수금 모드.
+
+    auto / auto buy / 스케줄 budget=0 → 예수금 전액 배정 시 True.
+    """
+    from utils.settings import get_auto_buy_settings
+
+    buy_cfg = {**get_auto_buy_settings(), **(cfg or {})}
+    try:
+        thr = float(buy_cfg.get("max_deposit_mode_threshold", 0.9))
+    except (TypeError, ValueError):
+        thr = 0.9
+    thr = max(0.0, min(1.0, thr))
+    bud = max(0, int(budget))
+    dep = max(0, int(deposit))
+    if bud <= 0 or dep <= 0:
+        return False
+    return bud >= int(dep * thr)
+
+
+def max_deposit_first_tranche(target_budget: int, cfg: dict | None = None) -> tuple[int, float]:
+    """최대예수금 모드 1차 집행액. returns (tranche, ratio).
+
+    ratio 는 1/MAX_STEP ~ 1.0 으로 클램프. 기본 1.0 = 타겟 전액.
+    """
+    from utils.settings import get_auto_buy_settings
+
+    buy_cfg = {**get_auto_buy_settings(), **(cfg or {})}
+    target = max(0, int(target_budget))
+    if target <= 0:
+        return 0, 1.0
+    try:
+        ratio = float(buy_cfg.get("max_deposit_first_tranche_ratio", 1.0))
+    except (TypeError, ValueError):
+        ratio = 1.0
+    min_ratio = 1.0 / MAX_STEP
+    ratio = max(min_ratio, min(1.0, ratio))
+    tranche = int(target * ratio)
+    if ratio >= 1.0 - 1e-12:
+        tranche = target
+    else:
+        # 일반 1/MAX_STEP 미만으로 줄이지 않음
+        tranche = max(tranche, tranche_amount(target, 0))
+        tranche = min(tranche, target)
+    return tranche, ratio
 
 
 def _quote(host: str, code: str) -> tuple[int, int]:
@@ -660,14 +716,19 @@ async def cascade_orders(
     limit_ticks: int,
     portfolio: Portfolio,
     strategy: str = STRATEGY_TAG,
+    *,
+    deposit: int | None = None,
 ) -> None:
     """순위대로 분할 회차 집행액만큼 매수, 접수되면 잔액 차감 후 다음 순위로.
     종목 배정액 = min(타겟 예산의 1/MAX_STEP, 잔액 × 시황·섹터 비율, Max Weight 까지 남은 금액)
+    — 최대예수금 모드(예산≈예수금) 1차는 타겟 전액(설정 ratio) 집행 후 MAX_STEP 로 확정.
     — 1주도 못 사면 다음 순위로 넘긴다. 복합감액 스킵 예산은 rem 에 남겨 고확신 후보로 재배분."""
     from trading.portfolio_risk import risk_manager
 
     buy_cfg = get_auto_buy_settings()
     rem = budget
+    dep = int(deposit) if deposit is not None else int(getattr(portfolio, "deposit", 0) or 0)
+    max_dep = is_max_deposit_mode(budget, dep, buy_cfg)
     max_hold = get_max_holdings()
     free = None
     if max_hold > 0:
@@ -720,7 +781,18 @@ async def cascade_orders(
         fresh_cap = min(share, room)
         if c.step == 0 or c.target_budget <= 0:
             c.target_budget = fresh_cap
-            tranche = tranche_amount(c.target_budget, 0)
+            if max_dep and c.step == 0:
+                tranche, md_ratio = max_deposit_first_tranche(c.target_budget, buy_cfg)
+                c.max_deposit_full = md_ratio >= 1.0 - 1e-12
+                if c.max_deposit_full:
+                    c.buy_to_step = MAX_STEP
+                note = (
+                    f"최대예수금1차 {'전액' if c.max_deposit_full else f'{md_ratio:.0%}'}"
+                    f" {tranche:,}원"
+                )
+                c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+            else:
+                tranche = tranche_amount(c.target_budget, 0)
         elif reclamp:
             new_target, tranche, prev = clamp_followup_target(c.target_budget, c.step, fresh_cap)
             if new_target < prev:
@@ -1062,7 +1134,18 @@ def _buy_from_total(
     except Exception as exc:
         print(f"[{label}] signal TTL: {exc}", flush=True)
     result.deposit = check_deposit(host, budget)
-    asyncio.run(cascade_orders(host, result.ranked, budget, cfg["limit_ticks"], portfolio, strategy))
+    result.max_deposit_mode = is_max_deposit_mode(budget, result.deposit, cfg)
+    asyncio.run(
+        cascade_orders(
+            host,
+            result.ranked,
+            budget,
+            cfg["limit_ticks"],
+            portfolio,
+            strategy,
+            deposit=result.deposit,
+        )
+    )
     result.risk_sizing_report = format_risk_sizing_report(result.ranked, budget, cfg)
     result.vi_guard_report = format_vi_guard_report(result.ranked)
     result.compound_soften_summary = format_compound_soften_summary(result.ranked)
@@ -1096,10 +1179,15 @@ def format_risk_sizing_report(
         avg_adj = sum(ratios) / len(ratios)
     else:
         avg_adj = 100.0
+    try:
+        stop_max = max(0.0, float(buy_cfg.get("risk_sizing_stop_max_pct", 6.0)))
+    except (TypeError, ValueError):
+        stop_max = 6.0
     lines = [
         SEP,
         "[1] 1R 리스크 균등 포지션 사이징 결과",
         f"* 1R 기준: 예산 대비 {risk_pct:.1f}% (종목당 최대 허용 손절액 {max_risk:,}원)",
+        f"* 사이징 손절폭 상한: {stop_max:.1f}% (계획 손절이 더 깊어도 사이징에만 클램프)",
         f"* 리스크 캡핑 적용: {len(capped)}종목 (평균 배정 조정률 {avg_adj:.1f}%)",
     ]
     for c in capped[:5]:
@@ -1417,12 +1505,21 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
         tgt = f"타겟 {c.target_budget:,}원"
         if c.target_budget_prev > c.target_budget > 0:
             tgt = f"타겟 {c.target_budget:,}원(재클램프 {c.target_budget_prev:,}→{c.target_budget:,})"
+        if c.max_deposit_full and n >= MAX_STEP:
+            exec_line = f"* 집행: {c.amount:,}원 ({tgt} 전액 · 최대예수금 1차){cap}"
+            status_line = (
+                f"* 상태: {badge(n).replace('완료', '주문')} ({why}) — "
+                f"최대예수금 1차 전액 · 체결 확인 후 {n}/{MAX_STEP}"
+            )
+        else:
+            exec_line = f"* 집행: {c.amount:,}원 ({tgt}의 {n}차 1/{MAX_STEP}){cap}"
+            status_line = f"* 상태: {badge(n).replace('완료', '주문')} ({why}) — 체결 확인 후 {n}/{MAX_STEP}"
         lines = [
             SEP,
             head,
             *src_line,
-            f"* 상태: {badge(n).replace('완료', '주문')} ({why}) — 체결 확인 후 {n}/{MAX_STEP}",
-            f"* 집행: {c.amount:,}원 ({tgt}의 {n}차 1/{MAX_STEP}){cap}",
+            status_line,
+            exec_line,
             f"* 주문: {c.qty:,}주 x {c.unit:,}원 ({kind} · #{c.ord_no})",
         ]
         base = c.new_avg if c.adding else c.unit
@@ -1525,6 +1622,8 @@ def format_report(result: AutoBuyResult) -> str:
         f"* 설정 예산: {result.budget:,}원",
         f"* 최종 집행: {spent:,}원 (잔액: {result.budget - spent:,}원)",
     ]
+    if result.max_deposit_mode:
+        lines.append("* 예산 모드: 최대 예수금 (1차 타겟 전액 집행)")
     if result.signal_age_sec or result.signal_stale:
         age_bit = f"신호연령 {result.signal_age_sec}s"
         if result.signal_stale:
@@ -1537,6 +1636,18 @@ def format_report(result: AutoBuyResult) -> str:
         lines.append(
             f"* 비중 한도: 자산 {p.total_assets:,}원 x {MAX_WEIGHT_PCT}% = 종목당 최대 {p.weight_cap:,}원"
         )
+    # 집행액이 예산 대비 현저히 작을 때 체인 안내 (비중→분할/전액→1R)
+    if result.budget > 0 and spent > 0 and spent < result.budget * 0.1:
+        weight_cap = int(getattr(result.portfolio, "weight_cap", 0) or 0) if result.portfolio else 0
+        if result.max_deposit_mode:
+            split_bit = "최대예수금 1차 전액"
+        else:
+            split_bit = f"{MAX_STEP}분할 1차≈1/{MAX_STEP}"
+        chain = f"* 집행 축소 경로: 종목당 비중≤{MAX_WEIGHT_PCT}%"
+        if weight_cap > 0:
+            chain += f"(≈{weight_cap:,}원)"
+        chain += f" → {split_bit} → 1R·시황·진입필터"
+        lines.append(chain)
     if result.blocked_all:
         lines.append(f"> 전면 차단: {result.blocked_all}")
         return "\n".join(lines + panic_report_lines(result, "보유 종목"))
@@ -1574,10 +1685,16 @@ def format_report(result: AutoBuyResult) -> str:
         f"* 평가 비중: {weights_text()}"
         + (" + AI 뉴스" if result.news else "")
     )
-    lines.append(
-        f"* 분할 매수: 타겟 예산의 1/{MAX_STEP}씩 · 체결 확인 후 단계 진행 · "
-        f"{MAX_STEP}/{MAX_STEP} 완료 종목 차단"
-    )
+    if result.max_deposit_mode:
+        lines.append(
+            f"* 분할 매수: 최대예수금 모드 — 1차 타겟 전액 집행 후 {MAX_STEP}/{MAX_STEP} 확정 · "
+            f"추가 분할 생략"
+        )
+    else:
+        lines.append(
+            f"* 분할 매수: 타겟 예산의 1/{MAX_STEP}씩 · 체결 확인 후 단계 진행 · "
+            f"{MAX_STEP}/{MAX_STEP} 완료 종목 차단"
+        )
     if result.news_blocked:
         lines.append(f"* 악재 제외 {len(result.news_blocked)}종목: {' / '.join(result.news_blocked)}")
     if not result.ranked:
