@@ -95,7 +95,16 @@ def apply_tranche_gemini_gate(
         result.tranche_gate_summary = "분할회차 게이트: 대상 없음 (step≥1)"
         return
     if progress:
-        progress(f"[auto buy] AI 분할 회차 검토 중 ({len(targets)}종목 · {mode})")
+        from utils.stage_progress import format_stage
+
+        progress(
+            format_stage(
+                "[auto buy]",
+                f"AI 분할 회차 검토 중 ({len(targets)}종목 · {mode})",
+                "이미 1차 이상 들어간 종목의 다음 분할(2/3·3/3)을 CONTINUE/HALF/HALT로 판단합니다.",
+                "테시스 붕괴·추격이면 HALT/HALF로 추가 집행을 줄입니다.",
+            )
+        )
     rows = []
     for c in targets:
         rows.append(
@@ -204,7 +213,16 @@ def apply_buy_basket_gate(
         result.basket_gate_summary = "바스켓게이트: 후보 부족"
         return
     if progress:
-        progress(f"[auto buy] AI 매수 바스켓 집중 검토 중 ({len(active)}후보 · {mode})")
+        from utils.stage_progress import format_stage
+
+        progress(
+            format_stage(
+                "[auto buy]",
+                f"AI 매수 바스켓 집중 검토 중 ({len(active)}후보 · {mode})",
+                "이번 매수 후보와 보유 포지션의 섹터 쏠림을 함께 봅니다.",
+                "특정 테마 과밀이면 soft scale/skip으로 분산을 맞춥니다.",
+            )
+        )
 
     from trading.portfolio_manager import stock_sector
 
@@ -394,7 +412,16 @@ def apply_buy_timing_gate(
         result.timing_gate_summary = f"고득점타이밍: 대상 없음 ({place_above}↑ · 신규1차)"
         return
     if progress:
-        progress(f"[auto buy] AI 고득점 진입 타이밍 ({len(targets)}종목 · {mode})")
+        from utils.stage_progress import format_stage
+
+        progress(
+            format_stage(
+                "[auto buy]",
+                f"AI 고득점 진입 타이밍 ({len(targets)}종목 · {mode})",
+                f"자동통과({place_above}점↑) 신규 1차 진입의 지금 타이밍을 OK/WAIT/SCALE로 봅니다.",
+                "WAIT·SCALE이면 추격 매수를 늦추거나 배정만 줄입니다.",
+            )
+        )
     rows = []
     for c in targets:
         plan = c.plan or {}
@@ -503,7 +530,16 @@ def apply_scale_in_gate(
         result.scale_in_gate_summary = "추매게이트: 대상 없음"
         return
     if progress:
-        progress(f"[auto buy] AI 추매 게이트 ({len(targets)}종목 · {mode})")
+        from utils.stage_progress import format_stage
+
+        progress(
+            format_stage(
+                "[auto buy]",
+                f"AI 추매 게이트 ({len(targets)}종목 · {mode})",
+                "이미 보유 중인 종목의 추가 매수(추매)를 CONTINUE/HALF/HALT로 봅니다.",
+                "물타기·감정적 평단 낮추기면 HALT로 막아 신호 품질을 지킵니다.",
+            )
+        )
     rows = []
     for c in targets:
         scale = c.scale_in

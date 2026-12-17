@@ -53,7 +53,16 @@ def apply_recm_cio(result, *, progress=None) -> ReviewResult | None:
     if not ranked:
         return None
     if progress:
-        progress(f"[recmtotal] AI CIO 2차 검토 중 ({len(ranked)}종목 · {mode})")
+        from utils.stage_progress import format_stage
+
+        progress(
+            format_stage(
+                "[recmtotal]",
+                f"AI CIO 2차 검토 중 ({len(ranked)}종목 · {mode})",
+                "규칙 총점 상위 종목을 AI가 APPROVE/CAUTION/REJECT로 한 번 더 봅니다.",
+                "advisory는 주석만, rerank면 표시 순서를 바꿔 이후 매수 우선순위에 반영합니다.",
+            )
+        )
     items = []
     for i in ranked:
         br = i.score_breakdown()
@@ -128,7 +137,16 @@ def apply_recm_basket(result, *, progress=None) -> list[str]:
         result.basket_lines = []
         return []
     if progress:
-        progress(f"[recmtotal] AI 바스켓 조언 중 (상위 {len(ranked)}종목)")
+        from utils.stage_progress import format_stage
+
+        progress(
+            format_stage(
+                "[recmtotal]",
+                f"AI 바스켓 조언 중 (상위 {len(ranked)}종목)",
+                "상위 후보의 섹터·테마 쏠림과 시황 대비 가중치 충돌을 점검합니다.",
+                "주문은 하지 않고, 집중 과다 시 경고·setweight 힌트만 남깁니다.",
+            )
+        )
 
     sectors = [_sector_of(i) or "미분류" for i in ranked]
     counts = Counter(sectors)
@@ -238,7 +256,16 @@ def apply_recm_critique(result, *, progress=None) -> str:
         result.critique_notes = {}
         return result.critique_summary
     if progress:
-        progress(f"[recmtotal] AI 구성항목 비판 중 ({len(candidates)}종목 · {mode})")
+        from utils.stage_progress import format_stage
+
+        progress(
+            format_stage(
+                "[recmtotal]",
+                f"AI 구성항목 비판 중 ({len(candidates)}종목 · {mode})",
+                "매수 하한 근처 점수대 종목의 수급·차트·가드 구성이 왜곡됐는지 따집니다.",
+                "promote/demote 권고로 ‘아슬아슬한 통과’ 후보를 가려냅니다.",
+            )
+        )
 
     rows = []
     for i in candidates:
@@ -385,7 +412,16 @@ def apply_entry_timing(result, *, progress=None) -> str:
         result.timing_summary = "타이밍: 대상 없음"
         return result.timing_summary
     if progress:
-        progress(f"[recmtotal] AI 진입 타이밍 ({len(ranked)}종목 · {mode})")
+        from utils.stage_progress import format_stage
+
+        progress(
+            format_stage(
+                "[recmtotal]",
+                f"AI 진입 타이밍 ({len(ranked)}종목 · {mode})",
+                "지금 사도 되는지 OK/WAIT/SCALE로 봅니다 (이격·과열·계획 대비).",
+                "WAIT면 추격 진입을 늦추고, SCALE이면 배정만 줄이는 쪽 힌트입니다.",
+            )
+        )
     rows = []
     for i in ranked:
         m = getattr(i.chart, "metrics", None) or {}
@@ -519,7 +555,16 @@ def apply_book_conflict(result, host: str | None = None, *, progress=None) -> li
         return result.book_conflict_lines
 
     if progress:
-        progress(f"[recmtotal] AI 실보유 충돌 검토 (후보 {len(ranked)} · 보유 {len(held_rows)})")
+        from utils.stage_progress import format_stage
+
+        progress(
+            format_stage(
+                "[recmtotal]",
+                f"AI 실보유 충돌 검토 (후보 {len(ranked)} · 보유 {len(held_rows)})",
+                "추천 후보와 계좌 실보유의 종목·섹터 중복을 대조합니다.",
+                "겹치면 scale_half/skip 권고로 쏠림·중복 매수를 줄입니다.",
+            )
+        )
     payload = {
         "held": held_rows[:20],
         "candidates": [
@@ -606,7 +651,16 @@ def apply_plan_rr(result, *, progress=None) -> str:
         result.plan_summary = "계획RR: 대상 없음"
         return result.plan_summary
     if progress:
-        progress(f"[recmtotal] AI 매매계획 RR ({len(ranked)}종목)")
+        from utils.stage_progress import format_stage
+
+        progress(
+            format_stage(
+                "[recmtotal]",
+                f"AI 매매계획 RR ({len(ranked)}종목)",
+                "진입·손절·목표 손익비(RR)가 현실적인지 PASS/WEAK_RR/INVALID로 비판합니다.",
+                "약한 계획은 이후 진입 필터·배정에서 경계 신호로 쓰입니다.",
+            )
+        )
     rows = []
     for i in ranked:
         plan = getattr(i.chart, "plan", None) or {}
@@ -684,17 +738,45 @@ def apply_plan_rr(result, *, progress=None) -> str:
 
 
 def enrich_recmtotal(result, *, progress=None, host: str | None = None) -> None:
-    """run_total 정렬 후 Gemini 보강 (실패해도 본점수 유지). RT1–3 + RT4–6."""
+    """run_total 정렬 후 Gemini 보강 (실패해도 본점수 유지). RT1–3 + RT4–6.
+
+    CIO(순위 영향 가능) → 순위 불변 단계(바스켓·보유충돌·계획RR) 병렬 →
+    구성비판·타이밍(rerank 가능) 순차. Gemini 질의 내용은 동일하고 대기만 겹칩니다.
+    """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from typing import Callable
+
     try:
         apply_recm_cio(result, progress=progress)
     except Exception as exc:
         result.cio_summary = f"CIO 오류 — {exc}"[:80]
         print(f"{LOG} cio: {exc}", flush=True)
-    try:
-        apply_recm_basket(result, progress=progress)
-    except Exception as exc:
-        result.basket_lines = [f"바스켓 오류 — {exc}"[:80]]
-        print(f"{LOG} basket: {exc}", flush=True)
+
+    # 순위표만 읽고 각자 필드에 쓰는 단계 — 판정 품질 동일, 벽시계만 단축
+    parallel_jobs: list[tuple[str, Callable[[], None]]] = [
+        ("basket", lambda: apply_recm_basket(result, progress=progress)),
+        ("book", lambda: apply_book_conflict(result, host, progress=progress)),
+        ("plan", lambda: apply_plan_rr(result, progress=progress)),
+    ]
+
+    def _run_named(name: str, fn: Callable[[], None]) -> None:
+        try:
+            fn()
+        except Exception as exc:
+            if name == "basket":
+                result.basket_lines = [f"바스켓 오류 — {exc}"[:80]]
+            elif name == "book":
+                result.book_conflict_lines = [f"보유충돌 오류 — {exc}"[:80]]
+            elif name == "plan":
+                result.plan_summary = f"계획RR 오류 — {exc}"[:80]
+            print(f"{LOG} {name}: {exc}", flush=True)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futs = [pool.submit(_run_named, n, fn) for n, fn in parallel_jobs]
+        for fut in as_completed(futs):
+            fut.result()
+
+    # rerank 가능 단계는 순위 경합을 피하려고 순차 유지
     try:
         apply_recm_critique(result, progress=progress)
     except Exception as exc:
@@ -705,13 +787,3 @@ def enrich_recmtotal(result, *, progress=None, host: str | None = None) -> None:
     except Exception as exc:
         result.timing_summary = f"타이밍 오류 — {exc}"[:80]
         print(f"{LOG} timing: {exc}", flush=True)
-    try:
-        apply_book_conflict(result, host, progress=progress)
-    except Exception as exc:
-        result.book_conflict_lines = [f"보유충돌 오류 — {exc}"[:80]]
-        print(f"{LOG} book: {exc}", flush=True)
-    try:
-        apply_plan_rr(result, progress=progress)
-    except Exception as exc:
-        result.plan_summary = f"계획RR 오류 — {exc}"[:80]
-        print(f"{LOG} plan: {exc}", flush=True)
