@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { useRouter } from "next/navigation";
@@ -19,6 +20,7 @@ import {
   writePrefsToUrl,
   type DashPrefs,
   type FeedDensity,
+  type FeedTimeMode,
 } from "@/lib/dash-prefs";
 
 type Overview = {
@@ -185,10 +187,17 @@ function statusLabel(map: Record<string, string>, status?: string) {
 
 function statusTone(status?: string): string {
   if (!status) return "";
-  if (/(fail|cancel|exhaust|escalat)/i.test(status)) return "tone-warn";
+  if (/(fail|cancel|exhaust)/i.test(status)) return "tone-bad";
+  if (/(escalat)/i.test(status)) return "tone-warn";
   if (/(fill|amend|execut|reorder$)/i.test(status)) return "tone-ok";
   if (/rebound|budget/i.test(status)) return "tone-info";
   return "";
+}
+
+function formatFeedTs(ts: string | undefined, mode: FeedTimeMode, nowMs: number): string {
+  if (!ts) return "-";
+  if (mode === "relative") return formatRelativeAsOf(ts, nowMs);
+  return ts.slice(0, 19);
 }
 
 function uniqueStatuses(rows: ReviewRecord[], labelMap: Record<string, string>): string[] {
@@ -223,6 +232,7 @@ export function DashboardClient() {
   const [posWarn, setPosWarn] = useState("");
   const [posSort, setPosSort] = useState<"default" | "pnl_asc" | "pnl_desc">("pnl_asc");
   const [posStatus, setPosStatus] = useState("");
+  const [posNameQ, setPosNameQ] = useState("");
   const [events, setEvents] = useState<EventRow[]>([]);
   const [eventsWarn, setEventsWarn] = useState("");
   const [eventsLoading, setEventsLoading] = useState(true);
@@ -246,6 +256,9 @@ export function DashboardClient() {
   const [briefingOpen, setBriefingOpen] = useState(false);
   const [toast, setToast] = useState<ToastState>(null);
   const [feedDensity, setFeedDensity] = useState<FeedDensity>("comfortable");
+  const [feedTimeMode, setFeedTimeMode] = useState<FeedTimeMode>("absolute");
+  const [stickyElevated, setStickyElevated] = useState(false);
+  const [showScrollTop, setShowScrollTop] = useState(false);
   const seenEventKeyRef = useRef<string>("");
 
   const refresh = useCallback(async () => {
@@ -339,6 +352,7 @@ export function DashboardClient() {
     setCategory(merged.category);
     setPollingPaused(merged.pollingPaused);
     setFeedDensity(merged.feedDensity);
+    setFeedTimeMode(merged.feedTimeMode);
     setHydrated(true);
   }, []);
 
@@ -351,10 +365,22 @@ export function DashboardClient() {
       category,
       pollingPaused,
       feedDensity,
+      feedTimeMode,
     };
     savePrefs(prefs);
     writePrefsToUrl(prefs);
-  }, [hydrated, tab, reviewDays, analyticsDays, category, pollingPaused, feedDensity]);
+  }, [hydrated, tab, reviewDays, analyticsDays, category, pollingPaused, feedDensity, feedTimeMode]);
+
+  useEffect(() => {
+    function onScroll() {
+      const y = window.scrollY || 0;
+      setStickyElevated(y > 8);
+      setShowScrollTop(tab === "overview" && y > 420);
+    }
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [tab]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -419,6 +445,10 @@ export function DashboardClient() {
 
   const visiblePositions = useMemo(() => {
     let rows = positions.slice();
+    const nameQ = posNameQ.trim().toLowerCase();
+    if (nameQ) {
+      rows = rows.filter((p) => String(p.name || "").toLowerCase().includes(nameQ));
+    }
     if (posStatus) {
       rows = rows.filter((p) => String(p.status || "") === posStatus);
     }
@@ -434,7 +464,13 @@ export function DashboardClient() {
       });
     }
     return rows.slice(0, 40);
-  }, [positions, posSort, posStatus]);
+  }, [positions, posSort, posStatus, posNameQ]);
+
+  const winRatePct = useMemo(() => {
+    const wr = analytics.win_rate;
+    if (wr == null || Number.isNaN(Number(wr))) return null;
+    return Math.max(0, Math.min(100, Number(wr)));
+  }, [analytics.win_rate]);
 
   const buy = review.buy || {};
   const sell = review.sell || {};
@@ -529,6 +565,40 @@ export function DashboardClient() {
     setExpandedBodies(next);
   }
 
+  async function copyShareUrl() {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopyMsg("URL 복사됨");
+    } catch {
+      setCopyMsg("URL 복사 실패");
+    }
+    setTimeout(() => setCopyMsg(""), 2000);
+  }
+
+  async function copyFeedEvent(ev: EventRow) {
+    const text = [`[${ev.category || "-"}] ${ev.title || "(제목 없음)"}`, ev.body || ""]
+      .filter(Boolean)
+      .join("\n")
+      .trim();
+    if (!text) {
+      setCopyMsg("복사할 내용 없음");
+      setTimeout(() => setCopyMsg(""), 2000);
+      return;
+    }
+    if (/\b\d{6}\b/.test(text)) {
+      setCopyMsg("복사 차단: 코드 패턴 감지");
+      setTimeout(() => setCopyMsg(""), 2500);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyMsg("이벤트 복사됨");
+    } catch {
+      setCopyMsg("복사 실패");
+    }
+    setTimeout(() => setCopyMsg(""), 2000);
+  }
+
   function jumpToEvents(cat: string) {
     setTab("overview");
     setCategory(cat);
@@ -581,7 +651,7 @@ export function DashboardClient() {
 
   return (
     <div className="shell density-rhythm">
-      <div className="dash-sticky">
+      <div className={`dash-sticky ${stickyElevated ? "is-elevated" : ""}`}>
         <header className="dash-header">
           <div className="dash-brand">
             <strong className="brand-mark">ai-stock</strong>
@@ -600,6 +670,10 @@ export function DashboardClient() {
                 ? "paused"
                 : `next ${pollSecsLeft ?? "-"}s`}
             </span>
+            {copyMsg ? <span className="muted hide-mobile">{copyMsg}</span> : null}
+            <button className="btn" type="button" onClick={() => void copyShareUrl()}>
+              URL
+            </button>
             <button
               className="btn"
               type="button"
@@ -667,6 +741,7 @@ export function DashboardClient() {
       {overview.data_warning ? <p className="warn">{overview.data_warning}</p> : null}
 
       <div
+        key={tab}
         id={`dash-panel-${tab}`}
         role="tabpanel"
         aria-labelledby={`dash-tab-${tab}`}
@@ -740,6 +815,16 @@ export function DashboardClient() {
                 >
                   {feedDensity === "compact" ? "여유" : "밀집"}
                 </button>
+                <button
+                  type="button"
+                  className="btn"
+                  aria-pressed={feedTimeMode === "relative"}
+                  onClick={() =>
+                    setFeedTimeMode((m) => (m === "relative" ? "absolute" : "relative"))
+                  }
+                >
+                  {feedTimeMode === "relative" ? "절대시각" : "상대시각"}
+                </button>
                 <button type="button" className="btn" onClick={() => expandAllFeedBodies(true)}>
                   전체 펼침
                 </button>
@@ -787,7 +872,7 @@ export function DashboardClient() {
                     return (
                       <div key={key} className={`feed-item feed-enter ${ev.category || ""}`}>
                         <div className="muted tabular" style={{ display: "flex", gap: "0.45rem", alignItems: "center" }}>
-                          <span>{(ev.ts || "").slice(0, 19)}</span>
+                          <span title={ev.ts || ""}>{formatFeedTs(ev.ts, feedTimeMode, nowMs)}</span>
                           <span className={catBadgeClass(ev.category)}>{ev.category || "-"}</span>
                         </div>
                         <div style={{ fontWeight: 600 }}>{ev.title || "(제목 없음)"}</div>
@@ -798,22 +883,41 @@ export function DashboardClient() {
                             >
                               {body}
                             </pre>
-                            {long ? (
+                            <div className="feed-item-actions">
+                              {long ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-link"
+                                  onClick={() =>
+                                    setExpandedBodies((prev) => ({
+                                      ...prev,
+                                      [key]: !expanded,
+                                    }))
+                                  }
+                                >
+                                  {expanded ? "접기" : "더 보기"}
+                                </button>
+                              ) : null}
                               <button
                                 type="button"
                                 className="btn btn-link"
-                                onClick={() =>
-                                  setExpandedBodies((prev) => ({
-                                    ...prev,
-                                    [key]: !expanded,
-                                  }))
-                                }
+                                onClick={() => void copyFeedEvent(ev)}
                               >
-                                {expanded ? "접기" : "더 보기"}
+                                복사
                               </button>
-                            ) : null}
+                            </div>
                           </>
-                        ) : null}
+                        ) : (
+                          <div className="feed-item-actions">
+                            <button
+                              type="button"
+                              className="btn btn-link"
+                              onClick={() => void copyFeedEvent(ev)}
+                            >
+                              복사
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   })
@@ -824,6 +928,13 @@ export function DashboardClient() {
             <div className="card">
               <h2 className="panel-title">감시 포지션 · 손절/익절</h2>
               <div className="panel-tools pos-tools">
+                <input
+                  className="search-input"
+                  placeholder="종목명 필터"
+                  value={posNameQ}
+                  onChange={(e) => setPosNameQ(e.target.value)}
+                  aria-label="포지션 종목명 필터"
+                />
                 <button type="button" className="btn" onClick={downloadPositionsCsv}>
                   CSV
                 </button>
@@ -869,7 +980,7 @@ export function DashboardClient() {
                   </button>
                 ))}
               </div>
-              <table className="table-dense">
+              <table className="table-dense table-hairlines">
                 <thead>
                   <tr>
                     <th>종목명</th>
@@ -1090,13 +1201,28 @@ export function DashboardClient() {
         <section className="section-stack">
           <div className="card panel-depth-2">
             <div className="review-intro-head">
-              <div>
-                <h2 className="panel-title">분석 요약 ({analytics.days ?? analyticsDays}일)</h2>
-                <p className="muted tabular" style={{ margin: "0.25rem 0 0" }}>
-                  트립 {analytics.n_trips ?? 0} · 승률{" "}
-                  {analytics.win_rate == null ? "-" : `${Number(analytics.win_rate).toFixed(1)}%`} ·
-                  누적 {latestCum == null ? "-" : latestCum.toLocaleString()}
-                </p>
+              <div style={{ display: "flex", gap: "0.85rem", alignItems: "center" }}>
+                <div
+                  className="win-rate-ring"
+                  style={
+                    { "--wr": winRatePct == null ? 0 : winRatePct } as CSSProperties
+                  }
+                  aria-label={
+                    winRatePct == null ? "승률 없음" : `승률 ${winRatePct.toFixed(1)}%`
+                  }
+                >
+                  <div className="win-rate-ring-inner tabular">
+                    {winRatePct == null ? "-" : `${winRatePct.toFixed(0)}%`}
+                  </div>
+                </div>
+                <div>
+                  <h2 className="panel-title">분석 요약 ({analytics.days ?? analyticsDays}일)</h2>
+                  <p className="muted tabular" style={{ margin: "0.25rem 0 0" }}>
+                    트립 {analytics.n_trips ?? 0} · 승률{" "}
+                    {winRatePct == null ? "-" : `${winRatePct.toFixed(1)}%`} · 누적{" "}
+                    {latestCum == null ? "-" : latestCum.toLocaleString()}
+                  </p>
+                </div>
               </div>
               <div className="panel-tools review-days" role="group" aria-label="분석 기간">
                 {ANALYTICS_DAYS.map((d) => (
@@ -1213,13 +1339,30 @@ export function DashboardClient() {
       {toast ? (
         <button
           type="button"
-          className="event-toast"
+          className={`event-toast cat-${toast.category}`}
           onClick={() => {
             jumpToEvents(toast.category === "BUY" ? "BUY" : "SELL");
             setToast(null);
           }}
         >
-          {toast.text}
+          <span className="event-toast-inner">
+            <span className="event-toast-rail" aria-hidden />
+            <span className="event-toast-body">{toast.text}</span>
+          </span>
+          <span className="event-toast-progress" aria-hidden>
+            <span key={toast.id} />
+          </span>
+        </button>
+      ) : null}
+
+      {showScrollTop ? (
+        <button
+          type="button"
+          className="scroll-top-fab"
+          aria-label="맨 위로"
+          onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+        >
+          ↑
         </button>
       ) : null}
 
@@ -1346,7 +1489,7 @@ function ReviewTable({
           ))
         )}
       </div>
-      <table className="review-desktop-table">
+      <table className="review-desktop-table table-hairlines">
         <thead>
           <tr>
             <th>시각</th>

@@ -1,5 +1,6 @@
 export type DashTab = "overview" | "review" | "analytics";
 export type FeedDensity = "comfortable" | "compact";
+export type FeedTimeMode = "relative" | "absolute";
 
 export type DashPrefs = {
   tab: DashTab;
@@ -8,9 +9,10 @@ export type DashPrefs = {
   category: string;
   pollingPaused: boolean;
   feedDensity: FeedDensity;
+  feedTimeMode: FeedTimeMode;
 };
 
-const KEY = "ai-stock-dash-prefs-v3";
+const KEY = "ai-stock-dash-prefs-v4";
 
 const TABS: DashTab[] = ["overview", "review", "analytics"];
 
@@ -34,6 +36,7 @@ export function defaultPrefs(): DashPrefs {
     category: "",
     pollingPaused: false,
     feedDensity: "comfortable",
+    feedTimeMode: "absolute",
   };
 }
 
@@ -41,13 +44,20 @@ export function loadPrefs(): DashPrefs {
   const base = defaultPrefs();
   if (typeof window === "undefined") return base;
   try {
-    const raw = window.localStorage.getItem(KEY) || window.localStorage.getItem("ai-stock-dash-prefs-v2");
+    const raw =
+      window.localStorage.getItem(KEY) ||
+      window.localStorage.getItem("ai-stock-dash-prefs-v3") ||
+      window.localStorage.getItem("ai-stock-dash-prefs-v2");
     if (!raw) return base;
     const parsed = JSON.parse(raw) as Partial<DashPrefs>;
     const density =
       parsed.feedDensity === "compact" || parsed.feedDensity === "comfortable"
         ? parsed.feedDensity
         : base.feedDensity;
+    const timeMode =
+      parsed.feedTimeMode === "relative" || parsed.feedTimeMode === "absolute"
+        ? parsed.feedTimeMode
+        : base.feedTimeMode;
     return {
       tab: TABS.includes(parsed.tab as DashTab) ? (parsed.tab as DashTab) : base.tab,
       reviewDays: normalizeReviewDays(Number(parsed.reviewDays ?? base.reviewDays)),
@@ -55,6 +65,7 @@ export function loadPrefs(): DashPrefs {
       category: typeof parsed.category === "string" ? parsed.category : "",
       pollingPaused: Boolean(parsed.pollingPaused),
       feedDensity: density,
+      feedTimeMode: timeMode,
     };
   } catch {
     return base;

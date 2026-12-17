@@ -1035,7 +1035,184 @@ input:focus-visible {
     gap: 0.55rem;
   }
 
-  .review-desktop-table {
-    display: none;
+.review-desktop-table {
+  display: none;
+  }
+}
+
+/* --- dashboard 10pack v4 --- */
+.dash-sticky.is-elevated {
+  box-shadow: 0 10px 28px color-mix(in srgb, #000 42%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+}
+
+.win-rate-ring {
+  --wr: 0;
+  width: 3.4rem;
+  height: 3.4rem;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: conic-gradient(
+    var(--accent) calc(var(--wr) * 1%),
+    color-mix(in srgb, var(--panel-2) 70%, black) 0
+  );
+  flex-shrink: 0;
+}
+
+.win-rate-ring-inner {
+  width: 2.45rem;
+  height: 2.45rem;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--panel) 94%, black);
+  display: grid;
+  place-items: center;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.event-toast {
+  overflow: hidden;
+  padding: 0;
+  border-left: 0;
+}
+
+.event-toast-inner {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+}
+
+.event-toast-rail {
+  width: 4px;
+  flex-shrink: 0;
+  background: var(--accent);
+}
+
+.event-toast.cat-BUY .event-toast-rail {
+  background: var(--token-buy);
+}
+
+.event-toast.cat-SELL .event-toast-rail {
+  background: var(--token-sell);
+}
+
+.event-toast-body {
+  padding: 0.7rem 0.9rem 0.55rem;
+  flex: 1;
+}
+
+.event-toast-progress {
+  height: 3px;
+  width: 100%;
+  background: color-mix(in srgb, var(--border) 55%, transparent);
+  overflow: hidden;
+}
+
+.event-toast-progress > span {
+  display: block;
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  animation: toast-progress 4.5s linear forwards;
+}
+
+.event-toast.cat-BUY .event-toast-progress > span {
+  background: linear-gradient(90deg, var(--token-buy), var(--accent-2));
+}
+
+.event-toast.cat-SELL .event-toast-progress > span {
+  background: linear-gradient(90deg, var(--token-sell), #f59e0b);
+}
+
+@keyframes toast-progress {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.status-chip {
+  border-left-width: 3px;
+  border-left-style: solid;
+  border-left-color: var(--border);
+  padding-left: 0.45rem;
+}
+
+.status-chip.tone-ok {
+  border-left-color: var(--token-buy);
+}
+
+.status-chip.tone-warn {
+  border-left-color: var(--token-stop);
+}
+
+.status-chip.tone-info {
+  border-left-color: var(--token-schedule);
+}
+
+.status-chip.tone-bad {
+  color: #fca5a5;
+  border-color: color-mix(in srgb, var(--token-sell) 45%, var(--border));
+  border-left-color: var(--token-sell);
+}
+
+.table-hairlines th,
+.table-hairlines td,
+.review-desktop-table.table-hairlines th,
+.review-desktop-table.table-hairlines td {
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+}
+
+.table-hairlines tr:last-child td,
+.review-desktop-table.table-hairlines tr:last-child td {
+  border-bottom: none;
+}
+
+.scroll-top-fab {
+  position: fixed;
+  left: 1rem;
+  bottom: 5.5rem;
+  z-index: 65;
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--panel) 92%, black);
+  color: var(--text);
+  box-shadow: var(--shadow-panel);
+  font: inherit;
+  cursor: pointer;
+  animation: feed-enter 160ms ease-out;
+}
+
+@media (min-width: 721px) {
+  .scroll-top-fab {
+    bottom: 1.25rem;
+  }
+}
+
+.feed-item-actions {
+  display: flex;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  margin-top: 0.25rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-panel,
+  .feed-enter,
+  .event-toast,
+  .scroll-top-fab,
+  .skeleton-line {
+    animation: none !important;
+  }
+
+  .event-toast-progress > span {
+    animation: none !important;
+    transform: scaleX(0.35);
   }
 }
