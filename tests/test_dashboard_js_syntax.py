@@ -252,6 +252,22 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_v19_controls_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            "markSeenBtn.is-flash",
+            "posSortBtn.is-on",
+            "#analyticsMeta:hover",
+            ".bottom-tabs { border-top",
+            ".help-panel h2",
+            "e.key==='o'",
+            "REVIEW_DAYS.indexOf",
+            "ANALYTICS_DAYS.indexOf",
+            "e.key==='e'",
+            "e.key==='w'",
+        ):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()
