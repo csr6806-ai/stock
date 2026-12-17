@@ -56,6 +56,54 @@ function emptyReview(days: number): Json {
   };
 }
 
+/** 복기 탭 허용 일수 (1|3|7). */
+export function normalizeReviewDays(days: number): 1 | 3 | 7 {
+  if (days <= 1) return 1;
+  if (days <= 3) return 3;
+  return 7;
+}
+
+function recordWithinDays(row: Json, days: number, now = Date.now()): boolean {
+  const raw = String(row.at || row.date || "");
+  if (!raw) return true;
+  const ts = Date.parse(raw.length <= 10 ? `${raw}T23:59:59` : raw);
+  if (!Number.isFinite(ts)) return true;
+  const cutoff = now - days * 24 * 60 * 60 * 1000;
+  return ts >= cutoff;
+}
+
+function filterSideByDays(side: Json | undefined, days: number): Json {
+  const base = side && typeof side === "object" ? { ...side } : { total: 0, records: [] };
+  const records = Array.isArray(base.records)
+    ? (base.records as Json[]).filter((r) => recordWithinDays(r, days))
+    : [];
+  return { ...base, records, total: records.length };
+}
+
+/** 스냅샷에 windows가 없을 때 7일 payload에서 일수로 잘라 반환. */
+export function selectReviewWindow(payload: Json, days: number): Json {
+  const safe = normalizeReviewDays(days);
+  const windows = payload.windows;
+  if (windows && typeof windows === "object" && !Array.isArray(windows)) {
+    const selected = (windows as Record<string, Json>)[String(safe)];
+    if (selected && typeof selected === "object") {
+      const { windows: _w, ...rest } = selected;
+      return { ...rest, days: safe };
+    }
+  }
+  const { windows: _drop, ...rest } = payload;
+  if ((payload.days as number) === safe) {
+    return { ...rest, days: safe };
+  }
+  return {
+    ...rest,
+    days: safe,
+    buy: filterSideByDays(payload.buy as Json | undefined, safe),
+    sell: filterSideByDays(payload.sell as Json | undefined, safe),
+    deferred: filterSideByDays(payload.deferred as Json | undefined, safe),
+  };
+}
+
 export async function fetchOverview(): Promise<Json> {
   const sb = getSupabaseAdmin();
   if (!sb) return { ...emptyOverview(), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
@@ -124,8 +172,11 @@ export async function fetchAnalytics(days = 30): Promise<Json> {
 }
 
 export async function fetchReview(days = 7): Promise<Json> {
+  const safeDays = normalizeReviewDays(Number.isFinite(days) ? days : 7);
   const sb = getSupabaseAdmin();
-  if (!sb) return { ...emptyReview(days), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
+  if (!sb) {
+    return { ...emptyReview(safeDays), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
+  }
   const { data, error } = await sb
     .from("dashboard_snapshots")
     .select("payload, data_warning, as_of")
@@ -133,16 +184,16 @@ export async function fetchReview(days = 7): Promise<Json> {
     .maybeSingle();
   if (error || !data?.payload) {
     return {
-      ...emptyReview(days),
+      ...emptyReview(safeDays),
       data_warning: error?.message || "review 스냅샷 없음 — 워커 sync 필요",
     };
   }
   const payload = data.payload as Json;
+  const selected = selectReviewWindow(payload, safeDays);
   return {
-    ...payload,
-    days: payload.days ?? days,
-    data_warning: data.data_warning || payload.data_warning || "",
-    as_of: data.as_of || payload.as_of,
+    ...selected,
+    data_warning: data.data_warning || selected.data_warning || payload.data_warning || "",
+    as_of: data.as_of || selected.as_of || payload.as_of,
   };
 }
 

@@ -123,6 +123,93 @@ class TradeReviewSnapshotTest(unittest.TestCase):
             self.assertEqual(ok.status_code, 200)
             self.assertEqual(ok.json().get("days"), 7)
 
+            with mock.patch(
+                "dashboard.data_loader.load_trade_review",
+                return_value={"days": 1, "buy": {"total": 0, "records": []}, "sell": {}, "deferred": {}},
+            ) as load_mock:
+                ok1 = client.get("/api/review?days=1")
+            self.assertEqual(ok1.status_code, 200)
+            self.assertEqual(ok1.json().get("days"), 1)
+            load_mock.assert_called_once_with(days=1)
+
+    def test_load_trade_review_honors_days_arg(self) -> None:
+        from dashboard import data_loader as loader
+
+        with mock.patch(
+            "trading.trade_review.summarize_buy_followup_outcomes",
+            return_value={"total": 0, "records": []},
+        ) as buy_sum, mock.patch(
+            "trading.trade_review.summarize_sell_followup_outcomes",
+            return_value={"total": 0, "records": []},
+        ) as sell_sum, mock.patch(
+            "trading.trade_review.summarize_deferred_sell_outcomes",
+            return_value={"total": 0, "records": []},
+        ) as defer_sum, mock.patch(
+            "trading.trade_review.format_followup_review_block",
+            return_value=[],
+        ), mock.patch(
+            "trading.trade_review.format_deferred_sell_review_block",
+            return_value=[],
+        ):
+            snap = loader.load_trade_review(days=3)
+
+        self.assertEqual(snap["days"], 3)
+        buy_sum.assert_called_once_with(days=3)
+        sell_sum.assert_called_once_with(days=3)
+        defer_sum.assert_called_once_with(days=3)
+
+    def test_supabase_push_includes_review_windows(self) -> None:
+        from utils import supabase_sync
+
+        calls: list[tuple] = []
+
+        def fake_upsert(key, payload, data_warning=""):
+            calls.append((key, payload, data_warning))
+            return True, "ok"
+
+        empty = {
+            "days": 7,
+            "buy": {"total": 0, "records": []},
+            "sell": {"total": 0, "records": []},
+            "deferred": {"total": 0, "records": []},
+            "summary_lines": [],
+            "data_warning": "",
+            "as_of": "2026-12-17T00:00:00+09:00",
+        }
+
+        def fake_review(*, days: int = 7):
+            out = dict(empty)
+            out["days"] = days
+            out["buy"] = {"total": days, "records": []}
+            return out
+
+        with mock.patch.object(supabase_sync, "is_configured", return_value=True), mock.patch.object(
+            supabase_sync, "upsert_snapshot", side_effect=fake_upsert
+        ), mock.patch.object(
+            supabase_sync, "insert_event", return_value=(True, "ok")
+        ), mock.patch(
+            "dashboard.data_loader.load_overview", return_value={"data_warning": ""}
+        ), mock.patch(
+            "dashboard.data_loader.load_positions", return_value={"data_warning": ""}
+        ), mock.patch(
+            "dashboard.data_loader.load_analytics", return_value={"data_warning": ""}
+        ), mock.patch(
+            "dashboard.data_loader.load_trade_review", side_effect=fake_review
+        ), mock.patch(
+            "utils.dashboard_events.load_dashboard_events", return_value=[]
+        ):
+            out = supabase_sync.push_all(events_limit=10)
+
+        self.assertEqual(out.get("review"), "ok")
+        review_calls = [c for c in calls if c[0] == "review"]
+        self.assertEqual(len(review_calls), 1)
+        payload = review_calls[0][1]
+        self.assertIn("windows", payload)
+        self.assertEqual(set(payload["windows"].keys()), {"1", "3", "7"})
+        self.assertEqual(payload["windows"]["1"]["days"], 1)
+        self.assertEqual(payload["windows"]["3"]["buy"]["total"], 3)
+        self.assertEqual(payload["days"], 7)
+
 
 if __name__ == "__main__":
     unittest.main()
