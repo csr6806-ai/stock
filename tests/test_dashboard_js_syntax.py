@@ -186,6 +186,22 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         head = html.split("</head>", 1)[0]
         self.assertNotIn('id="helpOverlay"', head)
 
+    def test_v15_controls_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            "data-toast-close",
+            "font-weight:700",
+            "empty-accent",
+            "padding:.3rem",
+            'id="versionChip"',
+            "feedExpanded",
+            "e.key==='h'",
+            "asOfText",
+            "버전 복사",
+            "토스트 OFF",
+        ):
+            self.assertIn(needle, html, needle)
+
 
 if __name__ == "__main__":
     unittest.main()
