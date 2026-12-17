@@ -13,7 +13,8 @@
     .win-ring{--wr:0;width:3.25rem;height:3.25rem;border-radius:9999px;background:conic-gradient(var(--accent) calc(var(--wr)*1%),#334155 0);display:grid;place-items:center;flex-shrink:0}
     .win-ring>span{width:2.35rem;height:2.35rem;border-radius:9999px;background:#0f172a;color:#e2e8f0;display:grid;place-items:center;font-size:.7rem;font-weight:700}
     html:not(.dark) .win-ring>span{background:#fff;color:#0f172a}
-    .dash-sticky.is-elevated{box-shadow:0 10px 24px rgba(0,0,0,.28)}
+    .dash-sticky{transform:translateZ(0);-webkit-backface-visibility:hidden;backface-visibility:hidden;}
+    .dash-sticky.is-elevated{box-shadow:0 8px 20px rgba(0,0,0,.22);}
     .toast{position:fixed;right:1rem;bottom:5.5rem;z-index:50;max-width:min(360px,calc(100vw - 2rem));border-radius:12px;overflow:hidden;border:1px solid #334155;background:#0f172a;color:#e2e8f0;box-shadow:0 10px 28px rgba(0,0,0,.35)}
     @media (min-width:721px){.toast{bottom:1rem}}
     .toast-rail{width:4px;background:#14b8a6}.toast.cat-BUY .toast-rail{background:#14b8a6}.toast.cat-SELL .toast-rail{background:#f87171}
@@ -118,11 +119,11 @@
     /* v10 */
     .toast { animation: toast-in .2s ease-out; }
     @keyframes toast-in { from{ transform:translateX(16px); opacity:.4;} to{ transform:none; opacity:1;} }
-    .dash-sticky.is-elevated { backdrop-filter: blur(14px); background:rgba(15,23,42,.92); }
-    html:not(.dark) .dash-sticky.is-elevated { background:rgba(255,255,255,.92); }
+    /* elevated: shadow only — no height/background swap (scroll flicker) */
     .empty-accent { border-left:3px solid var(--accent-2); padding-left:.75rem; }
     .export-btn { font-weight:600; }
-    .hdr-compact .hdr-collapse { display:none!important; }
+    /* compact: opacity only, keep layout height stable */
+    .hdr-compact .hdr-collapse { opacity:.35; pointer-events:none; }
     .err-banner.soft { color:#fde68a; background:rgba(120,53,15,.55); border-color:rgba(245,158,11,.45); }
     @media (prefers-reduced-motion:reduce){ .toast { animation:none!important; } }
 
@@ -156,7 +157,7 @@
     .pill-accent-on { background:var(--accent)!important; color:#fff!important; border-color:transparent!important; transform:scale(1.04); }
     #posHeatLegend { border-top:1px solid color-mix(in srgb,#64748b 35%, transparent); padding-top:.45rem; }
     .win-ring.is-hot { box-shadow:0 0 0 3px color-mix(in srgb, var(--accent-2) 35%, transparent); }
-    .dash-sticky.is-elevated .brand-rail { height:3px; opacity:1; }
+    .dash-sticky.is-elevated .brand-rail { opacity:1; }
     #pollPill { cursor:pointer; }
     #botBadge { cursor:pointer; }
 
@@ -429,8 +430,9 @@
         </div>
         <div id="guardSection" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
           <h2 class="text-sm font-semibold mb-0.5">청산·가드 사유</h2>
-          <p class="text-xs text-slate-500 mb-2">건수 차트 + 실제 청산 상세(종목·사유·손익·다음 행동)</p>
-          <canvas id="guardChart" height="140"></canvas>
+          <p class="text-xs text-slate-500 mb-2">건수 요약 + 청산/가드 이벤트 상세(펼치면 전문)</p>
+          <div id="guardFilterChips" class="flex flex-wrap gap-1 mb-2 text-xs"></div>
+          <div id="guardChartWrap" class="relative w-full" style="height:180px"><canvas id="guardChart" aria-label="청산 가드 사유 차트"></canvas></div>
           <div id="guardEmpty" class="hidden empty-cta empty-accent text-sm">
             <p class="font-semibold mb-1">가드·청산 사유 없음</p>
             <p class="text-slate-500 mb-2">기간을 늘리거나 sync 후 다시 확인하세요.</p>
@@ -438,6 +440,7 @@
           </div>
           <div id="guardReasonList" class="mt-3 space-y-1 text-xs"></div>
           <div id="exitDetailList" class="mt-3 space-y-2 text-sm border-t border-slate-200 dark:border-slate-800 pt-3"></div>
+          <div id="guardEventList" class="mt-3 space-y-2 text-sm border-t border-slate-200 dark:border-slate-800 pt-3"></div>
         </div>
       </div>
     </section>
@@ -712,9 +715,18 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         const card=document.createElement('details');
         card.className='review-item rounded-lg border border-slate-200 dark:border-slate-800 p-2 review-card-rail '+tone;
         card.open=true;
+        const reasonFull=t.exit_reason_full||t.exit_reason||'';
+        const metaBits=[t.entry_strategy?`진입 ${t.entry_strategy}`:'',t.exit_strategy?`청산 ${t.exit_strategy}`:'',t.sector_name?`업종 ${t.sector_name}`:''].filter(Boolean).join(' · ');
+        const mm=[t.mfe_pct!=null?`MFE ${Number(t.mfe_pct)>=0?'+':''}${Number(t.mfe_pct).toFixed(2)}%`:'',t.mae_pct!=null?`MAE ${Number(t.mae_pct)>=0?'+':''}${Number(t.mae_pct).toFixed(2)}%`:''].filter(Boolean).join(' · ');
+        const px=[t.entry_price!=null?`진입가 ${Number(t.entry_price).toLocaleString('ko-KR')}`:'',t.exit_price!=null?`청산가 ${Number(t.exit_price).toLocaleString('ko-KR')}`:'',t.pnl_won!=null?`손익 ${Number(t.pnl_won).toLocaleString('ko-KR')}원`:''].filter(Boolean).join(' · ');
         card.innerHTML=`<summary class="cursor-pointer flex justify-between gap-2 list-none"><strong>${escapeHtml(t.name||'-')}</strong><span class="status-chip ${tone} tabular">${escapeHtml(pnlTxt)}</span></summary>
-          <div class="text-xs text-slate-500 tabular mt-1">${escapeHtml(t.exit_at||'-')} · 보유 ${escapeHtml(String(t.hold_days??'-'))}일</div>
-          <div class="text-xs text-slate-600 dark:text-slate-300 mt-1"><span class="font-medium">${escapeHtml(t.exit_category||'청산')}</span>${t.exit_reason?` · ${escapeHtml(t.exit_reason)}`:''}</div>
+          <div class="text-xs text-slate-500 tabular mt-1">${escapeHtml(t.entry_at||'-')} → ${escapeHtml(t.exit_at||'-')} · 보유 ${escapeHtml(String(t.hold_days??'-'))}일</div>
+          <div class="text-xs text-slate-600 dark:text-slate-300 mt-1"><span class="font-medium">${escapeHtml(t.exit_category||'청산')}</span></div>
+          <pre class="mono-feed mt-1 text-slate-700 dark:text-slate-200">${escapeHtml(reasonFull)}</pre>
+          ${t.entry_reason?`<div class="text-xs text-slate-500 mt-1">진입 사유: ${escapeHtml(t.entry_reason)}</div>`:''}
+          ${metaBits?`<div class="text-xs text-slate-500 mt-1">${escapeHtml(metaBits)}</div>`:''}
+          ${mm?`<div class="text-xs tabular text-slate-500 mt-0.5">${escapeHtml(mm)}</div>`:''}
+          ${px?`<div class="text-xs tabular text-slate-500 mt-0.5">${escapeHtml(px)}</div>`:''}
           <div class="text-xs mt-1.5 text-sky-700 dark:text-sky-300">→ ${escapeHtml(t.next_action||'청산 결과를 기록하세요.')}</div>`;
         el.appendChild(card);
       });
@@ -824,6 +836,9 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       updateHealth();
     }
 
+    let lastAnalyticsGuard=null;
+    let guardViewFilter='all'; // all | liquidation | guard
+
     async function loadAnalytics(){
       const d=await jget('/api/analytics?days='+analyticsDays);
       const wr=d.win_rate==null?null:Math.max(0,Math.min(100,Number(d.win_rate)));
@@ -877,35 +892,88 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
           });
         });
       }
-      const reasons=d.guard_reasons||[];
+      lastAnalyticsGuard=d;
+      renderGuardAnalytics(d);
+    }
+
+    function renderGuardAnalytics(d){
+      if(!d) return;
+      const reasonsAll=d.guard_reasons||[];
       const exits=d.exit_details||[];
-      const hasGuard=reasons.length>0 || exits.length>0;
+      const events=d.guard_events||[];
+      const reasons=guardViewFilter==='all'?reasonsAll:reasonsAll.filter(r=>(r.kind||'liquidation')===guardViewFilter);
+      const showLiq=guardViewFilter!=='guard';
+      const showGuard=guardViewFilter!=='liquidation';
+      const hasGuard=reasonsAll.length>0 || exits.length>0 || events.length>0;
       document.getElementById('guardEmpty').classList.toggle('hidden', hasGuard);
-      document.getElementById('guardChart').classList.toggle('hidden', reasons.length===0);
-      if(guardChart) guardChart.destroy();
-      if(reasons.length){ const ac=getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()||'#0d9488'; guardChart=new Chart(document.getElementById('guardChart'),{type:'bar',data:{labels:reasons.map(r=>(r.reason||'').slice(0,18)),datasets:[{label:'건수',data:reasons.map(r=>r.count),backgroundColor:ac}]},options:{indexAxis:'y',plugins:{legend:{display:false}}}}); }
+      const chips=document.getElementById('guardFilterChips');
+      if(chips){
+        const mk=(id,label)=>`<button type="button" data-guard-filter="${id}" class="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-9 ${guardViewFilter===id?'pill-accent-on':''}">${label}</button>`;
+        chips.innerHTML=mk('all','전체')+mk('liquidation',`청산 ${exits.length}`)+mk('guard',`가드 ${events.length|| (d.guard_skips||[]).length}`);
+        chips.querySelectorAll('[data-guard-filter]').forEach(btn=>{
+          btn.onclick=()=>{ guardViewFilter=btn.getAttribute('data-guard-filter')||'all'; renderGuardAnalytics(lastAnalyticsGuard); };
+        });
+      }
+      const chartEl=document.getElementById('guardChart');
+      const chartWrap=document.getElementById('guardChartWrap');
+      if(chartWrap) chartWrap.classList.toggle('hidden', reasons.length===0);
+      if(chartEl) chartEl.classList.toggle('hidden', reasons.length===0);
+      if(guardChart){ guardChart.destroy(); guardChart=null; }
+      if(reasons.length && chartEl){
+        const ac=getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()||'#0d9488';
+        const tickColor=getComputedStyle(document.documentElement).getPropertyValue('--muted')||'#94a3b8';
+        guardChart=new Chart(chartEl,{
+          type:'bar',
+          data:{labels:reasons.map(r=>(r.reason||'').slice(0,22)),datasets:[{label:'건수',data:reasons.map(r=>r.count),backgroundColor:ac}]},
+          options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{ticks:{precision:0}},y:{ticks:{color:tickColor||'#94a3b8'}}}}
+        });
+      }
       const reasonList=document.getElementById('guardReasonList');
       if(reasonList){
         reasonList.innerHTML=reasons.length
           ? `<div class="text-slate-500 mb-1">사유별 건수</div>`+reasons.map(r=>{
               const kind=r.kind==='guard'?'가드/스킵':'청산';
-              return `<div class="flex justify-between gap-2 tabular"><span><span class="text-slate-500">[${escapeHtml(kind)}]</span> ${escapeHtml(r.reason||'-')}</span><strong>${escapeHtml(String(r.count||0))}건</strong></div>`;
+              const sample=r.sample_body?`<pre class="mono-feed mt-1 text-slate-600 dark:text-slate-300">${escapeHtml(r.sample_body)}</pre>`:'';
+              return `<details class="rounded-lg border border-slate-200 dark:border-slate-800 p-2"><summary class="cursor-pointer flex justify-between gap-2 list-none"><span><span class="text-slate-500">[${escapeHtml(kind)}]</span> ${escapeHtml(r.reason||'-')}</span><strong class="tabular">${escapeHtml(String(r.count||0))}건</strong></summary>${sample||'<div class="text-xs text-slate-500 mt-1">상세 본문 없음</div>'}</details>`;
             }).join('')
           : '';
       }
       const exitList=document.getElementById('exitDetailList');
       if(exitList){
-        if(!exits.length){ exitList.innerHTML=hasGuard?'':''; }
+        if(!showLiq || !exits.length){ exitList.innerHTML=(!showLiq || hasGuard)?'':''; }
         else{
-          exitList.innerHTML=`<div class="text-xs text-slate-500 mb-2">최근 청산 상세</div>`+exits.slice(0,12).map(t=>{
+          exitList.innerHTML=`<div class="text-xs text-slate-500 mb-2">최근 청산 상세 · 펼치면 사유 전문</div>`+exits.slice(0,15).map(t=>{
             const pnl=Number(t.pnl_pct||0);
             const tone=t.result==='profit'?'text-teal-600 dark:text-teal-300':(t.result==='loss'?'text-rose-600 dark:text-rose-300':'text-slate-500');
             const pnlTxt=(pnl>=0?'+':'')+pnl.toFixed(2)+'%';
-            return `<div class="rounded-lg border border-slate-200 dark:border-slate-800 p-2">
-              <div class="flex justify-between gap-2"><strong>${escapeHtml(t.name||'-')}</strong><span class="tabular ${tone}">${escapeHtml(pnlTxt)}</span></div>
-              <div class="text-xs text-slate-500 tabular mt-0.5">${escapeHtml(t.exit_at||'-')} · ${escapeHtml(t.exit_category||'청산')}${t.exit_reason?` · ${escapeHtml(t.exit_reason)}`:''}</div>
-              <div class="text-xs mt-1 text-sky-700 dark:text-sky-300">→ ${escapeHtml(t.next_action||'')}</div>
-            </div>`;
+            const reasonFull=t.exit_reason_full||t.exit_reason||'';
+            const metaBits=[t.entry_strategy?`진입 ${t.entry_strategy}`:'',t.exit_strategy?`청산 ${t.exit_strategy}`:'',t.sector_name?`업종 ${t.sector_name}`:''].filter(Boolean).join(' · ');
+            const mm=[t.mfe_pct!=null?`MFE ${Number(t.mfe_pct)>=0?'+':''}${Number(t.mfe_pct).toFixed(2)}%`:'',t.mae_pct!=null?`MAE ${Number(t.mae_pct)>=0?'+':''}${Number(t.mae_pct).toFixed(2)}%`:''].filter(Boolean).join(' · ');
+            const px=[t.entry_price!=null?`진입 ${Number(t.entry_price).toLocaleString('ko-KR')}`:'',t.exit_price!=null?`청산 ${Number(t.exit_price).toLocaleString('ko-KR')}`:'',t.pnl_won!=null?`${Number(t.pnl_won).toLocaleString('ko-KR')}원`:''].filter(Boolean).join(' · ');
+            return `<details class="rounded-lg border border-slate-200 dark:border-slate-800 p-2">
+              <summary class="cursor-pointer flex justify-between gap-2 list-none"><strong>${escapeHtml(t.name||'-')}</strong><span class="tabular ${tone}">${escapeHtml(pnlTxt)}</span></summary>
+              <div class="text-xs text-slate-500 tabular mt-1">${escapeHtml(t.entry_at||'-')} → ${escapeHtml(t.exit_at||'-')} · 보유 ${escapeHtml(String(t.hold_days??'-'))}일</div>
+              <div class="text-xs font-medium mt-1">${escapeHtml(t.exit_category||'청산')}</div>
+              <pre class="mono-feed mt-1">${escapeHtml(reasonFull)}</pre>
+              ${t.entry_reason?`<div class="text-xs text-slate-500 mt-1">진입: ${escapeHtml(t.entry_reason)}</div>`:''}
+              ${metaBits?`<div class="text-xs text-slate-500 mt-1">${escapeHtml(metaBits)}</div>`:''}
+              ${mm?`<div class="text-xs tabular text-slate-500 mt-0.5">${escapeHtml(mm)}</div>`:''}
+              ${px?`<div class="text-xs tabular text-slate-500 mt-0.5">${escapeHtml(px)}</div>`:''}
+              <div class="text-xs mt-1.5 text-sky-700 dark:text-sky-300">→ ${escapeHtml(t.next_action||'')}</div>
+            </details>`;
+          }).join('');
+        }
+      }
+      const eventList=document.getElementById('guardEventList');
+      if(eventList){
+        if(!showGuard || !events.length){ eventList.innerHTML=''; }
+        else{
+          eventList.innerHTML=`<div class="text-xs text-slate-500 mb-2">가드·스킵 이벤트 상세</div>`+events.slice(0,20).map(ev=>{
+            const names=(ev.names||[]).filter(Boolean).map(n=>`<span class="ml-1 text-xs px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200">${escapeHtml(n)}</span>`).join('');
+            return `<details class="rounded-lg border border-slate-200 dark:border-slate-800 p-2">
+              <summary class="cursor-pointer flex justify-between gap-2 list-none"><span><span class="text-xs px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200">${escapeHtml(ev.category||'GUARD')}</span> <strong class="ml-1">${escapeHtml(ev.title||'-')}</strong>${names}</span><span class="text-xs text-slate-500 tabular">${escapeHtml((ev.ts||'').slice(0,16))}</span></summary>
+              <pre class="mono-feed mt-2">${escapeHtml(ev.body||'(본문 없음)')}</pre>
+            </details>`;
           }).join('');
         }
       }
@@ -1032,7 +1100,27 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     document.getElementById('briefDrawer').onclick=closeBrief;
     document.getElementById('guard30Btn').onclick=()=>{ analyticsDays=30; refreshAnalyticsDays(); savePrefs(); loadAnalytics(); };
     document.getElementById('scrollTopFab').onclick=()=>window.scrollTo({top:0,behavior:'smooth'});
-    window.addEventListener('scroll',()=>{ const y=window.scrollY||0; const st=document.getElementById('dashSticky'); st.classList.toggle('is-elevated', y>8); st.classList.toggle('hdr-compact', y>80); const fab=document.getElementById('scrollTopFab'); const show=activeTab==='overview'&&y>420; fab.classList.toggle('is-shown', show); fab.setAttribute('aria-hidden', show?'false':'true'); },{passive:true});
+    let hdrElevated=false, hdrCompact=false, hdrScrollRaf=0;
+    function paintHeaderScroll(){
+      hdrScrollRaf=0;
+      const y=window.scrollY||0;
+      const st=document.getElementById('dashSticky');
+      if(!st) return;
+      // hysteresis: avoid sticky height/class thrash near thresholds
+      if(!hdrElevated && y>16) hdrElevated=true;
+      else if(hdrElevated && y<6) hdrElevated=false;
+      if(!hdrCompact && y>120) hdrCompact=true;
+      else if(hdrCompact && y<70) hdrCompact=false;
+      st.classList.toggle('is-elevated', hdrElevated);
+      st.classList.toggle('hdr-compact', hdrCompact);
+      const fab=document.getElementById('scrollTopFab');
+      if(fab){
+        const show=activeTab==='overview'&&y>420;
+        fab.classList.toggle('is-shown', show);
+        fab.setAttribute('aria-hidden', show?'false':'true');
+      }
+    }
+    window.addEventListener('scroll',()=>{ if(hdrScrollRaf) return; hdrScrollRaf=requestAnimationFrame(paintHeaderScroll); },{passive:true});
     function toggleSseFromDot(){ const s=document.getElementById('sseToggle'); if(!s) return; s.checked=!s.checked; paintSseLabel(); connectSSE(); updateHealth(); savePrefs(); flash(s.checked?'SSE on':'SSE off'); }
     (document.getElementById('liveDot')||{}).onclick=e=>{ e.preventDefault(); e.stopPropagation(); toggleSseFromDot(); };
     (document.getElementById('liveDot')||{}).onkeydown=e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); toggleSseFromDot(); } };

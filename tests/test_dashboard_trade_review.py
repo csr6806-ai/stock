@@ -245,9 +245,16 @@ class TradeReviewSnapshotTest(unittest.TestCase):
 
         class _Trip:
             name = "청산종목"
+            entry_time = datetime(2026, 12, 16, 10, 0)
             exit_time = datetime(2026, 12, 17, 15, 0)
             exit_category = "자동 청산 · 1차 익절"
-            exit_reason = "1차 익절 · MFE 3.0"
+            exit_reason = "1차 익절 · MFE 3.0 · MAE -1.2 · 목표가 도달"
+            entry_reason = "돌파 매수"
+            entry_strategy = "watch_breakout"
+            exit_strategy = "auto_stop"
+            sector_name = "반도체"
+            mfe_pct = 3.0
+            mae_pct = -1.2
             pnl_pct = 2.4
             hold_days = 1.5
             pnl = 120000
@@ -292,11 +299,24 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertEqual(snap["mode_trip_counts"]["real"], 1)
         self.assertEqual(snap["mode_trip_counts"]["paper"], 0)
         self.assertTrue(snap.get("exit_details"))
-        self.assertEqual(snap["exit_details"][0]["name"], "청산종목")
-        self.assertEqual(snap["exit_details"][0]["result"], "profit")
-        self.assertIn("next_action", snap["exit_details"][0])
+        detail = snap["exit_details"][0]
+        self.assertEqual(detail["name"], "청산종목")
+        self.assertEqual(detail["result"], "profit")
+        self.assertIn("next_action", detail)
+        self.assertIn("목표가 도달", detail.get("exit_reason_full") or "")
+        self.assertEqual(detail.get("mfe_pct"), 3.0)
+        self.assertEqual(detail.get("mae_pct"), -1.2)
+        self.assertEqual(detail.get("sector_name"), "반도체")
         self.assertTrue(any(r.get("kind") == "liquidation" for r in snap.get("liquidation_reasons") or []))
         self.assertTrue(any(r.get("kind") == "guard" for r in snap.get("guard_skips") or []))
+        self.assertTrue(
+            any(
+                "R:R" in f"{r.get('reason') or ''} {r.get('sample_body') or ''}"
+                for r in snap.get("guard_skips") or []
+            )
+        )
+        self.assertTrue(snap.get("guard_events"))
+        self.assertIn("가드 차단", (snap["guard_events"][0].get("body") or ""))
         blob = json.dumps(snap, ensure_ascii=False)
         self.assertNotIn("005930", blob)
 
