@@ -153,6 +153,8 @@ export function DashboardClient() {
   const [overview, setOverview] = useState<Overview>({});
   const [positions, setPositions] = useState<Position[]>([]);
   const [posWarn, setPosWarn] = useState("");
+  const [posSort, setPosSort] = useState<"default" | "pnl_asc" | "pnl_desc">("pnl_asc");
+  const [posStatus, setPosStatus] = useState("");
   const [events, setEvents] = useState<EventRow[]>([]);
   const [eventsWarn, setEventsWarn] = useState("");
   const [eventsLoading, setEventsLoading] = useState(true);
@@ -221,6 +223,34 @@ export function DashboardClient() {
     const rows = analytics.daily_pnl || [];
     return rows.length ? rows[rows.length - 1].cum_pnl : null;
   }, [analytics.daily_pnl]);
+
+  const positionStatuses = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of positions) {
+      const s = String(p.status || "").trim();
+      if (s) set.add(s);
+    }
+    return Array.from(set).sort();
+  }, [positions]);
+
+  const visiblePositions = useMemo(() => {
+    let rows = positions.slice();
+    if (posStatus) {
+      rows = rows.filter((p) => String(p.status || "") === posStatus);
+    }
+    if (posSort === "pnl_asc" || posSort === "pnl_desc") {
+      const dir = posSort === "pnl_asc" ? 1 : -1;
+      rows.sort((a, b) => {
+        const av = a.pnl_pct;
+        const bv = b.pnl_pct;
+        if (av == null && bv == null) return 0;
+        if (av == null) return 1;
+        if (bv == null) return -1;
+        return (av - bv) * dir;
+      });
+    }
+    return rows.slice(0, 40);
+  }, [positions, posSort, posStatus]);
 
   const buy = review.buy || {};
   const sell = review.sell || {};
@@ -425,7 +455,50 @@ export function DashboardClient() {
 
             <div className="card">
               <h2 className="panel-title">감시 포지션 · 손절/익절</h2>
-              <table>
+              <div className="panel-tools pos-tools">
+                <button
+                  type="button"
+                  className="btn"
+                  style={{
+                    background: posSort.startsWith("pnl") ? "var(--accent)" : undefined,
+                    borderColor: posSort.startsWith("pnl") ? "transparent" : undefined,
+                  }}
+                  onClick={() =>
+                    setPosSort((s) =>
+                      s === "pnl_asc" ? "pnl_desc" : s === "pnl_desc" ? "default" : "pnl_asc",
+                    )
+                  }
+                >
+                  PnL{" "}
+                  {posSort === "pnl_asc" ? "↑손실" : posSort === "pnl_desc" ? "↓수익" : "정렬"}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{
+                    background: posStatus === "" ? "var(--accent)" : undefined,
+                    borderColor: posStatus === "" ? "transparent" : undefined,
+                  }}
+                  onClick={() => setPosStatus("")}
+                >
+                  전체
+                </button>
+                {positionStatuses.map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    className="btn"
+                    style={{
+                      background: posStatus === st ? "var(--accent)" : undefined,
+                      borderColor: posStatus === st ? "transparent" : undefined,
+                    }}
+                    onClick={() => setPosStatus(st)}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+              <table className="table-dense">
                 <thead>
                   <tr>
                     <th>종목명</th>
@@ -434,14 +507,16 @@ export function DashboardClient() {
                   </tr>
                 </thead>
                 <tbody>
-                  {positions.length === 0 ? (
+                  {visiblePositions.length === 0 ? (
                     <tr>
                       <td colSpan={3} className="muted">
-                        포지션 없음
+                        {positions.length === 0
+                          ? "포지션 없음"
+                          : "필터에 맞는 포지션 없음"}
                       </td>
                     </tr>
                   ) : (
-                    positions.slice(0, 40).map((p, i) => {
+                    visiblePositions.map((p, i) => {
                       const pnl = p.pnl_pct;
                       const cls = pnl == null ? "" : pnl >= 0 ? "up" : "down";
                       return (
@@ -451,7 +526,7 @@ export function DashboardClient() {
                             {pnl == null ? "-" : `${pnl.toFixed(2)}%`}
                           </td>
                           <td className="muted">
-                            stage {p.stage ?? 0} · {p.status || "-"}
+                            s{p.stage ?? 0} · {p.status || "-"}
                           </td>
                         </tr>
                       );

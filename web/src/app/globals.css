@@ -402,3 +402,18 @@ th {
     margin-left: 0;
   }
 }
+
+.pos-tools {
+  margin-bottom: 0.45rem;
+}
+
+.table-dense th,
+.table-dense td {
+  padding: 0.2rem 0.3rem;
+  font-size: 0.8125rem;
+  line-height: 1.25;
+}
+
+.table-dense th {
+  font-size: 0.75rem;
+}
