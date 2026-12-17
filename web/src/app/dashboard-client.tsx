@@ -40,6 +40,56 @@ type Analytics = {
   data_warning?: string;
 };
 
+type ReviewRecord = {
+  at?: string;
+  date?: string;
+  name?: string;
+  status?: string;
+  action?: string;
+  detail?: string;
+  chase_pct?: number | null;
+  effective_rr?: number | null;
+  qty?: number;
+  steps?: number;
+  close_vs_plan_pct?: number | null;
+  blocked_notional?: number;
+};
+
+type ReviewSide = {
+  total?: number;
+  amended?: number;
+  cancelled?: number;
+  filled?: number;
+  exhausted?: number;
+  cancelled_rr?: number;
+  cancelled_stale?: number;
+  cancelled_vwap?: number;
+  cancelled_safety?: number;
+  avg_chase_pct?: number | null;
+  avg_rr?: number | null;
+  blocked_notional?: number;
+  reordered?: number;
+  reorder_failed?: number;
+  session_end?: number;
+  executed?: number;
+  escalated_sell?: number;
+  invalidated_rebound?: number;
+  budget_deferred?: number;
+  records?: ReviewRecord[];
+};
+
+type Review = {
+  days?: number;
+  buy?: ReviewSide;
+  sell?: ReviewSide;
+  deferred?: ReviewSide;
+  summary_lines?: string[];
+  data_warning?: string;
+  as_of?: string;
+};
+
+type TabId = "overview" | "review" | "analytics";
+
 const CATS = [
   { id: "", label: "전체" },
   { id: "BUY", label: "매수" },
@@ -48,28 +98,77 @@ const CATS = [
   { id: "DEPLOY", label: "배포/오류" },
 ];
 
+const TABS: { id: TabId; label: string }[] = [
+  { id: "overview", label: "개요" },
+  { id: "review", label: "매수·매도 복기" },
+  { id: "analytics", label: "분석" },
+];
+
 const POLL_MS = 4000;
+
+const BUY_STATUS: Record<string, string> = {
+  amended: "정정",
+  cancelled: "가드취소",
+  cancelled_rr: "R:R 취소",
+  cancelled_stale: "노후화 취소",
+  cancelled_vwap: "VWAP 취소",
+  cancelled_safety: "VI/안전 취소",
+  filled: "체결",
+  exhausted: "한도초과",
+};
+
+const SELL_STATUS: Record<string, string> = {
+  filled: "체결",
+  reordered: "재주문",
+  reorder_failed: "재주문 실패",
+  exhausted: "한도초과",
+  session_end: "장종료",
+};
+
+const DEFER_STATUS: Record<string, string> = {
+  executed: "즉시실행",
+  escalated_sell: "긴급전환",
+  escalated_drop: "긴급전환",
+  invalidated_rebound: "반등무효",
+  budget_deferred: "예산보류",
+};
+
+function statusLabel(map: Record<string, string>, status?: string) {
+  if (!status) return "-";
+  return map[status] || status;
+}
+
+function statusTone(status?: string): string {
+  if (!status) return "";
+  if (/(fail|cancel|exhaust|escalat)/i.test(status)) return "tone-warn";
+  if (/(fill|amend|execut|reorder$)/i.test(status)) return "tone-ok";
+  if (/rebound|budget/i.test(status)) return "tone-info";
+  return "";
+}
 
 export function DashboardClient() {
   const router = useRouter();
+  const [tab, setTab] = useState<TabId>("overview");
   const [overview, setOverview] = useState<Overview>({});
   const [positions, setPositions] = useState<Position[]>([]);
   const [posWarn, setPosWarn] = useState("");
   const [events, setEvents] = useState<EventRow[]>([]);
   const [analytics, setAnalytics] = useState<Analytics>({});
+  const [review, setReview] = useState<Review>({});
   const [category, setCategory] = useState("");
   const [q, setQ] = useState("");
   const [error, setError] = useState("");
 
   const refresh = useCallback(async () => {
     try {
-      const [oRes, pRes, eRes, aRes] = await Promise.all([
+      const [oRes, pRes, eRes, aRes, rRes] = await Promise.all([
         fetch("/api/overview"),
         fetch("/api/positions"),
         fetch(`/api/events?limit=80&category=${encodeURIComponent(category)}&q=${encodeURIComponent(q)}`),
         fetch("/api/analytics?days=30"),
+        fetch("/api/review?days=7"),
       ]);
-      if ([oRes, pRes, eRes, aRes].some((r) => r.status === 401)) {
+      if ([oRes, pRes, eRes, aRes, rRes].some((r) => r.status === 401)) {
         router.replace("/login");
         return;
       }
@@ -77,11 +176,13 @@ export function DashboardClient() {
       const p = (await pRes.json()) as { positions?: Position[]; data_warning?: string };
       const e = (await eRes.json()) as { events?: EventRow[] };
       const a = (await aRes.json()) as Analytics;
+      const rv = (await rRes.json()) as Review;
       setOverview(o);
       setPositions(Array.isArray(p.positions) ? p.positions : []);
       setPosWarn(p.data_warning || "");
       setEvents(Array.isArray(e.events) ? e.events : []);
       setAnalytics(a);
+      setReview(rv);
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "refresh failed");
@@ -102,6 +203,12 @@ export function DashboardClient() {
     return rows.length ? rows[rows.length - 1].cum_pnl : null;
   }, [analytics.daily_pnl]);
 
+  const buy = review.buy || {};
+  const sell = review.sell || {};
+  const deferred = review.deferred || {};
+  const reviewTotal =
+    Number(buy.total || 0) + Number(sell.total || 0) + Number(deferred.total || 0);
+
   async function logout() {
     await fetch("/api/admin/logout", { method: "POST" });
     router.replace("/login");
@@ -109,24 +216,15 @@ export function DashboardClient() {
 
   return (
     <div className="shell">
-      <header
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          gap: "0.6rem",
-          alignItems: "center",
-          justifyContent: "space-between",
-          marginBottom: "1rem",
-        }}
-      >
-        <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-          <strong style={{ letterSpacing: "-0.02em" }}>ai-stock</strong>
+      <header className="dash-header">
+        <div className="dash-brand">
+          <strong className="brand-mark">ai-stock</strong>
           <span className="pill">{botLabel}</span>
           <span className="pill tabular">
             MEM {mem.mem_available_mb ?? "-"}/{mem.mem_total_mb ?? "-"} MB
           </span>
         </div>
-        <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+        <div className="dash-actions">
           <span className="muted tabular">{overview.as_of || "-"}</span>
           <span className="pill">polling {POLL_MS / 1000}s</span>
           <button className="btn" type="button" onClick={() => void logout()}>
@@ -135,158 +233,317 @@ export function DashboardClient() {
         </div>
       </header>
 
+      <nav className="tab-bar" aria-label="대시보드 섹션">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className={`tab-btn ${tab === t.id ? "active" : ""}`}
+            onClick={() => setTab(t.id)}
+          >
+            {t.label}
+            {t.id === "review" && reviewTotal > 0 ? (
+              <span className="tab-count">{reviewTotal}</span>
+            ) : null}
+          </button>
+        ))}
+      </nav>
+
       {error ? <p className="warn">{error}</p> : null}
       {overview.data_warning ? <p className="warn">{overview.data_warning}</p> : null}
 
-      <section className="kpi-grid" style={{ marginBottom: "0.9rem" }}>
-        <div className="card">
-          <div className="muted">스탑 감시</div>
-          <div className="tabular" style={{ fontSize: "1.6rem", fontWeight: 600 }}>
-            {overview.active_stop_count ?? 0}
-          </div>
-        </div>
-        <div className="card">
-          <div className="muted">오늘 매수 / 매도</div>
-          <div className="tabular" style={{ fontSize: "1.6rem", fontWeight: 600 }}>
-            {overview.buys_today ?? 0} / {overview.sells_today ?? 0}
-          </div>
-        </div>
-        <div className="card">
-          <div className="muted">가드 차단·스킵</div>
-          <div className="tabular" style={{ fontSize: "1.6rem", fontWeight: 600 }}>
-            {overview.guard_blocks_today ?? 0}
-          </div>
-        </div>
-        <div className="card">
-          <div className="muted">최근 브리핑</div>
-          <div style={{ fontSize: "0.95rem", marginTop: "0.35rem" }}>
-            {overview.latest_briefing || "-"}
-          </div>
-        </div>
-      </section>
+      {tab === "overview" ? (
+        <>
+          <section className="kpi-grid" style={{ marginBottom: "0.9rem" }}>
+            <div className="card kpi-card">
+              <div className="muted">스탑 감시</div>
+              <div className="kpi-value tabular">{overview.active_stop_count ?? 0}</div>
+            </div>
+            <div className="card kpi-card">
+              <div className="muted">오늘 매수 / 매도</div>
+              <div className="kpi-value tabular">
+                {overview.buys_today ?? 0} / {overview.sells_today ?? 0}
+              </div>
+            </div>
+            <div className="card kpi-card">
+              <div className="muted">가드 차단·스킵</div>
+              <div className="kpi-value tabular">{overview.guard_blocks_today ?? 0}</div>
+            </div>
+            <div className="card kpi-card">
+              <div className="muted">최근 브리핑</div>
+              <div className="kpi-brief">{overview.latest_briefing || "-"}</div>
+            </div>
+          </section>
 
-      <section className="grid-2" style={{ marginBottom: "0.9rem" }}>
-        <div className="card">
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginBottom: "0.7rem" }}>
-            {CATS.map((c) => (
-              <button
-                key={c.id || "all"}
-                type="button"
-                className="btn"
-                style={{
-                  background: category === c.id ? "var(--accent)" : undefined,
-                  borderColor: category === c.id ? "transparent" : undefined,
-                }}
-                onClick={() => setCategory(c.id)}
-              >
-                {c.label}
-              </button>
-            ))}
-            <input
-              style={{ width: 160, marginLeft: "auto" }}
-              placeholder="종목명 검색"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-            />
-          </div>
-          <div className="feed">
-            {events.length === 0 ? (
-              <p className="muted">이벤트 없음 (워커 sync 후 표시)</p>
-            ) : (
-              events.map((ev, i) => (
-                <div key={`${ev.ts}-${i}`} className={`feed-item ${ev.category || ""}`}>
-                  <div className="muted tabular">
-                    {(ev.ts || "").slice(0, 19)} · {ev.category || "-"}
-                  </div>
-                  <div style={{ fontWeight: 600 }}>{ev.title || "(제목 없음)"}</div>
-                  {ev.body ? (
-                    <pre
-                      className="muted"
-                      style={{
-                        whiteSpace: "pre-wrap",
-                        margin: "0.2rem 0 0",
-                        fontFamily: "ui-monospace, Menlo, monospace",
-                        fontSize: 12,
-                      }}
-                    >
-                      {ev.body.slice(0, 400)}
-                    </pre>
-                  ) : null}
-                </div>
-              ))
-            )}
-          </div>
-        </div>
+          <section className="grid-2" style={{ marginBottom: "0.9rem" }}>
+            <div className="card">
+              <div className="panel-tools">
+                {CATS.map((c) => (
+                  <button
+                    key={c.id || "all"}
+                    type="button"
+                    className="btn"
+                    style={{
+                      background: category === c.id ? "var(--accent)" : undefined,
+                      borderColor: category === c.id ? "transparent" : undefined,
+                    }}
+                    onClick={() => setCategory(c.id)}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+                <input
+                  className="search-input"
+                  placeholder="종목명 검색"
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                />
+              </div>
+              <div className="feed">
+                {events.length === 0 ? (
+                  <p className="muted">이벤트 없음 (워커 sync 후 표시)</p>
+                ) : (
+                  events.map((ev, i) => (
+                    <div key={`${ev.ts}-${i}`} className={`feed-item ${ev.category || ""}`}>
+                      <div className="muted tabular">
+                        {(ev.ts || "").slice(0, 19)} · {ev.category || "-"}
+                      </div>
+                      <div style={{ fontWeight: 600 }}>{ev.title || "(제목 없음)"}</div>
+                      {ev.body ? (
+                        <pre className="feed-body muted">{ev.body.slice(0, 400)}</pre>
+                      ) : null}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
 
-        <div className="card">
-          <h2 style={{ margin: "0 0 0.6rem", fontSize: "0.95rem" }}>감시 포지션 · 손절/익절</h2>
-          <table>
-            <thead>
-              <tr>
-                <th>종목명</th>
-                <th>PnL%</th>
-                <th>구간</th>
-              </tr>
-            </thead>
-            <tbody>
-              {positions.length === 0 ? (
-                <tr>
-                  <td colSpan={3} className="muted">
-                    포지션 없음
-                  </td>
-                </tr>
-              ) : (
-                positions.slice(0, 40).map((p, i) => {
-                  const pnl = p.pnl_pct;
-                  const cls =
-                    pnl == null ? "" : pnl >= 0 ? "up" : "down";
-                  return (
-                    <tr key={`${p.name}-${i}`}>
-                      <td>{p.name || "-"}</td>
-                      <td className={`tabular ${cls}`}>
-                        {pnl == null ? "-" : `${pnl.toFixed(2)}%`}
-                      </td>
-                      <td className="muted">
-                        stage {p.stage ?? 0} · {p.status || "-"}
+            <div className="card">
+              <h2 className="panel-title">감시 포지션 · 손절/익절</h2>
+              <table>
+                <thead>
+                  <tr>
+                    <th>종목명</th>
+                    <th>PnL%</th>
+                    <th>구간</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {positions.length === 0 ? (
+                    <tr>
+                      <td colSpan={3} className="muted">
+                        포지션 없음
                       </td>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-          {posWarn ? <p className="warn">{posWarn}</p> : null}
-        </div>
-      </section>
+                  ) : (
+                    positions.slice(0, 40).map((p, i) => {
+                      const pnl = p.pnl_pct;
+                      const cls = pnl == null ? "" : pnl >= 0 ? "up" : "down";
+                      return (
+                        <tr key={`${p.name}-${i}`}>
+                          <td>{p.name || "-"}</td>
+                          <td className={`tabular ${cls}`}>
+                            {pnl == null ? "-" : `${pnl.toFixed(2)}%`}
+                          </td>
+                          <td className="muted">
+                            stage {p.stage ?? 0} · {p.status || "-"}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+              {posWarn ? <p className="warn">{posWarn}</p> : null}
+            </div>
+          </section>
+        </>
+      ) : null}
 
-      <section className="grid-2">
-        <div className="card">
-          <h2 style={{ margin: "0 0 0.5rem", fontSize: "0.95rem" }}>분석 요약 (30일)</h2>
-          <p className="muted tabular">
-            트립 {analytics.n_trips ?? 0} · 승률{" "}
-            {analytics.win_rate == null ? "-" : `${Number(analytics.win_rate).toFixed(1)}%`} · 누적{" "}
-            {latestCum == null ? "-" : latestCum.toLocaleString()}
-          </p>
-          <ul className="muted" style={{ margin: "0.5rem 0 0", paddingLeft: "1.1rem" }}>
-            {(analytics.daily_pnl || []).slice(-8).map((d) => (
-              <li key={d.date} className="tabular">
-                {d.date}: {d.pnl.toLocaleString()} (누적 {d.cum_pnl.toLocaleString()})
-              </li>
-            ))}
-          </ul>
-          {analytics.data_warning ? <p className="warn">{analytics.data_warning}</p> : null}
-        </div>
-        <div className="card">
-          <h2 style={{ margin: "0 0 0.5rem", fontSize: "0.95rem" }}>청산·가드 사유</h2>
-          <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
-            {(analytics.guard_reasons || []).slice(0, 10).map((g) => (
-              <li key={g.reason} className="muted">
-                {g.reason} · {g.count}
-              </li>
-            ))}
-          </ul>
-        </div>
-      </section>
+      {tab === "review" ? (
+        <section className="review-stack">
+          <div className="review-intro card">
+            <h2 className="panel-title">매수·매도 복기 ({review.days ?? 7}일)</h2>
+            <p className="muted" style={{ margin: "0.25rem 0 0" }}>
+              추격정정 · 미체결 재주문 · 유예매도 판정을 한 화면에서 사후 검증합니다.
+            </p>
+            {review.data_warning ? <p className="warn">{review.data_warning}</p> : null}
+          </div>
+
+          <div className="kpi-grid review-kpis">
+            <div className="card kpi-card">
+              <div className="muted">매수 추격</div>
+              <div className="kpi-value tabular">{buy.total ?? 0}</div>
+              <div className="muted review-sub">
+                정정 {buy.amended ?? 0} · 가드취소 {buy.cancelled ?? 0} · 체결 {buy.filled ?? 0}
+              </div>
+            </div>
+            <div className="card kpi-card">
+              <div className="muted">매도 재주문</div>
+              <div className="kpi-value tabular">{sell.total ?? 0}</div>
+              <div className="muted review-sub">
+                재주문 {sell.reordered ?? 0} · 실패 {sell.reorder_failed ?? 0} · 체결{" "}
+                {sell.filled ?? 0}
+              </div>
+            </div>
+            <div className="card kpi-card">
+              <div className="muted">유예매도</div>
+              <div className="kpi-value tabular">{deferred.total ?? 0}</div>
+              <div className="muted review-sub">
+                긴급 {deferred.escalated_sell ?? 0} · 반등무효{" "}
+                {deferred.invalidated_rebound ?? 0} · 예산보류 {deferred.budget_deferred ?? 0}
+              </div>
+            </div>
+            <div className="card kpi-card">
+              <div className="muted">추격 평균</div>
+              <div className="kpi-value tabular" style={{ fontSize: "1.25rem" }}>
+                {buy.avg_chase_pct == null ? "-" : `${Number(buy.avg_chase_pct).toFixed(2)}%`}
+              </div>
+              <div className="muted review-sub">
+                평균 R:R {buy.avg_rr == null ? "-" : Number(buy.avg_rr).toFixed(2)}
+              </div>
+            </div>
+          </div>
+
+          {(review.summary_lines || []).length > 0 ? (
+            <div className="card">
+              <h2 className="panel-title">브리핑 요약</h2>
+              <pre className="summary-block">{(review.summary_lines || []).join("\n")}</pre>
+            </div>
+          ) : null}
+
+          <div className="grid-2">
+            <div className="card">
+              <h2 className="panel-title">매수 추격 판정</h2>
+              {(buy.cancelled ?? 0) > 0 ? (
+                <p className="muted review-sub">
+                  가드취소 상세: R:R {buy.cancelled_rr ?? 0} · 노후화 {buy.cancelled_stale ?? 0} ·
+                  VWAP {buy.cancelled_vwap ?? 0} · VI {buy.cancelled_safety ?? 0}
+                </p>
+              ) : null}
+              <ReviewTable
+                rows={buy.records || []}
+                empty="매수 followup 없음"
+                statusMap={BUY_STATUS}
+                extra={(r) =>
+                  r.chase_pct == null
+                    ? r.detail || ""
+                    : `추격 ${Number(r.chase_pct).toFixed(2)}%${
+                        r.effective_rr != null ? ` · R:R ${Number(r.effective_rr).toFixed(2)}` : ""
+                      }`
+                }
+              />
+            </div>
+            <div className="card">
+              <h2 className="panel-title">매도 재주문 판정</h2>
+              <ReviewTable
+                rows={sell.records || []}
+                empty="매도 followup 없음"
+                statusMap={SELL_STATUS}
+                extra={(r) =>
+                  [r.qty ? `${r.qty}주` : "", r.steps ? `${r.steps}회` : "", r.detail || ""]
+                    .filter(Boolean)
+                    .join(" · ")
+                }
+              />
+            </div>
+          </div>
+
+          <div className="card">
+            <h2 className="panel-title">유예매도 판정</h2>
+            <ReviewTable
+              rows={deferred.records || []}
+              empty="유예매도 이벤트 없음"
+              statusMap={DEFER_STATUS}
+              extra={(r) =>
+                r.close_vs_plan_pct == null
+                  ? r.detail || ""
+                  : `계획가 대비 ${Number(r.close_vs_plan_pct) >= 0 ? "+" : ""}${Number(
+                      r.close_vs_plan_pct,
+                    ).toFixed(2)}%`
+              }
+            />
+          </div>
+        </section>
+      ) : null}
+
+      {tab === "analytics" ? (
+        <section className="grid-2">
+          <div className="card">
+            <h2 className="panel-title">분석 요약 (30일)</h2>
+            <p className="muted tabular">
+              트립 {analytics.n_trips ?? 0} · 승률{" "}
+              {analytics.win_rate == null ? "-" : `${Number(analytics.win_rate).toFixed(1)}%`} ·
+              누적 {latestCum == null ? "-" : latestCum.toLocaleString()}
+            </p>
+            <ul className="muted" style={{ margin: "0.5rem 0 0", paddingLeft: "1.1rem" }}>
+              {(analytics.daily_pnl || []).slice(-8).map((d) => (
+                <li key={d.date} className="tabular">
+                  {d.date}: {d.pnl.toLocaleString()} (누적 {d.cum_pnl.toLocaleString()})
+                </li>
+              ))}
+            </ul>
+            {analytics.data_warning ? <p className="warn">{analytics.data_warning}</p> : null}
+          </div>
+          <div className="card">
+            <h2 className="panel-title">청산·가드 사유</h2>
+            <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
+              {(analytics.guard_reasons || []).slice(0, 10).map((g) => (
+                <li key={g.reason} className="muted">
+                  {g.reason} · {g.count}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      ) : null}
     </div>
+  );
+}
+
+function ReviewTable({
+  rows,
+  empty,
+  statusMap,
+  extra,
+}: {
+  rows: ReviewRecord[];
+  empty: string;
+  statusMap: Record<string, string>;
+  extra: (r: ReviewRecord) => string;
+}) {
+  return (
+    <table>
+      <thead>
+        <tr>
+          <th>시각</th>
+          <th>종목</th>
+          <th>판정</th>
+          <th>상세</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.length === 0 ? (
+          <tr>
+            <td colSpan={4} className="muted">
+              {empty}
+            </td>
+          </tr>
+        ) : (
+          rows.slice(0, 20).map((r, i) => (
+            <tr key={`${r.at}-${r.name}-${i}`}>
+              <td className="muted tabular">{(r.at || r.date || "-").slice(0, 16)}</td>
+              <td>{r.name || "-"}</td>
+              <td>
+                <span className={`status-chip ${statusTone(r.status)}`}>
+                  {statusLabel(statusMap, r.status)}
+                </span>
+              </td>
+              <td className="muted">{extra(r) || "-"}</td>
+            </tr>
+          ))
+        )}
+      </tbody>
+    </table>
   );
 }

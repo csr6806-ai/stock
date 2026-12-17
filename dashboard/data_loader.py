@@ -412,3 +412,94 @@ def load_analytics(*, days: int = 30) -> dict:
             "as_of": datetime.now(_KST).isoformat(timespec="seconds"),
         }
     )
+
+
+def _slim_review_row(row: dict, *, keep: tuple[str, ...]) -> dict:
+    """대시보드용 — 종목코드·시크릿 제외, 표시 필드만."""
+    out: dict[str, Any] = {}
+    for key in keep:
+        if key in row and key not in ("code", "stk_cd", "ticker"):
+            out[key] = row.get(key)
+    # 종목명은 name 우선
+    name = row.get("name") or row.get("stk_nm") or ""
+    if name:
+        out["name"] = str(name)
+    return out
+
+
+def load_trade_review(*, days: int = 7) -> dict:
+    """매수 추격·매도 재주문·유예매도 복기 스냅샷 (웹 대시보드용)."""
+    days = max(1, min(int(days or 7), 30))
+    warnings: list[str] = []
+    buy: dict[str, Any] = {}
+    sell: dict[str, Any] = {}
+    deferred: dict[str, Any] = {}
+    lines: list[str] = []
+
+    try:
+        from trading.trade_review import (
+            format_deferred_sell_review_block,
+            format_followup_review_block,
+            summarize_buy_followup_outcomes,
+            summarize_deferred_sell_outcomes,
+            summarize_sell_followup_outcomes,
+        )
+
+        buy_raw = summarize_buy_followup_outcomes(days=days)
+        sell_raw = summarize_sell_followup_outcomes(days=days)
+        deferred_raw = summarize_deferred_sell_outcomes(days=days)
+
+        buy_keep = (
+            "at",
+            "date",
+            "status",
+            "action",
+            "name",
+            "chase_pct",
+            "effective_rr",
+            "detail",
+            "blocked_notional",
+        )
+        sell_keep = ("at", "date", "status", "action", "name", "qty", "steps", "detail")
+        defer_keep = (
+            "at",
+            "date",
+            "status",
+            "name",
+            "close_vs_plan_pct",
+            "plan_ref_price",
+            "close_price",
+            "detail",
+        )
+
+        def _pack(summary: dict, keep: tuple[str, ...], limit: int = 25) -> dict:
+            records = [
+                _slim_review_row(r, keep=keep)
+                for r in (summary.get("records") or [])
+                if isinstance(r, dict)
+            ]
+            out = {k: v for k, v in summary.items() if k != "records"}
+            out["records"] = list(reversed(records[-limit:]))
+            return out
+
+        buy = _pack(buy_raw, buy_keep)
+        sell = _pack(sell_raw, sell_keep)
+        deferred = _pack(deferred_raw, defer_keep)
+
+        lines = format_followup_review_block(
+            days=days, buy_summary=buy_raw, sell_summary=sell_raw
+        ) + format_deferred_sell_review_block(deferred_raw, days=days)
+    except Exception as exc:
+        warnings.append(f"trade_review:{type(exc).__name__}")
+
+    return scrub_secrets(
+        {
+            "days": days,
+            "buy": buy,
+            "sell": sell,
+            "deferred": deferred,
+            "summary_lines": lines,
+            "data_warning": "; ".join(warnings) if warnings else "",
+            "as_of": datetime.now(_KST).isoformat(timespec="seconds"),
+        }
+    )

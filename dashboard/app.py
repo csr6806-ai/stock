@@ -174,3 +174,11 @@ def api_analytics(request: Request, days: int = 30) -> Response:
     if not isinstance(user, str):
         return user
     return JSONResponse(loader.load_analytics(days=days))
+
+
+@app.get("/api/review")
+def api_review(request: Request, days: int = 7) -> Response:
+    user = _require_user(request)
+    if not isinstance(user, str):
+        return user
+    return JSONResponse(loader.load_trade_review(days=days))

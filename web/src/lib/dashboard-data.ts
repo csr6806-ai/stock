@@ -44,6 +44,18 @@ function emptyAnalytics(days: number): Json {
   };
 }
 
+function emptyReview(days: number): Json {
+  return {
+    days,
+    buy: { total: 0, records: [] },
+    sell: { total: 0, records: [] },
+    deferred: { total: 0, records: [] },
+    summary_lines: [],
+    data_warning: "supabase:review 스냅샷 없음",
+    as_of: new Date().toISOString(),
+  };
+}
+
 export async function fetchOverview(): Promise<Json> {
   const sb = getSupabaseAdmin();
   if (!sb) return { ...emptyOverview(), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
@@ -100,6 +112,29 @@ export async function fetchAnalytics(days = 30): Promise<Json> {
     return {
       ...emptyAnalytics(days),
       data_warning: error?.message || "analytics 스냅샷 없음",
+    };
+  }
+  const payload = data.payload as Json;
+  return {
+    ...payload,
+    days: payload.days ?? days,
+    data_warning: data.data_warning || payload.data_warning || "",
+    as_of: data.as_of || payload.as_of,
+  };
+}
+
+export async function fetchReview(days = 7): Promise<Json> {
+  const sb = getSupabaseAdmin();
+  if (!sb) return { ...emptyReview(days), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
+  const { data, error } = await sb
+    .from("dashboard_snapshots")
+    .select("payload, data_warning, as_of")
+    .eq("key", "review")
+    .maybeSingle();
+  if (error || !data?.payload) {
+    return {
+      ...emptyReview(days),
+      data_warning: error?.message || "review 스냅샷 없음 — 워커 sync 필요",
     };
   }
   const payload = data.payload as Json;
