@@ -14,7 +14,7 @@
     <form method="post" action="/login" class="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-4">
       <div>
         <h1 class="text-xl font-semibold tracking-tight">ai-stock</h1>
-        <p class="text-sm text-teal-600 dark:text-teal-300 mt-1 tabular" aria-label="대시보드 UI 버전">{{ ui_version_label }}</p>
+        <span class="inline-block mt-2 text-xs px-2 py-0.5 rounded-full border border-teal-500/40 text-teal-700 dark:text-teal-300 tabular" title="대시보드 UI 버전" aria-label="대시보드 UI 버전">{{ ui_version_label }}</span>
         <p class="text-sm text-slate-500 mt-1">읽기 전용 매매 모니터링</p>
       </div>
       {% if not configured %}
