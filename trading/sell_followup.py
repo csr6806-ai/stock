@@ -1,6 +1,7 @@
 """시장가/최유리 매도 미체결 감시 → 취소 후 체결 우선 재주문.
 
-매수 buy_followup 과 달리 매도는 '청산'이 목적이라 추격 상한보다 체결을 우선한다.
+매수 buy_followup 과 달리 매도는 '청산'이 목적이라 재주문 횟수 한도로 중단하지 않는다.
+체결·소멸 또는 장 종료까지 재추격한다 (거래정지·블랙리스트는 예외적으로 중단·주문 유지).
 정규장에서 시장가(trde_tp=3)가 VI·얇은 호가·거래소 편중으로 남는 경우를 겨냥한다.
 """
 
@@ -176,26 +177,46 @@ def _place_aggressive_sell(host: str, stk_cd: str, qty: int, *, strategy: str) -
     return _norm_ord(str(result.get("ord_no") or ""))
 
 
+def _chase_stop_reason(stk_cd: str) -> str | None:
+    """거래정지·블랙리스트면 재주문을 멈춰 무의미한 취취·재접수를 막는다."""
+    try:
+        from utils.stock_blacklist import is_blacklisted, is_weight_excluded
+
+        if is_blacklisted(stk_cd) or is_weight_excluded(stk_cd):
+            return "거래정지·블랙리스트"
+    except Exception:
+        return None
+    return None
+
+
 def _run_job(job: SellFollowupJob) -> None:
+    """체결·소멸 또는 장 종료까지 재추격. max_steps 로 중단하지 않는다(한도 초과 없음).
+
+    max_steps 는 알림·대기 간격만 조절하는 소프트 구간이다.
+    """
     from utils.order_session import current_session
 
     cfg = get_sell_followup_settings()
     if not cfg.get("enabled", True):
         return
-    sec = float(cfg.get("timeout_sec", 20) or 20)
-    max_steps = int(cfg.get("max_steps", 5) or 5)
+    base_sec = float(cfg.get("timeout_sec", 5) or 5)
+    soft_steps = int(cfg.get("max_steps", 8) or 8)  # 소프트: 알림/대기 스트레치
     label = f"{job.stk_nm or job.stk_cd}({job.stk_cd})"
     key = f"{_norm_ord(job.ord_no)}:{_norm_stk(job.stk_cd)}"
 
     steps = 0
     cancel_gap = float(cfg.get("cancel_gap_sec", 0.15) or 0.15)
-    while steps < max_steps:
-        # 첫 확인은 짧게, 이후는 timeout_sec (기본 5초)
-        time.sleep(max(1.0, 2.0 if steps == 0 else sec))
+    while True:
+        # 첫 확인은 짧게, soft 구간 이후에는 대기 늘림(한도 중단 없음)
+        wait = 2.0 if steps == 0 else base_sec
+        if soft_steps > 0 and steps >= soft_steps:
+            wait = max(wait, base_sec * 2.0)
+        time.sleep(max(1.0, wait))
         cfg = get_sell_followup_settings()
         if not cfg.get("enabled", True):
             return
-        sec = float(cfg.get("timeout_sec", 5) or 5)
+        base_sec = float(cfg.get("timeout_sec", 5) or 5)
+        soft_steps = int(cfg.get("max_steps", 8) or 8)
         cancel_gap = float(cfg.get("cancel_gap_sec", 0.15) or 0.15)
 
         session = current_session()
@@ -210,9 +231,27 @@ def _run_job(job: SellFollowupJob) -> None:
                 detail=f"#{job.ord_no} 장종료 감시종료",
             )
             _notify(f"{label} #{job.ord_no} 장 종료 — 미체결 매도 감시 종료 (주문 유지)")
+            with _tracked_lock:
+                _tracked_ord.discard(key)
             return
         if not session.continuous:
             continue
+
+        stop = _chase_stop_reason(job.stk_cd)
+        if stop:
+            record_sell_followup_outcome(
+                status="halt_stop",
+                code=job.stk_cd,
+                name=job.stk_nm,
+                action="HALT_STOP",
+                qty=job.ord_qty,
+                steps=steps,
+                detail=f"#{job.ord_no} {stop} — 재주문 중단(주문 유지)",
+            )
+            _notify(f"{label} #{job.ord_no} {stop} — 재주문 중단 (주문 유지)")
+            with _tracked_lock:
+                _tracked_ord.discard(key)
+            return
 
         rows = _fetch_oso(job.host)
         row = _find_row(rows, job.ord_no, job.stk_cd)
@@ -274,25 +313,18 @@ def _run_job(job: SellFollowupJob) -> None:
             steps=steps,
             detail=f"#{job.ord_no}→#{new_no} 체결우선 재주문",
         )
-        _notify(
-            f"{label} {sec:.0f}초 미체결 → 취소 후 체결우선 재주문 #{new_no} ({remain}주, {steps}/{max_steps})"
-        )
+        # soft 구간 이후에는 알림 빈도 축소 (매 soft_steps 번째만)
+        notify = soft_steps <= 0 or steps <= soft_steps or (steps % soft_steps == 0)
+        if notify:
+            _notify(
+                f"{label} {base_sec:.0f}초 미체결 → 취소 후 체결우선 재주문 "
+                f"#{new_no} ({remain}주, {steps}회)"
+            )
         job.ord_no = new_no
         job.ord_qty = remain
         key = f"{new_no}:{_norm_stk(job.stk_cd)}"
         with _tracked_lock:
             _tracked_ord.add(key)
-
-    record_sell_followup_outcome(
-        status="exhausted",
-        code=job.stk_cd,
-        name=job.stk_nm,
-        action="MAX_STEPS",
-        qty=job.ord_qty,
-        steps=max_steps,
-        detail=f"재주문 한도 초과 #{job.ord_no}",
-    )
-    _notify(f"{label} 미체결 재주문 한도({max_steps}) 초과 — 남은 주문 #{job.ord_no} 확인")
 
 
 def schedule_sell_followup(job: SellFollowupJob) -> None:
