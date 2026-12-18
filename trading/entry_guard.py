@@ -13,8 +13,8 @@
   RSI(14)      눌림목 40~65 · 추세 50~72 · 공통 75 미만 (일봉)
   MACD         눌림목 히스토그램 전일 이상 · 추세 히스토그램 > 0 (12,26,9 일봉)
   추격 금지    당일 +8% 미만 · 시초가 갭 +4%↑ 이면 10:00 이후 시가 위에서만
-  계획 정합    현재가 ≤ 추천 진입가 × 1.02 · 목표가 > 현재가 · 손익비 ≥ min_rr
-                자동·진입가 이하인데 직전저항 목표로 RR 붕괴 시 ATR/하한RR 목표가 재산출 후 ½ soft
+  계획 정합    수동: 현재가 ≤ 추천 진입가 × 1.02 · 목표가 > 현재가 · 손익비 ≥ min_rr
+                자동: 계획 진입가·RR 필터는 **차단하지 않음** — 표시·½ soft만 (SKIP 삭제)
   (업종 분산은 trading/portfolio_risk 가 맡는다 — 섹터 Hard 기각 · Soft 배정액 축소)
   장 초반      10:30 전 당일 신규 진입 3종목까지
   재진입       손실 매도 후 2영업일 동안 재매수 금지
@@ -24,12 +24,11 @@
   신용비율     ka10013 잔고율(remn_rt) 과열 — 반대매매 급락 방어 (없으면 ka10001 crd_rt 보조)
 
 결과: pass(전부 통과) / skip(자동 경로에서 **심각** 실패만) / warn(수동 매수 — 경고 후 y/n 확인).
-자동 경로(`auto_soften`): 거래량·체결강도·VWAP·RSI·MACD·완만 추격·손익비 근접 미달·재무 soft·적자 ROE·신용 soft 등은 ½배정 통과.
+자동 경로(`auto_soften`): 거래량·체결강도·VWAP·RSI·MACD·완만 추격·손익비 근접 미달·재무 soft·적자 ROE·신용 soft·
+계획 진입가/RR 미달 등은 ½배정 통과.
 심각 차단: 시간·Panic·Bear 한도·호가 스프레드·장 초반 한도·실손실 재진입·상한가·
-계획 실현불가(목표가≤현재가·상한가 초과)·추격 중 RR 붕괴·당일 급등 chase_hard_pct 이상·
-자본잠식(PBR<0)·초소형주·신용과열(≥hard_credit_ratio_pct).
-ATR 목표폭 소폭 초과(기본 ≤+3%p, 또는 ≤+10%p 이면서 실질RR≥min_rr)는 자동 경로에서 ½배정 soft
-(그 이상은 하드 차단 유지). 목표가≤현재가·상한가 초과는 soft 불가.
+당일 급등 chase_hard_pct 이상·자본잠식(PBR<0)·초소형주·신용과열(≥hard_credit_ratio_pct).
+(자동에서 계획 실현불가·RR 붕괴는 더 이상 SKIP 하지 않음 — ½ soft 표시만)
 조회는 됐지만 필드가 빈 항목(모의투자 체결강도·호가·재무 미제공 등)은 '확인 불가'로 표시만 하고 통과시킨다.
 분봉·체결강도·호가·재무/신용 조회 실패는 자동 경로에서 fail-open.
 """
@@ -807,6 +806,28 @@ def _plan_detail(
     return " · ".join(bits)
 
 
+def _plan_auto_release(
+    detail: str,
+    report: RRLevelReport,
+    *,
+    note: str = "계획차단해제(½)",
+    tag: str = "NEAR_MISS_RR",
+) -> GuardCheck:
+    """자동 경로: 계획 진입가·RR 필터는 SKIP 하지 않고 ½ soft 표시만."""
+    report.verdict = "soft"
+    if not (report.summary or "").strip():
+        report.summary = "계획 진입 필터 차단 해제 → ½배정"
+    return GuardCheck(
+        "plan",
+        "계획",
+        True,
+        f"{detail} · {note}",
+        soft=True,
+        rr_report=report,
+        tag=tag,
+    )
+
+
 def check_plan(
     plan: dict | None,
     price: int,
@@ -818,7 +839,15 @@ def check_plan(
     name: str = "",
     auto: bool = False,
 ) -> GuardCheck:
+    auto_soften = bool(auto) and bool(cfg.get("auto_soften", True))
     if not plan or not plan.get("stop") or not plan.get("target"):
+        if auto_soften:
+            report = RRLevelReport()
+            report.verdict = "soft"
+            report.summary = "매매 계획 없음 — 계획 필터 차단 해제"
+            return _plan_auto_release(
+                "매매 계획 산출 불가", report, note="계획차단해제(½)", tag="NEAR_MISS_RR"
+            )
         return GuardCheck("plan", "계획", None, "매매 계획 산출 불가", hard=True, severe=True)
     entry, stop, target = float(plan.get("entry") or price), float(plan["stop"]), float(plan["target"])
     prem_cap = float(cfg.get("plan_max_premium_pct", 2.0))
@@ -855,15 +884,13 @@ def check_plan(
         rr_hard = max(0.0, float(cfg.get("rr_hard_min", 0.8)))
     except (TypeError, ValueError):
         rr_hard = 0.8
-    auto_soften = bool(auto) and bool(cfg.get("auto_soften", True))
 
     if base_ok:
         report.verdict = "pass"
         report.summary = f"실질 손익비 {report.net_rr:.2f} ≥ {min_rr:g} · 실현 가능성 충족"
         return GuardCheck("plan", "계획", True, detail, rr_report=report)
 
-    # 자동 + 진입가 이하 + RR 붕괴: ATR 실현성 실패보다 먼저 목표가 재산출 시도.
-    # (ATR 미산출·저ATR에서도 비용보정 하한 RR 목표로 ½ soft — 디앤디파마텍 실질RR 0.5 SKIP 방지)
+    # 자동 + 진입가 이하 + RR 붕괴: 목표가 재산출 후 ½ soft (가능하면 목표 갱신)
     if auto_soften and prem_ok and price <= entry and report.net_rr < rr_hard:
         new_tgt = _plan_rebuild_target(
             price, stop, atr_pct=atr_use, cfg=cfg, min_rr_needed=rr_hard
@@ -916,7 +943,6 @@ def check_plan(
 
     # 실현 가능성 실패
     if not report.feasible:
-        # ATR 목표폭만 소폭 초과 + 자동 경로 → ½배정 soft (방향·상한 실패는 계속 하드)
         atr_soft = (
             auto_soften
             and prem_ok
@@ -942,6 +968,8 @@ def check_plan(
             )
         report.verdict = "block"
         report.summary = report.feasible_note or "실현 가능성 미충족"
+        if auto_soften:
+            return _plan_auto_release(detail, report)
         return GuardCheck("plan", "계획", False, detail, rr_report=report, severe=True)
 
     # 자동: 실현 가능하고 실질RR 이 하한 이상이면 ½ 통과
@@ -957,12 +985,15 @@ def check_plan(
             rr_report=report,
             tag="NEAR_MISS_RR",
         )
-    if auto_soften and report.net_rr < rr_hard:
-        report.verdict = "block"
-        report.summary = f"실질 손익비 {report.net_rr:.2f} < 하한 {rr_hard:g} (목표가 임박·손익비 붕괴)"
-        return GuardCheck("plan", "계획", False, detail, rr_report=report, severe=True)
+    # 자동: RR/진입가 필터는 더 이상 SKIP 하지 않음 — 표시 + ½ soft
+    if auto_soften:
+        report.verdict = "soft"
+        report.summary = (
+            f"실질 손익비 {report.net_rr:.2f} · 계획 필터 차단 해제 → ½배정"
+        )
+        return _plan_auto_release(detail, report)
 
-    # rr_strict 또는 프리미엄 실패 → 즉시 차단 (near_miss 없음)
+    # rr_strict 또는 프리미엄 실패 → 즉시 차단 (near_miss 없음) — 수동만
     if rr_strict or not prem_ok:
         report.verdict = "block"
         if report.max_entry_for_rr and price > report.max_entry_for_rr:

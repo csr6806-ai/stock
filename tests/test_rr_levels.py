@@ -121,13 +121,14 @@ class CheckPlanStrictTest(unittest.TestCase):
         self.assertEqual(chk.tag, "NEAR_MISS_ATR")
         self.assertIn("ATR", chk.detail)
 
-    def test_atr_hard_overshoot_still_blocks_auto(self) -> None:
-        """ATR 상한 대비 +10%p 초과는 자동이어도 하드 차단."""
+    def test_atr_hard_overshoot_auto_releases(self) -> None:
+        """자동: ATR 과대도 계획 필터 SKIP 하지 않고 ½ soft 해제."""
         cfg = {**CFG, "auto_soften": True, "rr_hard_min": 0.8}
         plan = {"entry": 50000, "stop": 48000, "target": 60000}  # +20% vs cap 8%
         chk = check_plan(plan, 50000, cfg, atr_pct=2.0, auto=True)
-        self.assertFalse(chk.ok)
-        self.assertTrue(chk.severe)
+        self.assertTrue(chk.ok)
+        self.assertTrue(chk.soft)
+        self.assertIn("계획차단해제", chk.detail)
 
     def test_atr_overshoot_manual_still_blocks(self) -> None:
         cfg = {**CFG, "auto_soften": True}
