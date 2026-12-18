@@ -435,7 +435,7 @@ def execute_pending(host: str, pending: PanicPending) -> list[PanicExecution]:
         fit_budget_to_deposit,
         market_closed_reason,
     )
-    from trading.fractional_manager import manager as fractional
+    from trading.fractional_manager import manager as fractional, position_notional_krw
     from trading.market_analyzer import get_market_status
     from trading.portfolio_manager import MAX_WEIGHT_PCT, get_portfolio
     from trading.recm_scoring import ScaleIn
@@ -468,7 +468,11 @@ def execute_pending(host: str, pending: PanicPending) -> list[PanicExecution]:
         m = markets.get(o.market)
         ex.skip = (
             ("Panic 해제 — 일반 auto buy 기준을 따르세요" if m is not None and not m.panic else "")
-            or ("분할 매수 한도 완료" if st and st.buy_maxed else "")
+            or (
+                "분할 매수 한도 완료"
+                if st and st.is_buy_blocked(position_notional_krw(held))
+                else ""
+            )
             or ("분할 주문 체결 대기 중" if st and st.pending else "")
             or trade_block_reason(o.code)
             or buy_block_reason(o.code)
