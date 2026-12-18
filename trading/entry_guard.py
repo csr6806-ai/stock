@@ -746,7 +746,7 @@ def _plan_rebuild_target(
     cfg: dict,
     min_rr_needed: float,
 ) -> int | None:
-    """직전저항 목표가 붕괴 시 자동 경로용 목표가 재산출 (ATR×N 과 하한 RR 중 큰 쪽)."""
+    """직전저항 목표가 붕괴 시 자동 경로용 목표가 재산출 (ATR×N 과 비용보정 하한 RR 중 큰 쪽)."""
     import math
 
     from utils.krx_tick import align_krx_price_up
@@ -755,15 +755,24 @@ def _plan_rebuild_target(
     st = float(stop or 0)
     if px <= 0 or st <= 0 or px <= st:
         return None
-    risk = px - st
     try:
         atr_mult = max(0.0, float(cfg.get("plan_rebuild_atr_mult", 3.0)))
     except (TypeError, ValueError):
         atr_mult = 3.0
-    need = risk * max(0.0, float(min_rr_needed))
-    candidates = [px + need]
+    try:
+        cost_buf = float(cfg.get("rr_cost_buffer_pct", 0.3))
+    except (TypeError, ValueError):
+        cost_buf = 0.3
+    # 명목 RR이 아니라 실질RR(비용 버퍼) 기준으로 목표가를 잡는다.
+    # (명목만 맞추면 재산출 후에도 실질RR이 rr_hard 미달로 다시 차단됨)
+    rr_tgt = _target_for_rr(px, st, float(min_rr_needed), cost_buffer_pct=cost_buf)
+    candidates: list[float] = []
+    if rr_tgt > px:
+        candidates.append(float(rr_tgt))
     if atr_pct is not None and float(atr_pct) > 0 and atr_mult > 0:
         candidates.append(px + px * (float(atr_pct) / 100.0) * atr_mult)
+    if not candidates:
+        return None
     raw = max(candidates)
     if raw <= px:
         return None
@@ -781,13 +790,14 @@ def _plan_detail(
     min_rr: float,
     report: RRLevelReport,
 ) -> str:
-    """실패 사유를 앞에 두고, 계획진입 프리미엄은 통과/초과를 구분해 표시."""
+    """실패 사유를 앞에 두고, 진입가 프리미엄은 통과/초과를 구분해 표시.
+    label '계획'과 붙여 쓸 때 '계획 계획진입'이 되지 않도록 '진입가'로 표기."""
     prem = (price / entry - 1) * 100 if entry else 0.0
     bits: list[str] = []
     if not prem_ok:
-        bits.append(f"계획진입 {entry:,.0f} 대비 {prem:+.1f}% 초과(≤+{prem_cap:g}%)")
+        bits.append(f"진입가 {entry:,.0f} 대비 {prem:+.1f}% 초과(≤+{prem_cap:g}%)")
     else:
-        bits.append(f"계획진입 {entry:,.0f} 대비 {prem:+.1f}% (한도 내 ≤+{prem_cap:g}%)")
+        bits.append(f"진입가 {entry:,.0f} 대비 {prem:+.1f}% (한도 내 ≤+{prem_cap:g}%)")
     bits.append(f"손절 {stop:,.0f}")
     bits.append(f"목표 {target:,.0f}")
     bits.append(f"명목RR {report.gross_rr:.2f}")
@@ -852,51 +862,8 @@ def check_plan(
         report.summary = f"실질 손익비 {report.net_rr:.2f} ≥ {min_rr:g} · 실현 가능성 충족"
         return GuardCheck("plan", "계획", True, detail, rr_report=report)
 
-    # 실현 가능성 실패
-    if not report.feasible:
-        # ATR 목표폭만 소폭 초과 + 자동 경로 → ½배정 soft (방향·상한 실패는 계속 하드)
-        atr_soft = (
-            auto_soften
-            and prem_ok
-            and report.net_rr + 1e-9 >= rr_hard
-            and _atr_overshoot_softable(report, cfg, min_rr=min_rr)
-        )
-        if atr_soft:
-            over = report.atr_overshoot_pct
-            cap = report.atr_cap_pct
-            report.verdict = "soft"
-            report.summary = (
-                f"ATR 목표폭 +{over:.1f}%p 초과완화"
-                f"(상한 {cap:+.1f}% · 목표 {report.target_pct:+.1f}%) → ½배정"
-            )
-            return GuardCheck(
-                "plan",
-                "계획",
-                True,
-                f"{detail} · 자동완화(ATR 소폭 초과 +{over:.1f}%p → ½배정)",
-                soft=True,
-                rr_report=report,
-                tag="NEAR_MISS_ATR",
-            )
-        report.verdict = "block"
-        report.summary = report.feasible_note or "실현 가능성 미충족"
-        return GuardCheck("plan", "계획", False, detail, rr_report=report, severe=True)
-
-    # 자동: 실현 가능하고 실질RR 이 하한 이상이면 ½ 통과
-    if auto_soften and report.net_rr + 1e-9 >= rr_hard:
-        report.verdict = "soft"
-        report.summary = f"실질RR {report.net_rr:.2f} · 자동완화(하한 {rr_hard:g}↑) → ½배정"
-        return GuardCheck(
-            "plan",
-            "계획",
-            True,
-            f"{detail} · 자동완화(실질RR {report.net_rr:.2f} ≥ {rr_hard:g} → ½배정)",
-            soft=True,
-            rr_report=report,
-            tag="NEAR_MISS_RR",
-        )
-    # 자동 + 계획진입가 이하: 직전저항 목표로 RR 붕괴 시 ATR/하한RR 목표가 재산출 → ½ soft
-    # (디앤디파마텍류: 진입 -0.9%·목표 +1%·손절 -9% → 실질RR 0.2 로 잘못 SKIP 되던 케이스)
+    # 자동 + 진입가 이하 + RR 붕괴: ATR 실현성 실패보다 먼저 목표가 재산출 시도.
+    # (ATR 미산출·저ATR에서도 비용보정 하한 RR 목표로 ½ soft — 디앤디파마텍 실질RR 0.5 SKIP 방지)
     if auto_soften and prem_ok and price <= entry and report.net_rr < rr_hard:
         new_tgt = _plan_rebuild_target(
             price, stop, atr_pct=atr_use, cfg=cfg, min_rr_needed=rr_hard
@@ -946,6 +913,50 @@ def check_plan(
                     rr_report=report,
                     tag="NEAR_MISS_RR",
                 )
+
+    # 실현 가능성 실패
+    if not report.feasible:
+        # ATR 목표폭만 소폭 초과 + 자동 경로 → ½배정 soft (방향·상한 실패는 계속 하드)
+        atr_soft = (
+            auto_soften
+            and prem_ok
+            and report.net_rr + 1e-9 >= rr_hard
+            and _atr_overshoot_softable(report, cfg, min_rr=min_rr)
+        )
+        if atr_soft:
+            over = report.atr_overshoot_pct
+            cap = report.atr_cap_pct
+            report.verdict = "soft"
+            report.summary = (
+                f"ATR 목표폭 +{over:.1f}%p 초과완화"
+                f"(상한 {cap:+.1f}% · 목표 {report.target_pct:+.1f}%) → ½배정"
+            )
+            return GuardCheck(
+                "plan",
+                "계획",
+                True,
+                f"{detail} · 자동완화(ATR 소폭 초과 +{over:.1f}%p → ½배정)",
+                soft=True,
+                rr_report=report,
+                tag="NEAR_MISS_ATR",
+            )
+        report.verdict = "block"
+        report.summary = report.feasible_note or "실현 가능성 미충족"
+        return GuardCheck("plan", "계획", False, detail, rr_report=report, severe=True)
+
+    # 자동: 실현 가능하고 실질RR 이 하한 이상이면 ½ 통과
+    if auto_soften and report.net_rr + 1e-9 >= rr_hard:
+        report.verdict = "soft"
+        report.summary = f"실질RR {report.net_rr:.2f} · 자동완화(하한 {rr_hard:g}↑) → ½배정"
+        return GuardCheck(
+            "plan",
+            "계획",
+            True,
+            f"{detail} · 자동완화(실질RR {report.net_rr:.2f} ≥ {rr_hard:g} → ½배정)",
+            soft=True,
+            rr_report=report,
+            tag="NEAR_MISS_RR",
+        )
     if auto_soften and report.net_rr < rr_hard:
         report.verdict = "block"
         report.summary = f"실질 손익비 {report.net_rr:.2f} < 하한 {rr_hard:g} (목표가 임박·손익비 붕괴)"

@@ -59,9 +59,34 @@ class AutoPlanSoftenTest(unittest.TestCase):
         self.assertTrue(chk.soft)
         self.assertIn("재산출", chk.detail)
         self.assertIn("한도 내", chk.detail)
+        self.assertIn("진입가", chk.detail)
+        self.assertNotIn("계획진입", chk.detail)
+
+    def test_auto_rr_collapse_atr_missing_rebuilds_soft(self) -> None:
+        """ATR 미산출 + 실질RR 0.5: 비용보정 하한 RR 목표가 재산출 → ½ soft."""
+        cfg = {**CFG, "rr_atr_soft_slack_pct": 3.0, "rr_atr_hard_slack_pct": 10.0}
+        plan = {"entry": 39750, "stop": 35950, "target": 41750}
+        chk = check_plan(
+            plan, 39710, cfg, atr_pct=None, auto=True, code="347850", name="디앤디파마텍"
+        )
+        self.assertTrue(chk.ok)
+        self.assertTrue(chk.soft)
+        self.assertIn("재산출", chk.detail)
+        self.assertGreaterEqual(chk.rr_report.net_rr, 0.8 - 1e-9)
+
+    def test_auto_rr_collapse_low_atr_rebuilds_before_feasible_block(self) -> None:
+        """저ATR로 원목표가 실현성 FAIL 이어도 진입가 이하이면 재산출 우선."""
+        cfg = {**CFG, "rr_atr_soft_slack_pct": 3.0, "rr_atr_hard_slack_pct": 10.0}
+        plan = {"entry": 39750, "stop": 35950, "target": 41750}
+        chk = check_plan(
+            plan, 39710, cfg, atr_pct=1.0, auto=True, code="347850", name="디앤디파마텍"
+        )
+        self.assertTrue(chk.ok)
+        self.assertTrue(chk.soft)
+        self.assertIn("재산출", chk.detail)
 
     def test_auto_rr_collapse_while_chasing_still_blocks(self) -> None:
-        """계획진입을 이미 웃돈 채 목표가 임박하면 재산출 없이 하드 차단."""
+        """진입가를 이미 웃돈 채 목표가 임박하면 재산출 없이 하드 차단."""
         plan = {"entry": 4625, "stop": 4335, "target": 4650}
         chk = check_plan(plan, 4640, CFG, atr_pct=6.0, auto=True, code="059210", name="메타")
         self.assertFalse(chk.ok)
