@@ -9,8 +9,21 @@ from telegram.commands import sell as sell_cmd
 
 
 class SellAllHoldingsTest(unittest.TestCase):
-    def test_fetch_all_reads_stk_acnt_evlt_prst(self) -> None:
-        """명세 응답만 있어도 sell all 이 보유를 본다 (구버전 acnt_evlt_dtl 없음)."""
+    def test_fetch_all_prefers_kt00018_tradeable(self) -> None:
+        from utils.sellable import SellableHolding
+
+        holdings = [
+            SellableHolding("010140", "삼성중공업", 7, 7),
+            SellableHolding("005930", "삼성전자", 0, 0),
+        ]
+        with mock.patch(
+            "utils.sellable.fetch_sellable_holdings", return_value=holdings
+        ):
+            rows = sell_cmd._fetch_all_holdings("https://host")
+        self.assertEqual(rows, [("010140", 7, "삼성중공업")])
+
+    def test_fetch_all_falls_back_to_kt00004(self) -> None:
+        """kt00018 실패 시 명세 필드 stk_acnt_evlt_prst 로 보유 인식."""
         payload = {
             "return_code": 0,
             "stk_acnt_evlt_prst": [
@@ -27,6 +40,10 @@ class SellAllHoldingsTest(unittest.TestCase):
             ],
         }
         with (
+            mock.patch(
+                "utils.sellable.fetch_sellable_holdings",
+                side_effect=RuntimeError("no token"),
+            ),
             mock.patch.object(sell_cmd, "fn_kt00004", return_value=payload),
             mock.patch.object(sell_cmd, "get_api_account_number", return_value="12345678"),
         ):
