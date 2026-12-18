@@ -42,6 +42,8 @@ def _place_sell(host_url: str, stk_cd: str, ord_qty: int) -> str:
 
 def _lookup_holding_qty(host_url: str, stk_cd: str) -> tuple[int, str] | None:
     """보유 수량 조회. 없으면 None."""
+    from utils.kt00004_fields import holdings_rows
+
     try:
         result = fn_kt00004(host_url, get_api_account_number())
     except Exception as exc:
@@ -52,7 +54,7 @@ def _lookup_holding_qty(host_url: str, stk_cd: str) -> tuple[int, str] | None:
         raise RuntimeError(f"보유 종목 조회 실패: {msg}")
 
     target = normalize_stk_cd(stk_cd)
-    for item in result.get("acnt_evlt_dtl", []) or []:
+    for item in holdings_rows(result):
         held_cd = normalize_stk_cd(str(item.get("stk_cd", "")))
         if held_cd != target:
             continue
@@ -65,7 +67,10 @@ def _lookup_holding_qty(host_url: str, stk_cd: str) -> tuple[int, str] | None:
 
 
 def _fetch_all_holdings(host_url: str) -> list[tuple[str, int, str]]:
-    """(종목코드, 보유수량, 종목명) 목록."""
+    """(종목코드, 보유수량, 종목명) 목록.
+    kt00004 명세 필드 stk_acnt_evlt_prst 와 구버전 acnt_evlt_dtl 모두 수용."""
+    from utils.kt00004_fields import holdings_rows
+
     try:
         result = fn_kt00004(host_url, get_api_account_number())
     except Exception as exc:
@@ -76,7 +81,7 @@ def _fetch_all_holdings(host_url: str) -> list[tuple[str, int, str]]:
         raise RuntimeError(f"보유 종목 조회 실패: {msg}")
 
     rows: list[tuple[str, int, str]] = []
-    for item in result.get("acnt_evlt_dtl", []) or []:
+    for item in holdings_rows(result):
         stk_cd = normalize_stk_cd(str(item.get("stk_cd", "")))
         if not stk_cd:
             continue
