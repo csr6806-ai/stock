@@ -86,13 +86,32 @@ def apply_review_to_panic(
 def apply_tranche_gemini_gate(
     result, cfg: dict, *, progress: Callable[[str], None] | None = None
 ) -> None:
-    """분할 buy_step>=1 후보 CONTINUE/HALF/HALT."""
+    """기본 3분할의 2·3차(step 1~2)만 CONTINUE/HALF/HALT.
+
+    소액 연장(step≥MAX_STEP, 4~7회)은 정책 경로라 이 게이트 대상에서 제외한다.
+    confirm 모드에서 HALT 는 기본(tranche_halt_soften) ½배정으로 완화 — '3차라서' 같은
+    막연한 중단으로 미주문이 나지 않게 한다.
+    """
+    from trading.fractional_manager import MAX_STEP
+
     mode = str(cfg.get("tranche_gemini", "confirm") or "off").lower()
     if mode not in ("advisory", "confirm"):
         return
-    targets = [c for c in result.ranked if not c.skip and int(getattr(c, "step", 0) or 0) >= 1]
+    halt_soften = bool(cfg.get("tranche_halt_soften", True))
+    extended_n = sum(
+        1
+        for c in result.ranked
+        if not c.skip and int(getattr(c, "step", 0) or 0) >= MAX_STEP
+    )
+    # step 1·2 = 기본 2·3차만. step≥3(소액연장)은 게이트 제외.
+    targets = [
+        c
+        for c in result.ranked
+        if not c.skip and 1 <= int(getattr(c, "step", 0) or 0) < MAX_STEP
+    ]
     if not targets:
-        result.tranche_gate_summary = "분할회차 게이트: 대상 없음 (step≥1)"
+        bit = f" · 소액연장 {extended_n}종 게이트제외" if extended_n else ""
+        result.tranche_gate_summary = f"분할회차 게이트: 대상 없음 (기본 2·3차){bit}"
         return
     if progress:
         from utils.stage_progress import format_stage
@@ -101,8 +120,8 @@ def apply_tranche_gemini_gate(
             format_stage(
                 "[auto buy]",
                 f"AI 분할 회차 검토 중 ({len(targets)}종목 · {mode})",
-                "이미 1차 이상 들어간 종목의 다음 분할(2/3·3/3)을 CONTINUE/HALF/HALT로 판단합니다.",
-                "테시스 붕괴·추격이면 HALT/HALF로 추가 집행을 줄입니다.",
+                "기본 3분할의 2·3차만 CONTINUE/HALF/HALT로 판단합니다 (소액연장 4~7회 제외).",
+                "테시스 붕괴·급등 추격만 HALT 후보 — '이미 N차'만으로는 중단하지 않습니다.",
             )
         )
     rows = []
@@ -112,8 +131,9 @@ def apply_tranche_gemini_gate(
                 "code": c.code,
                 "name": c.name,
                 "score": c.score,
-                "step": c.step,
-                "next_step": c.next_step,
+                "filled_step": int(c.step or 0),
+                "this_buy_step": int(c.next_step or 0),
+                "max_base_step": MAX_STEP,
                 "sd": c.sd_score,
                 "chart": c.chart_score,
                 "held": bool(c.adding),
@@ -121,10 +141,14 @@ def apply_tranche_gemini_gate(
             }
         )
     prompt = (
-        "당신은 국내 주식 트레이더입니다. 3분할 매수 중 이미 1차 이상 들어간 종목의 "
-        "다음 회차 집행 여부를 판단하세요.\n"
+        "당신은 국내 주식 트레이더입니다. 기본 3분할 매수에서 이미 1차 이상 체결된 종목의 "
+        f"다음 회차(2/{MAX_STEP} 또는 {MAX_STEP}/{MAX_STEP}) 집행 여부를 판단하세요.\n"
+        "filled_step=이미 체결된 회차, this_buy_step=이번 주문 회차입니다. "
+        f"this_buy_step≤{MAX_STEP} 이면 아직 기본 분할 안입니다.\n"
         "action: CONTINUE(그대로) / HALF(배정 절반) / HALT(이번 회차 중단).\n"
-        "테시스 붕괴·추격·기회비용이면 HALT 또는 HALF. 주문 문구 금지. JSON 배열만.\n\n"
+        "HALT는 테시스 붕괴·급등 추격·뚜렷한 악화에만 쓰세요. "
+        f"'이미 {MAX_STEP}차라서'·'추가 기대수익 낮다'만으로는 HALT 하지 말고 HALF/CONTINUE.\n"
+        "주문 문구 금지. JSON 배열만.\n\n"
         f"[후보]\n{json.dumps(rows, ensure_ascii=False)}"
     )
     body = {
@@ -153,14 +177,14 @@ def apply_tranche_gemini_gate(
         print(f"{LOG} tranche: {exc}", flush=True)
         return
 
-    cont = half = halt = 0
+    cont = half = halt = halt_to_half = 0
     by_code = {c.code: c for c in targets}
     for row in data if isinstance(data, list) else []:
         if not isinstance(row, dict):
             continue
         code = str(row.get("code") or "").strip()
         action = str(row.get("action") or "CONTINUE").upper()
-        rationale = str(row.get("rationale") or "").strip()[:50]
+        rationale = str(row.get("rationale") or "").strip()[:80]
         c = by_code.get(code)
         if c is None:
             continue
@@ -174,20 +198,36 @@ def apply_tranche_gemini_gate(
                 cont += 1
             continue
         if action == "HALT":
-            halt += 1
-            c.skip = f"AI 분할 HALT — {rationale or '회차 중단'}"
-            c.qty = 0
+            if halt_soften:
+                halt_to_half += 1
+                c.gemini_scale = min(float(getattr(c, "gemini_scale", 1.0) or 1.0), 0.5)
+                note = (
+                    f"AI 분할 HALT→½ — {rationale}"
+                    if rationale
+                    else "AI 분할 HALT→½"
+                )
+                c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+                c.tranche_action = "HALT→HALF"
+            else:
+                halt += 1
+                c.skip = f"AI 분할 HALT — {rationale or '회차 중단'}"
+                c.qty = 0
         elif action == "HALF":
             half += 1
-            c.gemini_scale = min(c.gemini_scale, 0.5)
+            c.gemini_scale = min(float(getattr(c, "gemini_scale", 1.0) or 1.0), 0.5)
             note = f"AI 분할 HALF — {rationale}" if rationale else "AI 분할 HALF"
             c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
         else:
             cont += 1
     tag = "advisory" if mode == "advisory" else "confirm"
-    result.tranche_gate_summary = (
+    bits = [
         f"분할회차 {tag} · {len(targets)}종목 → CONTINUE {cont} · HALF {half} · HALT {halt}"
-    )
+    ]
+    if halt_to_half:
+        bits.append(f"HALT→½ {halt_to_half}")
+    if extended_n:
+        bits.append(f"소액연장제외 {extended_n}")
+    result.tranche_gate_summary = " · ".join(bits)
 
 
 def _sector_label(c) -> str:

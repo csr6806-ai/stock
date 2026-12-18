@@ -51,7 +51,7 @@ class PanicSoftApplyTest(unittest.TestCase):
 
 
 class TrancheGateTest(unittest.TestCase):
-    def test_halt_and_half(self) -> None:
+    def test_halt_softens_to_half_by_default(self) -> None:
         from trading.auto_buy import AutoBuyResult, BuyCandidate
 
         result = AutoBuyResult(1_000_000, "0", 50)
@@ -62,7 +62,11 @@ class TrancheGateTest(unittest.TestCase):
         c = BuyCandidate(3, "C", "다", 80, 60, 1000, 10000)  # step0 — not gated
         result.ranked = [a, b, c]
         rows = [
-            {"code": "A", "action": "HALT", "rationale": "테시스 붕괴"},
+            {
+                "code": "A",
+                "action": "HALT",
+                "rationale": "현재 3차 매수 단계 이후 추가 진입은 리스크 대비 기대 수익률이 낮음",
+            },
             {"code": "B", "action": "HALF", "rationale": "축소"},
         ]
         with (
@@ -72,11 +76,52 @@ class TrancheGateTest(unittest.TestCase):
                 return_value=(json.dumps(rows, ensure_ascii=False), None),
             ),
         ):
-            apply_tranche_gemini_gate(result, {"tranche_gemini": "confirm"})
-        self.assertTrue(a.skip.startswith("AI 분할 HALT"))
+            apply_tranche_gemini_gate(
+                result, {"tranche_gemini": "confirm", "tranche_halt_soften": True}
+            )
+        self.assertEqual(a.skip, "")
+        self.assertEqual(a.gemini_scale, 0.5)
+        self.assertIn("HALT→½", a.note)
         self.assertEqual(b.gemini_scale, 0.5)
         self.assertFalse(c.skip)
-        self.assertIn("HALT", result.tranche_gate_summary)
+        self.assertIn("HALT→½", result.tranche_gate_summary)
+
+    def test_halt_hard_skip_when_soften_off(self) -> None:
+        from trading.auto_buy import AutoBuyResult, BuyCandidate
+
+        result = AutoBuyResult(1_000_000, "0", 50)
+        a = BuyCandidate(1, "A", "가", 70, 60, 1000, 10000)
+        a.step = 1
+        result.ranked = [a]
+        rows = [{"code": "A", "action": "HALT", "rationale": "테시스 붕괴"}]
+        with (
+            mock.patch("trading.auto_gemini.post_gemini", return_value=({}, None)),
+            mock.patch(
+                "trading.auto_gemini.extract_text",
+                return_value=(json.dumps(rows, ensure_ascii=False), None),
+            ),
+        ):
+            apply_tranche_gemini_gate(
+                result, {"tranche_gemini": "confirm", "tranche_halt_soften": False}
+            )
+        self.assertTrue(a.skip.startswith("AI 분할 HALT"))
+
+    def test_extended_step_excluded_from_gate(self) -> None:
+        """소액연장(step≥3)은 분할 게이트 대상 아님 — AI가 '3차 이후'로 HALT 못 함."""
+        from trading.auto_buy import AutoBuyResult, BuyCandidate
+        from trading.fractional_manager import MAX_STEP
+
+        result = AutoBuyResult(1_000_000, "0", 50)
+        ext = BuyCandidate(1, "E", "연장", 64, 60, 1000, 10000)
+        ext.step = MAX_STEP
+        ext.buy_step_cap = 7
+        ext.holding_krw = 500_000
+        result.ranked = [ext]
+        with mock.patch("trading.auto_gemini.post_gemini") as post:
+            apply_tranche_gemini_gate(result, {"tranche_gemini": "confirm"})
+        post.assert_not_called()
+        self.assertEqual(ext.skip, "")
+        self.assertIn("소액연장", result.tranche_gate_summary)
 
 
 class BasketGateTest(unittest.TestCase):
@@ -131,6 +176,7 @@ class SettingsAgTest(unittest.TestCase):
         cfg = get_auto_buy_settings()
         self.assertEqual(cfg["panic_gemini_action"], "soft")
         self.assertEqual(cfg["tranche_gemini"], "confirm")
+        self.assertTrue(cfg["tranche_halt_soften"])
         self.assertEqual(cfg["basket_gate"], "confirm")
 
 
