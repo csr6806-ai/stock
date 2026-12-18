@@ -85,18 +85,32 @@ class AutoPlanSoftenTest(unittest.TestCase):
         self.assertTrue(chk.soft)
         self.assertIn("재산출", chk.detail)
 
-    def test_auto_rr_collapse_while_chasing_still_blocks(self) -> None:
-        """진입가를 이미 웃돈 채 목표가 임박하면 재산출 없이 하드 차단."""
+    def test_auto_rr_collapse_while_chasing_releases(self) -> None:
+        """진입가 웃돈 RR 붕괴도 자동에선 SKIP 없이 계획차단해제(½)."""
         plan = {"entry": 4625, "stop": 4335, "target": 4650}
         chk = check_plan(plan, 4640, CFG, atr_pct=6.0, auto=True, code="059210", name="메타")
-        self.assertFalse(chk.ok)
-        self.assertTrue(chk.severe)
+        self.assertTrue(chk.ok)
+        self.assertTrue(chk.soft)
+        self.assertIn("계획차단해제", chk.detail)
 
-    def test_auto_target_above_upper_blocks(self) -> None:
+    def test_auto_plan_premium_low_rr_releases(self) -> None:
+        """진입가 +0.3% 한도 내·실질RR 0.39 → 자동 계획필터 SKIP 삭제·½ soft."""
+        plan = {"entry": 39950, "stop": 36150, "target": 41750}
+        # 39950 * 1.003 ≈ 40070
+        chk = check_plan(
+            plan, 40070, CFG, atr_pct=3.0, auto=True, code="347850", name="디앤디파마텍"
+        )
+        self.assertTrue(chk.ok)
+        self.assertTrue(chk.soft)
+        self.assertIn("계획차단해제", chk.detail)
+        self.assertFalse(chk.severe)
+
+    def test_auto_target_above_upper_releases(self) -> None:
         plan = {"entry": 10940, "stop": 9330, "target": 12900}
         chk = check_plan(plan, 10940, CFG, atr_pct=8.0, upper=10940, auto=True)
-        self.assertFalse(chk.ok)
-        self.assertTrue(chk.severe)
+        self.assertTrue(chk.ok)
+        self.assertTrue(chk.soft)
+        self.assertIn("계획차단해제", chk.detail)
 
     def test_auto_atr_near_miss_soft(self) -> None:
         cfg = {**CFG, "rr_atr_soft_slack_pct": 3.0, "rr_atr_hard_slack_pct": 10.0}

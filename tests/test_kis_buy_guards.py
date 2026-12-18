@@ -100,10 +100,12 @@ class CheckEntrySnapshotTest(unittest.TestCase):
             "near_miss_soften": False,
             "cost_buffer_pct": 0.3,
         }
-        # 추격 중(진입가 초과) + 실질 RR < rr_hard_min 1.5 → 재산출 없이 차단
+        # 추격 중 + 실질 RR < rr_hard_min 이어도 자동 계획필터는 SKIP 없이 ½ soft
         plan = {"entry": 10000, "stop": 9000, "target": 11450}
         chk = check_plan(plan, 10050, cfg, atr_pct=5.0, upper=13000, code="005930", name="삼성", auto=True)
-        self.assertFalse(chk.ok)
+        self.assertTrue(chk.ok)
+        self.assertTrue(chk.soft)
+        self.assertIn("계획차단해제", chk.detail)
         self.assertIsNotNone(chk.rr_report)
         self.assertLess(float(chk.rr_report.net_rr), 1.5)
 
