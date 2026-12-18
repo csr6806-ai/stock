@@ -561,10 +561,15 @@ def apply_buy_timing_gate(
 def apply_scale_in_gate(
     result, cfg: dict, *, progress: Callable[[str], None] | None = None
 ) -> None:
-    """추매(scale-in, adding) CONTINUE/HALF/HALT."""
+    """추매(scale-in, adding) CONTINUE/HALF/HALT.
+
+    confirm 모드에서 HALT 는 기본(scale_in_halt_soften) ½배정 + 완화 메시지로 처리한다.
+    (하락 추세 관망 등 모델 사유로 전량 SKIP 되지 않게 — 분할 HALT 완화와 동일 정책)
+    """
     mode = str(cfg.get("scale_in_gemini", "confirm") or "off").lower()
     if mode not in ("advisory", "confirm"):
         return
+    halt_soften = bool(cfg.get("scale_in_halt_soften", True))
     targets = [c for c in result.ranked if not c.skip and c.adding]
     if not targets:
         result.scale_in_gate_summary = "추매게이트: 대상 없음"
@@ -577,7 +582,7 @@ def apply_scale_in_gate(
                 "[auto buy]",
                 f"AI 추매 게이트 ({len(targets)}종목 · {mode})",
                 "이미 보유 중인 종목의 추가 매수(추매)를 CONTINUE/HALF/HALT로 봅니다.",
-                "물타기·감정적 평단 낮추기면 HALT로 막아 신호 품질을 지킵니다.",
+                "물타기·감정적 평단 낮추기면 HALT 후보 — confirm에선 기본 ½ 완화합니다.",
             )
         )
     rows = []
@@ -597,8 +602,10 @@ def apply_scale_in_gate(
         )
     prompt = (
         "당신은 리스크 매니저입니다. 이미 보유 중인 종목의 추가 매수(추매) 집행 여부를 판단하세요.\n"
-        "물타기·감정적 평단 낮추기는 HALT. action: CONTINUE / HALF / HALT.\n"
-        "주문 금지. rationale 40자. JSON 배열만.\n\n"
+        "물타기·감정적 평단 낮추기는 HALT. "
+        "단순 하락 추세·기술적 반등 관망만으로는 HALF를 우선하고, "
+        "테시스 붕괴·뚜렷한 악화에만 HALT를 쓰세요.\n"
+        "action: CONTINUE / HALF / HALT. 주문 금지. rationale 40자. JSON 배열만.\n\n"
         f"[추매후보]\n{json.dumps(rows, ensure_ascii=False)}"
     )
     body = {
@@ -627,7 +634,7 @@ def apply_scale_in_gate(
         print(f"{LOG} scale-in: {exc}", flush=True)
         return
 
-    cont = half = halt = 0
+    cont = half = halt = halt_to_half = 0
     by = {c.code: c for c in targets}
     for row in data if isinstance(data, list) else []:
         if not isinstance(row, dict):
@@ -648,20 +655,34 @@ def apply_scale_in_gate(
                 cont += 1
             continue
         if action == "HALT":
-            halt += 1
-            c.skip = f"AI 추매 HALT — {rationale or '추매 중단'}"
-            c.qty = 0
+            if halt_soften:
+                halt_to_half += 1
+                c.gemini_scale = min(float(getattr(c, "gemini_scale", 1.0) or 1.0), 0.5)
+                note = (
+                    f"AI 추매 HALT→½ — {rationale}"
+                    if rationale
+                    else "AI 추매 HALT→½"
+                )
+                c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+                c.scale_in_action = "HALT→HALF"
+            else:
+                halt += 1
+                c.skip = f"AI 추매 HALT — {rationale or '추매 중단'}"
+                c.qty = 0
         elif action == "HALF":
             half += 1
-            c.gemini_scale = min(c.gemini_scale, 0.5)
+            c.gemini_scale = min(float(getattr(c, "gemini_scale", 1.0) or 1.0), 0.5)
             note = f"AI 추매 HALF — {rationale}" if rationale else "AI 추매 HALF"
             c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
         else:
             cont += 1
     tag = "advisory" if mode == "advisory" else "confirm"
-    result.scale_in_gate_summary = (
+    bits = [
         f"추매게이트 {tag} · {len(targets)}종목 → CONTINUE {cont} · HALF {half} · HALT {halt}"
-    )
+    ]
+    if halt_to_half:
+        bits.append(f"HALT→½ {halt_to_half}")
+    result.scale_in_gate_summary = " · ".join(bits)
 
 
 def rank_sell_pending(pending: list, *, progress: Callable[[str], None] | None = None) -> list:

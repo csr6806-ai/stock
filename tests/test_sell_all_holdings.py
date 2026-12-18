@@ -1,0 +1,72 @@
+"""sell all — kt00004 명세 필드(stk_acnt_evlt_prst) 보유 인식. python -m unittest tests.test_sell_all_holdings"""
+
+from __future__ import annotations
+
+import unittest
+from unittest import mock
+
+from telegram.commands import sell as sell_cmd
+
+
+class SellAllHoldingsTest(unittest.TestCase):
+    def test_fetch_all_reads_stk_acnt_evlt_prst(self) -> None:
+        """명세 응답만 있어도 sell all 이 보유를 본다 (구버전 acnt_evlt_dtl 없음)."""
+        payload = {
+            "return_code": 0,
+            "stk_acnt_evlt_prst": [
+                {
+                    "stk_cd": "A010140",
+                    "stk_nm": "삼성중공업",
+                    "rmnd_qty": "000000000007",
+                },
+                {
+                    "stk_cd": "A005930",
+                    "stk_nm": "삼성전자",
+                    "rmnd_qty": "000000000000",
+                },
+            ],
+        }
+        with (
+            mock.patch.object(sell_cmd, "fn_kt00004", return_value=payload),
+            mock.patch.object(sell_cmd, "get_api_account_number", return_value="12345678"),
+        ):
+            rows = sell_cmd._fetch_all_holdings("https://host")
+        self.assertEqual(rows, [("010140", 7, "삼성중공업")])
+
+    def test_lookup_reads_stk_acnt_evlt_prst(self) -> None:
+        payload = {
+            "return_code": 0,
+            "stk_acnt_evlt_prst": [
+                {"stk_cd": "A010140", "stk_nm": "삼성중공업", "rmnd_qty": "000000000007"},
+            ],
+        }
+        with (
+            mock.patch.object(sell_cmd, "fn_kt00004", return_value=payload),
+            mock.patch.object(sell_cmd, "get_api_account_number", return_value="12345678"),
+        ):
+            found = sell_cmd._lookup_holding_qty("https://host", "010140")
+        self.assertEqual(found, (7, "삼성중공업"))
+
+    def test_sell_all_empty_only_when_no_rows(self) -> None:
+        with (
+            mock.patch.object(sell_cmd.session, "get_host_url", return_value="https://host"),
+            mock.patch.object(sell_cmd, "_fetch_all_holdings", return_value=[]),
+        ):
+            msg = sell_cmd.handle_sell_all()
+        self.assertEqual(msg, "보유 중인 종목이 없습니다.")
+
+    def test_sell_all_places_orders_for_spec_holdings(self) -> None:
+        holdings = [("010140", 7, "삼성중공업")]
+        with (
+            mock.patch.object(sell_cmd.session, "get_host_url", return_value="https://host"),
+            mock.patch.object(sell_cmd, "_fetch_all_holdings", return_value=holdings),
+            mock.patch.object(sell_cmd, "_place_sell", return_value="매도 주문 접수 완료: 7주") as place,
+        ):
+            msg = sell_cmd.handle_sell_all()
+        place.assert_called_once_with("https://host", "010140", 7)
+        self.assertIn("삼성중공업(010140) 7주", msg)
+        self.assertIn("매도 주문 접수 완료", msg)
+
+
+if __name__ == "__main__":
+    unittest.main()

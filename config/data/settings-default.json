@@ -276,6 +276,7 @@
     "basket_skip_to_half": true,
     "gemini_reject_soften": true,
     "tranche_halt_soften": true,
+    "scale_in_halt_soften": true,
     "target_budget_reclamp": true,
     "risk_sizing_enabled": true,
     "risk_per_trade_pct": 1.0,

@@ -10,6 +10,7 @@ from unittest import mock
 from trading.auto_gemini import (
     apply_buy_basket_gate,
     apply_review_to_panic,
+    apply_scale_in_gate,
     apply_tranche_gemini_gate,
 )
 from trading.expert_review import ExpertVerdict, ReviewResult
@@ -169,6 +170,63 @@ class BasketGateTest(unittest.TestCase):
         self.assertIn("바스켓게이트", result.basket_gate_summary)
 
 
+class ScaleInGateTest(unittest.TestCase):
+    def test_halt_softens_to_half_by_default(self) -> None:
+        from trading.auto_buy import AutoBuyResult, BuyCandidate
+        from trading.recm_scoring import ScaleIn
+
+        result = AutoBuyResult(1_000_000, "0", 50)
+        a = BuyCandidate(1, "010140", "삼성중공업", 58, 65, 1000, 10000)
+        a.scale_in = ScaleIn("add", qty=7, avg_price=15970, return_bp=-13)
+        a.held_qty = 7
+        a.held_avg = 15970
+        result.ranked = [a]
+        rows = [
+            {
+                "code": "010140",
+                "action": "HALT",
+                "rationale": "기술적 반등 구간이나 하락 추세 지속 중으로 관망",
+            }
+        ]
+        with (
+            mock.patch("trading.auto_gemini.post_gemini", return_value=({}, None)),
+            mock.patch(
+                "trading.auto_gemini.extract_text",
+                return_value=(json.dumps(rows, ensure_ascii=False), None),
+            ),
+        ):
+            apply_scale_in_gate(
+                result, {"scale_in_gemini": "confirm", "scale_in_halt_soften": True}
+            )
+        self.assertEqual(a.skip, "")
+        self.assertEqual(a.gemini_scale, 0.5)
+        self.assertIn("HALT→½", a.note)
+        self.assertEqual(a.scale_in_action, "HALT→HALF")
+        self.assertIn("HALT→½", result.scale_in_gate_summary)
+
+    def test_halt_hard_skip_when_soften_off(self) -> None:
+        from trading.auto_buy import AutoBuyResult, BuyCandidate
+        from trading.recm_scoring import ScaleIn
+
+        result = AutoBuyResult(1_000_000, "0", 50)
+        a = BuyCandidate(1, "010140", "삼성중공업", 58, 65, 1000, 10000)
+        a.scale_in = ScaleIn("add", qty=7, avg_price=15970)
+        result.ranked = [a]
+        rows = [{"code": "010140", "action": "HALT", "rationale": "물타기"}]
+        with (
+            mock.patch("trading.auto_gemini.post_gemini", return_value=({}, None)),
+            mock.patch(
+                "trading.auto_gemini.extract_text",
+                return_value=(json.dumps(rows, ensure_ascii=False), None),
+            ),
+        ):
+            apply_scale_in_gate(
+                result, {"scale_in_gemini": "confirm", "scale_in_halt_soften": False}
+            )
+        self.assertTrue(a.skip.startswith("AI 추매 HALT"))
+        self.assertEqual(a.qty, 0)
+
+
 class SettingsAgTest(unittest.TestCase):
     def test_defaults(self) -> None:
         from utils.settings import get_auto_buy_settings
@@ -177,6 +235,7 @@ class SettingsAgTest(unittest.TestCase):
         self.assertEqual(cfg["panic_gemini_action"], "soft")
         self.assertEqual(cfg["tranche_gemini"], "confirm")
         self.assertTrue(cfg["tranche_halt_soften"])
+        self.assertTrue(cfg["scale_in_halt_soften"])
         self.assertEqual(cfg["basket_gate"], "confirm")
 
 
