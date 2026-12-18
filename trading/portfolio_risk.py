@@ -473,7 +473,7 @@ class PortfolioRiskManager:
         kiwoom_total, ext_eval_total, total_base, equity_value_all = self._asset_bases(portfolio, ext)
 
         weights: dict[str, float] = {}
-        for p in portfolio.active_positions().values():
+        for p in portfolio.positions.values():
             weights[self.market_of(p.code)] = weights.get(self.market_of(p.code), 0.0) + p.evaluation
         for ep in ext:
             if str(ep.code).startswith("NAME:"):
@@ -558,7 +558,7 @@ class PortfolioRiskManager:
             members: dict[str, float] = {}
             kiwoom_sector = 0.0
             ext_sector = 0.0
-            for p in portfolio.active_positions().values():
+            for p in portfolio.positions.values():
                 if _norm_sector(self.sector_of(p.code)) == sector:
                     members[p.code] = members.get(p.code, 0.0) + float(p.evaluation)
                     kiwoom_sector += float(p.evaluation)
@@ -669,7 +669,7 @@ class PortfolioRiskManager:
         # soft scale 후 hard 재검증 (섹터)
         if sector != "기타" and allowed > 0 and scale < 1:
             members2: dict[str, float] = {}
-            for p in portfolio.active_positions().values():
+            for p in portfolio.positions.values():
                 if _norm_sector(self.sector_of(p.code)) == sector:
                     members2[p.code] = members2.get(p.code, 0.0) + float(p.evaluation)
             if use_ext_sector:
@@ -772,7 +772,7 @@ class PortfolioRiskManager:
     ) -> None:
         min_sell_krw = float(self.cfg.get("rebalance_min_sell_krw", 100000) or 0)
         candidates = []
-        for p in portfolio.active_positions().values():
+        for p in portfolio.positions.values():
             if p.code in already_selling or p.price <= 0 or p.qty <= 0:
                 continue
             score = _score_for_liquidation(p.code, score_by_code)
@@ -823,7 +823,7 @@ class PortfolioRiskManager:
         min_excess_pct = float(self.cfg.get("rebalance_min_excess_pct", 2.0))
         groups: dict[str, list[Position]] = {}
         ext_by_sector: dict[str, float] = {}
-        for p in portfolio.active_positions().values():
+        for p in portfolio.positions.values():
             if p.code in already_selling or p.price <= 0 or p.qty <= 0:
                 continue
             try:
