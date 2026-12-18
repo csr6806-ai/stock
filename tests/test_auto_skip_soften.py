@@ -49,9 +49,21 @@ class AutoPlanSoftenTest(unittest.TestCase):
         self.assertTrue(chk.soft)
         self.assertIn("자동완화", chk.detail)
 
-    def test_auto_rr_collapse_still_blocks(self) -> None:
+    def test_auto_rr_collapse_below_entry_rebuilds_soft(self) -> None:
+        """디앤디파마텍류: 진입가 이하 + 직전저항 목표로 RR 붕괴 → ATR 목표가 재산출 ½ soft."""
+        plan = {"entry": 39050, "stop": 35250, "target": 39550}
+        chk = check_plan(
+            plan, 38700, CFG, atr_pct=3.0, auto=True, code="347850", name="디앤디파마텍"
+        )
+        self.assertTrue(chk.ok)
+        self.assertTrue(chk.soft)
+        self.assertIn("재산출", chk.detail)
+        self.assertIn("한도 내", chk.detail)
+
+    def test_auto_rr_collapse_while_chasing_still_blocks(self) -> None:
+        """계획진입을 이미 웃돈 채 목표가 임박하면 재산출 없이 하드 차단."""
         plan = {"entry": 4625, "stop": 4335, "target": 4650}
-        chk = check_plan(plan, 4625, CFG, atr_pct=6.0, auto=True, code="059210", name="메타")
+        chk = check_plan(plan, 4640, CFG, atr_pct=6.0, auto=True, code="059210", name="메타")
         self.assertFalse(chk.ok)
         self.assertTrue(chk.severe)
 

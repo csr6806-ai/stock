@@ -885,6 +885,10 @@ def get_entry_guard() -> dict:
         block["rr_near_miss"] = max(0.0, float(block.get("rr_near_miss", 0.2)))
     except (TypeError, ValueError):
         block["rr_near_miss"] = 0.2
+    try:
+        block["plan_rebuild_atr_mult"] = max(0.0, float(block.get("plan_rebuild_atr_mult", 3.0)))
+    except (TypeError, ValueError):
+        block["plan_rebuild_atr_mult"] = 3.0
     # 재무·시총·250일 위치 · 신용비율 가드
     block["fundamental_guard_enabled"] = bool(block.get("fundamental_guard_enabled", True))
     block["credit_guard_enabled"] = bool(block.get("credit_guard_enabled", True))

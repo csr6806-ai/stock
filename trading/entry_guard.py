@@ -13,19 +13,21 @@
   RSI(14)      눌림목 40~65 · 추세 50~72 · 공통 75 미만 (일봉)
   MACD         눌림목 히스토그램 전일 이상 · 추세 히스토그램 > 0 (12,26,9 일봉)
   추격 금지    당일 +8% 미만 · 시초가 갭 +4%↑ 이면 10:00 이후 시가 위에서만
-  계획 정합    현재가 ≤ 추천 진입가 × 1.02 · 목표가 > 현재가 · 손익비 ≥ 1.5 (계획 없으면 일봉으로 즉석 계산)
+  계획 정합    현재가 ≤ 추천 진입가 × 1.02 · 목표가 > 현재가 · 손익비 ≥ min_rr
+                자동·진입가 이하인데 직전저항 목표로 RR 붕괴 시 ATR/하한RR 목표가 재산출 후 ½ soft
   (업종 분산은 trading/portfolio_risk 가 맡는다 — 섹터 Hard 기각 · Soft 배정액 축소)
   장 초반      10:30 전 당일 신규 진입 3종목까지
   재진입       손실 매도 후 2영업일 동안 재매수 금지
   상한가       현재가 ≥ 상한가 × 97% 금지
   재무/시총    ka10001 PER·PBR·ROE·시총(억원)·250일 고저 위치 (total_score 가중치와 독립)
+                적자 ROE는 soft(자동 ½) · 자본잠식·초소형주만 hard
   신용비율     ka10013 잔고율(remn_rt) 과열 — 반대매매 급락 방어 (없으면 ka10001 crd_rt 보조)
 
-결과: pass(전부 통과) / block(자동 경로에서 **심각** 실패만) / warn(수동 매수 — 경고 후 y/n 확인).
-자동 경로(`auto_soften`): 거래량·체결강도·VWAP·RSI·MACD·완만 추격·손익비 근접 미달·재무 soft·신용 soft 등은 ½배정 통과.
+결과: pass(전부 통과) / skip(자동 경로에서 **심각** 실패만) / warn(수동 매수 — 경고 후 y/n 확인).
+자동 경로(`auto_soften`): 거래량·체결강도·VWAP·RSI·MACD·완만 추격·손익비 근접 미달·재무 soft·적자 ROE·신용 soft 등은 ½배정 통과.
 심각 차단: 시간·Panic·Bear 한도·호가 스프레드·장 초반 한도·실손실 재진입·상한가·
-계획 실현불가(목표가≤현재가·상한가 초과)·실질RR < rr_hard_min·당일 급등 chase_hard_pct 이상·
-자본잠식(PBR<0)·심각 적자(ROE≤−10 & PER≤0)·초소형주·신용과열(≥hard_credit_ratio_pct).
+계획 실현불가(목표가≤현재가·상한가 초과)·추격 중 RR 붕괴·당일 급등 chase_hard_pct 이상·
+자본잠식(PBR<0)·초소형주·신용과열(≥hard_credit_ratio_pct).
 ATR 목표폭 소폭 초과(기본 ≤+3%p, 또는 ≤+10%p 이면서 실질RR≥min_rr)는 자동 경로에서 ½배정 soft
 (그 이상은 하드 차단 유지). 목표가≤현재가·상한가 초과는 soft 불가.
 조회는 됐지만 필드가 빈 항목(모의투자 체결강도·호가·재무 미제공 등)은 '확인 불가'로 표시만 하고 통과시킨다.
@@ -736,6 +738,65 @@ def _atr_overshoot_softable(report: RRLevelReport, cfg: dict, *, min_rr: float) 
     return report.net_rr + 1e-9 >= float(min_rr)
 
 
+def _plan_rebuild_target(
+    price: int,
+    stop: float,
+    *,
+    atr_pct: float | None,
+    cfg: dict,
+    min_rr_needed: float,
+) -> int | None:
+    """직전저항 목표가 붕괴 시 자동 경로용 목표가 재산출 (ATR×N 과 하한 RR 중 큰 쪽)."""
+    import math
+
+    from utils.krx_tick import align_krx_price_up
+
+    px = int(price or 0)
+    st = float(stop or 0)
+    if px <= 0 or st <= 0 or px <= st:
+        return None
+    risk = px - st
+    try:
+        atr_mult = max(0.0, float(cfg.get("plan_rebuild_atr_mult", 3.0)))
+    except (TypeError, ValueError):
+        atr_mult = 3.0
+    need = risk * max(0.0, float(min_rr_needed))
+    candidates = [px + need]
+    if atr_pct is not None and float(atr_pct) > 0 and atr_mult > 0:
+        candidates.append(px + px * (float(atr_pct) / 100.0) * atr_mult)
+    raw = max(candidates)
+    if raw <= px:
+        return None
+    return int(align_krx_price_up(math.ceil(raw)))
+
+
+def _plan_detail(
+    *,
+    entry: float,
+    stop: float,
+    target: float,
+    price: int,
+    prem_cap: float,
+    prem_ok: bool,
+    min_rr: float,
+    report: RRLevelReport,
+) -> str:
+    """실패 사유를 앞에 두고, 계획진입 프리미엄은 통과/초과를 구분해 표시."""
+    prem = (price / entry - 1) * 100 if entry else 0.0
+    bits: list[str] = []
+    if not prem_ok:
+        bits.append(f"계획진입 {entry:,.0f} 대비 {prem:+.1f}% 초과(≤+{prem_cap:g}%)")
+    else:
+        bits.append(f"계획진입 {entry:,.0f} 대비 {prem:+.1f}% (한도 내 ≤+{prem_cap:g}%)")
+    bits.append(f"손절 {stop:,.0f}")
+    bits.append(f"목표 {target:,.0f}")
+    bits.append(f"명목RR {report.gross_rr:.2f}")
+    bits.append(f"실질RR {report.net_rr:.2f} (≥{min_rr:g})")
+    if not report.feasible:
+        bits.append(f"실현성 FAIL({report.feasible_note})")
+    return " · ".join(bits)
+
+
 def check_plan(
     plan: dict | None,
     price: int,
@@ -754,22 +815,28 @@ def check_plan(
     min_rr = float(cfg.get("min_rr", 2.0))
     rr_strict = bool(cfg.get("rr_strict", True))
     prem_ok = price <= entry * (1 + prem_cap / 100)
+    atr_use = atr_pct if atr_pct is not None else (float(plan["atr_pct"]) if plan.get("atr_pct") else None)
 
     report = analyze_rr_levels(
         price,
         entry,
         stop,
         target,
-        atr_pct=atr_pct if atr_pct is not None else (float(plan["atr_pct"]) if plan.get("atr_pct") else None),
+        atr_pct=atr_use,
         upper_limit=upper,
         cfg=cfg,
         code=code,
         name=name,
     )
-    detail = (
-        f"진입 {entry:,.0f} 대비 {(price / entry - 1) * 100:+.1f}% (≤+{prem_cap:g}%) · 손절 {stop:,.0f} · "
-        f"목표 {target:,.0f} · 명목RR {report.gross_rr:.2f} · 실질RR {report.net_rr:.2f} (≥{min_rr:g})"
-        + ("" if report.feasible else f" · 실현성 FAIL({report.feasible_note})")
+    detail = _plan_detail(
+        entry=entry,
+        stop=stop,
+        target=target,
+        price=price,
+        prem_cap=prem_cap,
+        prem_ok=prem_ok,
+        min_rr=min_rr,
+        report=report,
     )
 
     rr_ok = report.net_rr + 1e-9 >= min_rr
@@ -815,7 +882,7 @@ def check_plan(
         report.summary = report.feasible_note or "실현 가능성 미충족"
         return GuardCheck("plan", "계획", False, detail, rr_report=report, severe=True)
 
-    # 자동: 실현 가능하고 실질RR 이 하한 이상이면 ½ 통과 (목표가 임박·RR 붕괴만 차단)
+    # 자동: 실현 가능하고 실질RR 이 하한 이상이면 ½ 통과
     if auto_soften and report.net_rr + 1e-9 >= rr_hard:
         report.verdict = "soft"
         report.summary = f"실질RR {report.net_rr:.2f} · 자동완화(하한 {rr_hard:g}↑) → ½배정"
@@ -828,6 +895,57 @@ def check_plan(
             rr_report=report,
             tag="NEAR_MISS_RR",
         )
+    # 자동 + 계획진입가 이하: 직전저항 목표로 RR 붕괴 시 ATR/하한RR 목표가 재산출 → ½ soft
+    # (디앤디파마텍류: 진입 -0.9%·목표 +1%·손절 -9% → 실질RR 0.2 로 잘못 SKIP 되던 케이스)
+    if auto_soften and prem_ok and price <= entry and report.net_rr < rr_hard:
+        new_tgt = _plan_rebuild_target(
+            price, stop, atr_pct=atr_use, cfg=cfg, min_rr_needed=rr_hard
+        )
+        if new_tgt is not None and new_tgt > target:
+            rebuilt = analyze_rr_levels(
+                price,
+                entry,
+                stop,
+                new_tgt,
+                atr_pct=atr_use,
+                upper_limit=upper,
+                cfg=cfg,
+                code=code,
+                name=name,
+            )
+            atr_soft_ok = (
+                rebuilt.feasible
+                or (
+                    rebuilt.atr_overshoot_only
+                    and _atr_overshoot_softable(rebuilt, cfg, min_rr=rr_hard)
+                )
+            )
+            if atr_soft_ok and rebuilt.net_rr + 1e-9 >= rr_hard:
+                report = rebuilt
+                detail = _plan_detail(
+                    entry=entry,
+                    stop=stop,
+                    target=float(new_tgt),
+                    price=price,
+                    prem_cap=prem_cap,
+                    prem_ok=prem_ok,
+                    min_rr=min_rr,
+                    report=report,
+                )
+                report.verdict = "soft"
+                report.summary = (
+                    f"직전저항 목표 {target:,.0f}→{new_tgt:,} 재산출 "
+                    f"(실질RR {report.net_rr:.2f}) → ½배정"
+                )
+                return GuardCheck(
+                    "plan",
+                    "계획",
+                    True,
+                    f"{detail} · 목표가 재산출 {target:,.0f}→{new_tgt:,} · 자동완화(½)",
+                    soft=True,
+                    rr_report=report,
+                    tag="NEAR_MISS_RR",
+                )
     if auto_soften and report.net_rr < rr_hard:
         report.verdict = "block"
         report.summary = f"실질 손익비 {report.net_rr:.2f} < 하한 {rr_hard:g} (목표가 임박·손익비 붕괴)"
@@ -1068,16 +1186,17 @@ def check_fundamentals(
 
     if pbr is not None and pbr < 0:
         hard_bits.append(f"자본잠식 위험 PBR {pbr:.2f}")
+    if mac_bil is not None and 0 < mac_bil < hard_mac:
+        hard_bits.append(f"초소형주 시총 {mac_bil:.0f}억 < {hard_mac:.0f}억")
+
+    # 적자 ROE는 soft(자동 ½배정). 바이오 등 성장주는 ROE 음수가 흔해 hard SKIP 하지 않음.
     if (
         roe is not None
         and roe <= block_roe
         and (per is None or per <= 0)
     ):
-        hard_bits.append(f"심각한 적자 ROE {roe:.1f}%")
-    if mac_bil is not None and 0 < mac_bil < hard_mac:
-        hard_bits.append(f"초소형주 시총 {mac_bil:.0f}억 < {hard_mac:.0f}억")
-
-    if roe is not None and roe < min_roe and not (roe <= block_roe and (per is None or per <= 0)):
+        soft_bits.append(f"심각한 적자 ROE {roe:.1f}%")
+    elif roe is not None and roe < min_roe:
         soft_bits.append(f"ROE {roe:.1f}% < {min_roe:g}%")
     if per is not None and per > max_per:
         soft_bits.append(f"PER {per:.1f} > {max_per:g}")

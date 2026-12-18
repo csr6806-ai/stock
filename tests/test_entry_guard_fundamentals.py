@@ -79,13 +79,18 @@ class FundamentalsHardSoftTest(unittest.TestCase):
         self.assertTrue(chk.severe)
         self.assertIn("자본잠식", chk.detail)
 
-    def test_severe_negative_roe(self) -> None:
+    def test_severe_negative_roe_is_soft(self) -> None:
+        """바이오 등 적자 ROE는 hard SKIP 하지 않고 soft → 자동 ½배정."""
         chk = check_fundamentals(
-            {"roe": -15.0, "per": -2.0, "pbr": 1.0, "mac": 500.0}, 10000, cfg=_CFG
+            {"roe": -31.5, "per": -2.0, "pbr": 1.0, "mac": 500.0}, 10000, cfg=_CFG
         )
         self.assertFalse(chk.ok)
-        self.assertTrue(chk.severe)
+        self.assertFalse(chk.severe)
         self.assertIn("심각한 적자", chk.detail)
+        result = GuardResult("347850", "디앤디파마텍", 38700, SOURCE_AUTO, checks=[chk])
+        soften_auto_guard(result, {"auto_soften": True})
+        self.assertEqual(result.verdict, "pass")
+        self.assertTrue(chk.soft)
 
     def test_ultra_micro_cap(self) -> None:
         chk = check_fundamentals(

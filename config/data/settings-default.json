@@ -396,6 +396,7 @@
     "gap_wait_until": "10:00",
     "gap_queue_expire": "11:00",
     "plan_max_premium_pct": 2.0,
+    "plan_rebuild_atr_mult": 3.0,
     "min_rr": 2.0,
     "rr_strict": true,
     "auto_soften": true,
