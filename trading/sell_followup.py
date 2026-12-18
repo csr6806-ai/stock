@@ -2,7 +2,6 @@
 
 매수 buy_followup 과 달리 매도는 '청산'이 목적이라 재주문 횟수 한도로 중단하지 않는다.
 체결·소멸 또는 장 종료까지 재추격한다.
-거래정지·블랙리스트(예: 아시아나항공)는 주문 유지 없이 잔여 매도를 취소한다.
 정규장에서 시장가(trde_tp=3)가 VI·얇은 호가·거래소 편중으로 남는 경우를 겨냥한다.
 """
 
@@ -178,60 +177,10 @@ def _place_aggressive_sell(host: str, stk_cd: str, qty: int, *, strategy: str) -
     return _norm_ord(str(result.get("ord_no") or ""))
 
 
-def _chase_stop_reason(stk_cd: str) -> str | None:
-    """거래정지·블랙리스트면 재주문을 멈추고 잔여 주문을 취소한다(주문 유지 없음)."""
-    try:
-        from utils.stock_blacklist import is_blacklisted, is_weight_excluded
-
-        if is_blacklisted(stk_cd) or is_weight_excluded(stk_cd):
-            return "거래정지·블랙리스트"
-    except Exception:
-        return None
-    return None
-
-
-def _cancel_open_sell(host: str, ord_no: str, stk_cd: str) -> bool:
-    """미체결 매도 잔량 취소. 행을 조회해 거래소 구분까지 맞춘다."""
-    rows = _fetch_oso(host)
-    row = _find_row(rows, ord_no, stk_cd)
-    if row is None:
-        return True  # 이미 없음
-    return _cancel(host, ord_no, stk_cd, row)
-
-
-def _finish_halt_cancel(
-    job: SellFollowupJob,
-    *,
-    label: str,
-    key: str,
-    steps: int,
-    reason: str,
-) -> None:
-    """거래정지·블랙리스트 — 잔여 매도 주문 취소 후 감시 종료 (주문 유지하지 않음)."""
-    cancelled = _cancel_open_sell(job.host, job.ord_no, job.stk_cd)
-    detail = f"#{job.ord_no} {reason} — 주문 취소" if cancelled else f"#{job.ord_no} {reason} — 취소 실패"
-    record_sell_followup_outcome(
-        status="halt_cancel",
-        code=job.stk_cd,
-        name=job.stk_nm,
-        action="HALT_CANCEL",
-        qty=job.ord_qty,
-        steps=steps,
-        detail=detail,
-    )
-    if cancelled:
-        _notify(f"{label} #{job.ord_no} {reason} — 미체결 매도 취소")
-    else:
-        _notify(f"{label} #{job.ord_no} {reason} — 미체결 취소 실패 · 수동 확인")
-    with _tracked_lock:
-        _tracked_ord.discard(key)
-
-
 def _run_job(job: SellFollowupJob) -> None:
     """체결·소멸 또는 장 종료까지 재추격. max_steps 로 중단하지 않는다(한도 초과 없음).
 
     max_steps 는 알림·대기 간격만 조절하는 소프트 구간이다.
-    거래정지·블랙리스트는 주문 유지 없이 잔여 매도를 취소한다.
     """
     from utils.order_session import current_session
 
@@ -242,12 +191,6 @@ def _run_job(job: SellFollowupJob) -> None:
     soft_steps = int(cfg.get("max_steps", 8) or 8)  # 소프트: 알림/대기 스트레치
     label = f"{job.stk_nm or job.stk_cd}({job.stk_cd})"
     key = f"{_norm_ord(job.ord_no)}:{_norm_stk(job.stk_cd)}"
-
-    # 시작 시점에 이미 거래정지면 재추격 없이 즉시 취소
-    early = _chase_stop_reason(job.stk_cd)
-    if early:
-        _finish_halt_cancel(job, label=label, key=key, steps=0, reason=early)
-        return
 
     steps = 0
     cancel_gap = float(cfg.get("cancel_gap_sec", 0.15) or 0.15)
@@ -264,18 +207,8 @@ def _run_job(job: SellFollowupJob) -> None:
         soft_steps = int(cfg.get("max_steps", 8) or 8)
         cancel_gap = float(cfg.get("cancel_gap_sec", 0.15) or 0.15)
 
-        stop = _chase_stop_reason(job.stk_cd)
-        if stop:
-            _finish_halt_cancel(job, label=label, key=key, steps=steps, reason=stop)
-            return
-
         session = current_session()
         if session is None:
-            # 거래정지·블랙리스트는 장종료에도 주문 유지하지 않고 취소
-            halt = _chase_stop_reason(job.stk_cd)
-            if halt:
-                _finish_halt_cancel(job, label=label, key=key, steps=steps, reason=halt)
-                return
             record_sell_followup_outcome(
                 status="session_end",
                 code=job.stk_cd,
@@ -367,21 +300,13 @@ def _run_job(job: SellFollowupJob) -> None:
 
 
 def schedule_sell_followup(job: SellFollowupJob) -> None:
-    """시장가 매도 접수 직후 호출. 설정 off 이거나 주문번호 없으면 무시.
-
-    거래정지·블랙리스트면 재추격 스레드를 띄우지 않고 즉시 취소한다.
-    """
+    """시장가 매도 접수 직후 호출. 설정 off 이거나 주문번호 없으면 무시."""
     cfg = get_sell_followup_settings()
     if not cfg.get("enabled", True):
         return
     if not job.ord_no or job.ord_no in ("-", "0"):
         return
     key = f"{_norm_ord(job.ord_no)}:{_norm_stk(job.stk_cd)}"
-    halt = _chase_stop_reason(job.stk_cd)
-    if halt:
-        label = f"{job.stk_nm or job.stk_cd}({job.stk_cd})"
-        _finish_halt_cancel(job, label=label, key=key, steps=0, reason=halt)
-        return
     with _tracked_lock:
         if key in _tracked_ord:
             return

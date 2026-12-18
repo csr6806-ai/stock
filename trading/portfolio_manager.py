@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from utils.formatters import abs_int
-from utils.stock_blacklist import is_weight_excluded, normalize_stk_cd
+from utils.stock_blacklist import normalize_stk_cd
 
 MAX_WEIGHT_PCT = 20  # 종목당 최대 비중 (%)
 HEAVY_WEIGHT_PCT = 10  # auto sell 위험 가중 시작 비중 (%)
@@ -79,10 +79,6 @@ class Portfolio:
 
     @property
     def total_assets(self) -> int:
-        """전체 자산(비중 분모). 거래정지·블랙리스트 동결 종목 매입은 제외."""
-        if self.positions:
-            active_purchase = sum(p.purchase for p in self.active_positions().values())
-            return active_purchase + self.deposit
         return self.total_purchase + self.deposit
 
     @property
@@ -116,26 +112,21 @@ class Portfolio:
 
     # -- 포트폴리오 리스크 (trading/portfolio_risk.py) 용: 평가금액 기준 ------------------
 
-    def active_positions(self) -> dict[str, Position]:
-        """비중·섹터 집계용 — 거래정지/블랙리스트(동결) 종목 제외."""
-        return {c: p for c, p in self.positions.items() if not is_weight_excluded(c)}
-
     @property
     def equity_value(self) -> int:
-        """주식 평가금액 합계 (현재가 기준 노출액). 동결·거래정지 종목 제외."""
-        return sum(p.evaluation for p in self.active_positions().values())
+        """주식 평가금액 합계 (현재가 기준 노출액)."""
+        return sum(p.evaluation for p in self.positions.values())
 
     @property
     def market_assets(self) -> int:
-        """평가 기준 총자산 = 활성 주식 평가 + D+2 예수금 (동결 잔고는 비중 분모에서 제외)."""
+        """평가 기준 총자산 = 주식 평가금액 + D+2 예수금 (매수해도 예수금↔주식으로 옮겨갈 뿐 합계 불변)."""
         return self.equity_value + self.deposit
 
     def sector_groups(self, sector_of: Callable[[str], str] = None) -> dict[str, SectorExposure]:
-        """보유 종목을 섹터(업종)별로 묶은 노출 현황 {섹터명: SectorExposure}. 업종 미확인은 '' 키.
-        거래정지·블랙리스트 종목은 제외."""
+        """보유 종목을 섹터(업종)별로 묶은 노출 현황 {섹터명: SectorExposure}. 업종 미확인은 '' 키."""
         sector_of = sector_of or stock_sector
         out: dict[str, SectorExposure] = {}
-        for p in self.active_positions().values():
+        for p in self.positions.values():
             name = sector_of(p.code)
             g = out.setdefault(name, SectorExposure(name))
             g.codes.append(p.code)

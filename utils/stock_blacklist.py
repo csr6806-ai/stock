@@ -34,26 +34,6 @@ def is_blacklisted(stk_cd: str) -> bool:
     return code in set(list_codes())
 
 
-def is_weight_excluded(stk_cd: str) -> bool:
-    """주식 비중·섹터 리스크 집계에서 제외할지.
-
-    블랙리스트(거래정지 auto purge 등) 또는 종목정보 감리구분이 거래정지면 True.
-    동결 잔고가 신규 매수 여력·섹터 한도를 잠그지 않게 한다.
-    """
-    code = normalize_stk_cd(stk_cd)
-    if not code:
-        return False
-    if is_blacklisted(code):
-        return True
-    try:
-        from utils.stock_lookup import lookup_stock_meta
-
-        audit = str(lookup_stock_meta(code).get("audit") or "")
-    except Exception:
-        return False
-    return "거래정지" in audit
-
-
 def trade_block_reason(stk_cd: str) -> str | None:
     code = normalize_stk_cd(stk_cd)
     if not code or not is_blacklisted(code):
