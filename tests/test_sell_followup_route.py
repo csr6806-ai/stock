@@ -125,7 +125,8 @@ class SellFollowupNoExhaustTest(unittest.TestCase):
         self.assertNotIn("exhausted", statuses)
         self.assertIn("filled", statuses)
 
-    def test_halt_stops_without_exhaust(self) -> None:
+    def test_halt_cancels_order_no_keep(self) -> None:
+        """아시아나 등 거래정지 — 주문 유지 없이 미체결 취소."""
         from trading.sell_followup import SellFollowupJob, _run_job
 
         job = SellFollowupJob(
@@ -151,6 +152,7 @@ class SellFollowupNoExhaustTest(unittest.TestCase):
                 "trading.sell_followup._chase_stop_reason",
                 return_value="거래정지·블랙리스트",
             ),
+            mock.patch("trading.sell_followup._cancel_open_sell", return_value=True) as cancel,
             mock.patch("trading.sell_followup._notify") as notify,
             mock.patch("trading.sell_followup.record_sell_followup_outcome") as outcome,
             mock.patch("utils.order_session.current_session") as cs,
@@ -161,8 +163,11 @@ class SellFollowupNoExhaustTest(unittest.TestCase):
             cs.return_value = Session("KRX 정규장", _T(9, 0), _T(15, 20))
             _run_job(job)
 
-        self.assertEqual(outcome.call_args.kwargs.get("status"), "halt_stop")
-        self.assertNotIn("한도", notify.call_args.args[0])
+        cancel.assert_called_once()
+        self.assertEqual(outcome.call_args.kwargs.get("status"), "halt_cancel")
+        msg = notify.call_args.args[0]
+        self.assertIn("취소", msg)
+        self.assertNotIn("주문 유지)", msg)
 
 
 if __name__ == "__main__":
