@@ -12,6 +12,7 @@ SERVICE="ai-stock"
 BRANCH="main"
 FORCE=0
 NOTIFY_LOG="${ROOT}/logs/deploy_notify.log"
+HALT_FLAG="${ROOT}/config/data/server_halt.flag"
 
 for arg in "$@"; do
   case "$arg" in
@@ -188,12 +189,19 @@ cd "$ROOT"
 PREV_COMMIT="$(git rev-parse HEAD)"
 log "PREV_COMMIT=${PREV_COMMIT}"
 
+# telegram `halt` — 로컬 PC 전환 등으로 완전 정지. 플래그가 있으면 서비스 재기동 금지.
+server_halted() { [[ -f "$HALT_FLAG" ]]; }
+
 git fetch origin "$BRANCH"
 
 LOCAL="$(git rev-parse HEAD)"
 REMOTE="$(git rev-parse "origin/${BRANCH}")"
 if [[ "$LOCAL" == "$REMOTE" && "$FORCE" -eq 0 ]]; then
-  log "already up-to-date (${LOCAL}) — no Telegram (skip spam)"
+  if server_halted; then
+    log "already up-to-date (${LOCAL}) — server halt active, skip restart"
+  else
+    log "already up-to-date (${LOCAL}) — no Telegram (skip spam)"
+  fi
   exit 0
 fi
 
@@ -205,6 +213,12 @@ git pull --ff-only origin "$BRANCH"
 chmod +x "${ROOT}/scripts/"*.sh 2>/dev/null || true
 if command -v chcon >/dev/null 2>&1; then
   chcon -R -t bin_t "${ROOT}/scripts/" 2>/dev/null || true
+fi
+if server_halted; then
+  log "server_halt.flag present — code pulled, skipping ensure_autodeploy_timer / service restart"
+  SHORT="$(git rev-parse --short HEAD)"
+  log "[OK] halt: updated to ${SHORT} without restart (was ${PREV_COMMIT:0:7})"
+  exit 0
 fi
 ensure_autodeploy_timer
 NEW_COMMIT="$(git rev-parse HEAD)"

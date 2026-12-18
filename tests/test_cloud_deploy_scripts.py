@@ -60,6 +60,10 @@ class CloudDeployScriptsTest(unittest.TestCase):
         self.assertIn("dashboard/", text)
         self.assertIn("ensure_autodeploy_timer", text)
         self.assertIn("OnUnitActiveSec=30s", text)
+        # telegram halt: pull ok, no service restart
+        self.assertIn("server_halt.flag", text)
+        self.assertIn("server_halted", text)
+        self.assertIn("skipping ensure_autodeploy_timer", text)
 
     def test_deploy_ps1(self) -> None:
         text = DEPLOY_PS1.read_text(encoding="utf-8")

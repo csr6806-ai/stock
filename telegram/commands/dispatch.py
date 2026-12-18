@@ -91,6 +91,16 @@ def dispatch_command(text: str) -> str | None:
         from telegram.app_shutdown import restart_program
 
         return restart_program()
+    halt_command = lower_command.lstrip("/")
+    if halt_command == "halt" or halt_command.startswith("halt "):
+        from telegram.commands.halt_cmd import handle_halt
+
+        parts = command.split()
+        return handle_halt(parts[1:])
+    if halt_command == "unhalt":
+        from telegram.commands.halt_cmd import handle_unhalt
+
+        return handle_unhalt()
     if lower_command in ("autoreload", "devreload") or lower_command.startswith(
         ("autoreload ", "devreload "),
     ):
