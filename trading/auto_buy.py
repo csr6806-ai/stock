@@ -62,7 +62,7 @@ from trading.fractional_manager import (
     tranche_amount,
 )
 from trading.panic_review import PanicItem, PanicPending, orders_from, review_holdings, review_lines
-from trading.portfolio_manager import MAX_WEIGHT_PCT, Portfolio, get_portfolio
+from trading.portfolio_manager import MAX_WEIGHT_PCT, Portfolio, get_portfolio, sync_portfolio_deposit
 from trading.entry_guard import SOURCE_AUTO, GuardResult, check_entry, record_entry
 from trading.recm_scoring import DEFAULT_STRATEGY, PanicBuy, ScaleIn
 from trading.recm_total import TotalItem, run_total
@@ -1222,6 +1222,21 @@ def _buy_from_total(
         result.budget_fit_note = note
         if progress:
             progress(f"[{label}] {note}")
+    # 비중 한도·시황 여력은 portfolio.deposit 기준 — kt00004 과소 예수금을 kt00001 D+2 로 맞춤
+    prev_dep = int(getattr(portfolio, "deposit", 0) or 0)
+    if sync_portfolio_deposit(portfolio, deposit):
+        sync_note = (
+            f"비중계산 예수금 보정: 잔고응답 {prev_dep:,}원 → D+2 {deposit:,}원 "
+            f"(종목당 한도 {portfolio.weight_cap:,}원)"
+        )
+        result.budget_fit_note = (
+            f"{result.budget_fit_note} · {sync_note}".strip(" ·")
+            if result.budget_fit_note
+            else sync_note
+        )
+        print(f"[auto_buy] {sync_note}", flush=True)
+        if progress:
+            progress(f"[{label}] {sync_note}")
     result.budget = fitted
     result.deposit = deposit
     result.max_deposit_mode = is_max_deposit_mode(fitted, deposit, cfg)
