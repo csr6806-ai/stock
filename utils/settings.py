@@ -404,6 +404,8 @@ def get_auto_buy_settings() -> dict:
         "buy_stale_soften": bool(merged.get("buy_stale_soften", True)),
         "basket_skip_to_half": bool(merged.get("basket_skip_to_half", True)),
         "gemini_reject_soften": bool(merged.get("gemini_reject_soften", True)),
+        # AI 분할 HALT → ½배정 (막연한 'N차 이후' 미주문 방지). false 면 기존처럼 SKIP
+        "tranche_halt_soften": bool(merged.get("tranche_halt_soften", True)),
         # 2·3차: 저장 타겟을 현재 여력 이하로만 하향 재클램프 (상향 금지)
         "target_budget_reclamp": bool(merged.get("target_budget_reclamp", True)),
         # 1R 리스크 균등 포지션 사이징
