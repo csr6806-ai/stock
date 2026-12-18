@@ -10,12 +10,12 @@ def fn_kt10001(
     *,
     fill_priority: bool = False,
 ) -> dict:
-    """주식 매도주문 TR(kt10001) 호출 — 시장가 매도.
+    """주식 매도주문 TR(kt10001) 호출 — 시장가/최유리 매도.
 
     거래소·매매구분은 시간대별로 utils.order_session 이 정한다 (NXT 프리·애프터마켓은 현재가 -2틱 지정가,
     모의투자 15:40~16:00 은 장마감후 시간외 종가). 정규장 외 주문이면 응답에 order_session 안내를 붙인다.
 
-    fill_priority=True: 미체결 재주문용 — 정규장에서 최유리지정가 + 실전 SOR 로 체결을 우선한다.
+    정규장 시장가 매도는 기본 최유리지정가(6)+실전 SOR. fill_priority 는 동일 경로(재주문 태그용).
     """
     route = resolve_order_route(host, stk_cd, "sell", None, fill_priority=fill_priority)
     if route.blocked:

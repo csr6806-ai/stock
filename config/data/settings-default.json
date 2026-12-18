@@ -43,9 +43,10 @@
   },
   "sell_followup": {
     "enabled": true,
-    "timeout_sec": 20,
-    "max_steps": 5,
-    "reconcile_min_age_sec": 30
+    "timeout_sec": 5,
+    "max_steps": 8,
+    "reconcile_min_age_sec": 8,
+    "cancel_gap_sec": 0.15
   },
   "sell_cooldown_hours": 0,
   "trade_costs": {

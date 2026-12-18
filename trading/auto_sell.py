@@ -775,7 +775,7 @@ def _send_sell(host: str, ex: SellExecution) -> None:
     ex.stop_registered = entry is not None
     try:
         with strategy_scope(STRATEGY_TAG):
-            result = fn_kt10001(host, code, ex.qty)
+            result = fn_kt10001(host, code, ex.qty, fill_priority=True)
         if result.get("return_code") not in (0, "0", None):
             ex.error = f"매도 실패: {result.get('return_msg', '알 수 없는 오류')}"
         else:

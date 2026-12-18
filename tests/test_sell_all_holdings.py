@@ -63,7 +63,7 @@ class SellAllHoldingsTest(unittest.TestCase):
             mock.patch.object(sell_cmd, "_place_sell", return_value="매도 주문 접수 완료: 7주") as place,
         ):
             msg = sell_cmd.handle_sell_all()
-        place.assert_called_once_with("https://host", "010140", 7)
+        place.assert_called_once_with("https://host", "010140", 7, stk_nm="삼성중공업")
         self.assertIn("삼성중공업(010140) 7주", msg)
         self.assertIn("매도 주문 접수 완료", msg)
 
