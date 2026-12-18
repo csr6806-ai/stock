@@ -236,6 +236,7 @@ class AutoBuyResult:
     vi_guard_report: str = ""  # 장중 VI 변동성 안전장치 요약
     compound_soften_summary: str = ""  # 복합감액·재배분 요약
     max_deposit_mode: bool = False  # 예산≈예수금 최대예수금 모드
+    budget_fit_note: str = ""  # 예수금 하향 조정 안내
 
     @property
     def spent(self) -> int:
@@ -427,13 +428,45 @@ def available_deposit(host: str) -> int:
     return int(fetch_d2_deposit(host))
 
 
-def check_deposit(host: str, budget: int) -> int:
-    """D+2 추정예수금이 예산 이상이면 그 금액, 부족하면 AutoBuyError."""
+_MIN_BUY_BUDGET = 10_000
+
+
+def fit_budget_to_deposit(
+    host: str,
+    budget: int,
+    *,
+    min_budget: int = _MIN_BUY_BUDGET,
+) -> tuple[int, int]:
+    """요청 예산을 D+2 예수금에 맞춘다. returns (effective_budget, deposit).
+
+    분석·대기 중 예수금이 소폭 줄거나, 스케줄이 찍어 둔 전액 예산이
+    최신 예수금보다 커져도 바로 취소하지 않고 예수금 한도로 하향한다.
+    예수금이 min_budget 미만일 때만 AutoBuyError.
+    """
     deposit = available_deposit(host)
-    if deposit < budget:
+    bud = max(0, int(budget))
+    min_b = max(0, int(min_budget))
+    if deposit >= bud:
+        return bud, deposit
+    if deposit < min_b:
         raise AutoBuyError(
-            f"예수금 부족 — D+2 추정예수금 {deposit:,}원 < 투자금액 {budget:,}원. 실행을 취소합니다."
+            f"예수금 부족 — D+2 추정예수금 {deposit:,}원 < 최소 투자금액 {min_b:,}원. "
+            "실행을 취소합니다."
         )
+    print(
+        f"[auto_buy] 예산 하향: 요청 {bud:,}원 → D+2 예수금 {deposit:,}원",
+        flush=True,
+    )
+    return deposit, deposit
+
+
+def check_deposit(host: str, budget: int) -> int:
+    """D+2 추정예수금 조회. 예산이 더 커도 취소하지 않고 예수금만 반환한다.
+
+    실제 집행 예산은 fit_budget_to_deposit / _buy_from_total 에서 맞춘다.
+    예수금이 최소 투자금액 미만이면 AutoBuyError.
+    """
+    _fitted, deposit = fit_budget_to_deposit(host, budget)
     return deposit
 
 
@@ -1142,20 +1175,27 @@ def _buy_from_total(
         apply_buy_signal_freshness(result, cfg)
     except Exception as exc:
         print(f"[{label}] signal TTL: {exc}", flush=True)
-    result.deposit = check_deposit(host, budget)
-    result.max_deposit_mode = is_max_deposit_mode(budget, result.deposit, cfg)
+    fitted, deposit = fit_budget_to_deposit(host, budget)
+    if fitted < budget:
+        note = f"요청 예산 {budget:,}원 → D+2 예수금 {deposit:,}원으로 하향 조정"
+        result.budget_fit_note = note
+        if progress:
+            progress(f"[{label}] {note}")
+    result.budget = fitted
+    result.deposit = deposit
+    result.max_deposit_mode = is_max_deposit_mode(fitted, deposit, cfg)
     asyncio.run(
         cascade_orders(
             host,
             result.ranked,
-            budget,
+            fitted,
             cfg["limit_ticks"],
             portfolio,
             strategy,
             deposit=result.deposit,
         )
     )
-    result.risk_sizing_report = format_risk_sizing_report(result.ranked, budget, cfg)
+    result.risk_sizing_report = format_risk_sizing_report(result.ranked, fitted, cfg)
     result.vi_guard_report = format_vi_guard_report(result.ranked)
     result.compound_soften_summary = format_compound_soften_summary(result.ranked)
     prepare_panic_pending(result, cfg["limit_ticks"], label)
@@ -1631,6 +1671,8 @@ def format_report(result: AutoBuyResult) -> str:
         f"* 설정 예산: {result.budget:,}원",
         f"* 최종 집행: {spent:,}원 (잔액: {result.budget - spent:,}원)",
     ]
+    if result.budget_fit_note:
+        lines.append(f"* {result.budget_fit_note}")
     if result.max_deposit_mode:
         lines.append("* 예산 모드: 최대 예수금 (1차 타겟 전액 집행)")
     if result.signal_age_sec or result.signal_stale:
