@@ -82,9 +82,17 @@ def notify_ctrl_c_shutdown() -> None:
 
 
 def power_off() -> None:
-    """명령 워커 스레드에서도 프로세스 전체를 끝낸다 (sys.exit 는 스레드만 끝나므로 os._exit)."""
+    """명령 워커 스레드에서도 프로세스 전체를 끝낸다 (sys.exit 는 스레드만 끝나므로 os._exit).
+
+    Oracle systemd(ai-stock) · autodeploy(30초)가 다시 띄울 수 있다.
+    클라우드를 완전히 끄고 로컬로 전환하려면 `halt` 를 사용한다.
+    """
     print("프로그램 종료 명령 수신", flush=True)
-    _shutdown("프로그램이 종료되었습니다. (power off)")
+    _shutdown(
+        "프로그램이 종료되었습니다. (power off)\n"
+        "참고: Oracle에서는 systemd/autodeploy가 다시 기동할 수 있습니다. "
+        "완전 정지는 halt 명령을 사용하세요."
+    )
     os._exit(0)
 
 

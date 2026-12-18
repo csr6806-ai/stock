@@ -117,10 +117,29 @@
 |------|------|
 | `help` | 텔레그램 전체 명령 요약 |
 | `help {명령}` | 해당 명령만 사용법 (예: `help sched`, `help watch`, `help recmchart 수급`) |
-| `power off` | 백그라운드 작업 정지·키움 로그아웃·텔레그램 알림 후 프로세스 **종료** |
+| `power off` | 백그라운드 작업 정지·키움 로그아웃·텔레그램 알림 후 프로세스 **종료**. Oracle에서는 **systemd(`ai-stock`)·autodeploy(30초)** 가 다시 띄울 수 있음 → 완전 정지는 `halt` |
+| `halt` | **클라우드 완전 정지**. `config/data/server_halt.flag` 기록 후 `ai-stock-autodeploy.timer`·`ai-stock`·대시보드를 `systemctl stop`. 이후 `cloud_update.sh`는 pull만 하고 **재기동하지 않음**. 로컬 PC로 전환할 때 사용. 예약(`rsv`) 불가 |
+| `halt status` | halt 플래그 ON/OFF·시각·사유 |
+| `halt clear` / `unhalt` | 플래그 삭제 후 `ai-stock`·autodeploy 타이머 재기동 시도. 봇이 이미 꺼져 있으면 SSH에서 `systemctl start` 필요 |
 | `restart` / `/restart` | 위와 같이 정리한 뒤 **자동 재기동** (수정한 코드 반영, 약 10~20초). `main.py` 감독 프로세스가 봇을 자식 프로세스로 실행하다가 종료 코드 75 를 받으면 다시 띄움 (`utils/process_control.py`). 재기동 중 보낸 메시지는 무시되며, 진행 중 분석·승인 대기 매도는 취소, 자동 손절 감시·분할 매매는 재기동 후 자동 재개. 예약(`rsv`) 불가 |
 | `autoreload` · `devreload` | 소스 자동 재기동 설정 조회 (`settings.json` `dev_autoreload`) |
 | `autoreload on` · `off` | changelog 와 동일 범위 감시. **마지막 저장 후 settle(기본 8초) 동안 추가 mtime 변경 없을 때만** 재기동(Cursor 다파일 순차 저장 시 타이머 리셋). 변경 `.py` **구문 검사** 통과 후 restart. main.py 감독 자식에서만 동작 |
+
+#### 로컬 PC에 최신 소스 맞추기 (재기동만으로는 부족할 때)
+
+`restart` / `main.py` 기동 시 `git pull --ff-only origin main` 을 시도하지만, **로컬이 main이 아니거나·커밋이 갈라졌거나·수정 파일이 pull을 막으면** 예전 코드로 그대로 기동한다. 한동안 PC를 안 썼다면:
+
+```text
+cd <ai-stock 폴더>
+git fetch origin
+git checkout main
+git status
+git pull --ff-only origin main
+```
+
+- pull이 거절되면: 로컬 전용 수정이 있는지 `git status`로 확인. 버려도 되면 `git checkout -- .` 후 다시 pull (또는 백업 후 `git reset --hard origin/main`).
+- `config/config.py`·`config/data/settings.json` 등은 gitignore라 **원격에 없음** — 로컬 파일을 그대로 둔다.
+- 클라우드를 끈 뒤 로컬만 쓸 때: 텔레그램 `halt` → PC에서 위 pull → `python main.py` (또는 기존 실행 방법).
 
 ---
 
@@ -857,7 +876,7 @@ stop ddcrs
 | `rsv remove {번호}` | |
 | `rsv remove all` | 전체 삭제 |
 
-**예약 불가**: `rsv …`, `power off`, `restart` 로 시작하는 명령.
+**예약 불가**: `rsv …`, `power off`, `restart`, `halt`, `unhalt` 로 시작하는 명령.
 
 예:
 
@@ -940,6 +959,7 @@ rsv once 15:20 sell all
 | 패닉 추매 판정 성과 확인 | `panic perf` |
 | 보유 종목 패닉 추매 백테스트 | `panic bt` |
 | 종료 | `power off` |
+| 클라우드 완전 정지 (로컬 전환) | `halt` |
 | 프로그램 재시작 / 수정한 코드 반영 | `restart` |
 
 ---
@@ -978,7 +998,7 @@ rsv once 15:20 sell all
 아래만 **공식 진입점**입니다 (공백·대소문자 규칙 준수).
 
 ```
-power off | restart (앞에 / 허용)
+power off | restart (앞에 / 허용) | halt | halt status | halt clear | unhalt
 autoreload | devreload | autoreload on | autoreload off
 login paper | login real | login renewal {HH:MM}
 kis login paper | kis login real | kis status | kis logout | kis r | kis price | kis flow | kis anal | kis live | kis buy | kis sell

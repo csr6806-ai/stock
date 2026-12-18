@@ -8,7 +8,7 @@ from utils.reservations import (
     update_reservation_time,
 )
 
-_BLOCKED_PREFIXES = ("rsv ", "power off", "restart", "/restart")
+_BLOCKED_PREFIXES = ("rsv ", "power off", "restart", "/restart", "halt", "unhalt")
 
 
 def _parse_time(time_str: str) -> str | None:
@@ -24,7 +24,7 @@ def _validate_command(command: str) -> str | None:
         return "예약할 명령어를 입력해 주세요."
 
     if command.lower().startswith(_BLOCKED_PREFIXES):
-        return "rsv, power off, restart 명령은 예약할 수 없습니다."
+        return "rsv, power off, restart, halt, unhalt 명령은 예약할 수 없습니다."
 
     return None
 
