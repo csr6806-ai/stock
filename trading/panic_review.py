@@ -437,7 +437,7 @@ def execute_pending(host: str, pending: PanicPending) -> list[PanicExecution]:
     )
     from trading.fractional_manager import manager as fractional, position_notional_krw
     from trading.market_analyzer import get_market_status
-    from trading.portfolio_manager import MAX_WEIGHT_PCT, get_portfolio
+    from trading.portfolio_manager import MAX_WEIGHT_PCT, get_portfolio, sync_portfolio_deposit
     from trading.recm_scoring import ScaleIn
     from utils.krx_tick import price_plus_ticks
     from utils.sell_cooldown import buy_block_reason
@@ -451,6 +451,7 @@ def execute_pending(host: str, pending: PanicPending) -> list[PanicExecution]:
         raise AutoBuyError(closed)
     portfolio = get_portfolio(host, refresh=True)
     fitted, _deposit = fit_budget_to_deposit(host, pending.budget)
+    sync_portfolio_deposit(portfolio, _deposit)
     markets = get_market_status(host)
     states = fractional.snapshot()
     watched = auto_stop.registered_codes()

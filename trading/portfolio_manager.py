@@ -190,6 +190,13 @@ def _fetch(host: str) -> Portfolio:
         )
     deposit = abs_int(body.get("d2_entra")) or abs_int(body.get("entr"))
     total_purchase = abs_int(body.get("tot_pur_amt")) or sum(p.purchase for p in positions.values())
+    # kt00004 d2_entra/entr 가 비거나 과소(샘플·잘림)여도 추정예탁으로 예수금을 보정한다.
+    # (auto buy 예산은 kt00001 D+2 를 쓰는데 비중 한도만 매입액 기준으로 수십만원에 묶이던 문제 방지)
+    deposit = _reconcile_deposit_with_assets(
+        deposit,
+        equity=sum(p.evaluation for p in positions.values()) or abs_int(body.get("tot_est_amt")),
+        estimated_assets=abs_int(body.get("prsm_dpst_aset_amt")) or abs_int(body.get("aset_evlt_amt")),
+    )
     return Portfolio(
         deposit,
         total_purchase,
@@ -197,6 +204,46 @@ def _fetch(host: str) -> Portfolio:
         day_pnl=_signed_float(body.get("tdy_lspft")),
         day_pnl_rate=_signed_float(body.get("tdy_lspft_rt")),
     )
+
+
+def _reconcile_deposit_with_assets(
+    deposit: int,
+    *,
+    equity: int,
+    estimated_assets: int,
+    min_gap_krw: int = 1_000_000,
+) -> int:
+    """추정예탁 − 주식평가 ≈ 예수금. 응답 예수금이 이보다 현저히 작으면 보정."""
+    dep = max(0, int(deposit or 0))
+    eq = max(0, int(equity or 0))
+    assets = max(0, int(estimated_assets or 0))
+    if assets <= 0:
+        return dep
+    inferred = max(0, assets - eq)
+    if inferred <= 0:
+        return dep
+    if inferred - dep >= min_gap_krw and dep < inferred * 0.5:
+        return inferred
+    return dep
+
+
+def sync_portfolio_deposit(portfolio: Portfolio, deposit: int) -> bool:
+    """auto buy 예산용 D+2(kt00001)로 포트폴리오 예수금을 맞춘다.
+
+    비중 한도(weight_cap)·시황 주식비중 여력이 kt00004 과소 예수금에 묶이지 않게 한다.
+    값이 바뀌면 True.
+    """
+    dep = max(0, int(deposit or 0))
+    if dep <= 0:
+        return False
+    cur = max(0, int(getattr(portfolio, "deposit", 0) or 0))
+    if cur == dep:
+        return False
+    # 예산 예수금이 잔고 응답보다 의미 있게 클 때만 상향(하향은 fit_budget 이 예산을 줄임)
+    if dep > cur:
+        portfolio.deposit = dep
+        return True
+    return False
 
 
 class PortfolioManager:
