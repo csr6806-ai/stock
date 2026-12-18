@@ -188,12 +188,15 @@ def _run_job(job: SellFollowupJob) -> None:
     key = f"{_norm_ord(job.ord_no)}:{_norm_stk(job.stk_cd)}"
 
     steps = 0
+    cancel_gap = float(cfg.get("cancel_gap_sec", 0.15) or 0.15)
     while steps < max_steps:
-        time.sleep(max(1.0, sec))
+        # 첫 확인은 짧게, 이후는 timeout_sec (기본 5초)
+        time.sleep(max(1.0, 2.0 if steps == 0 else sec))
         cfg = get_sell_followup_settings()
         if not cfg.get("enabled", True):
             return
-        sec = float(cfg.get("timeout_sec", 20) or 20)
+        sec = float(cfg.get("timeout_sec", 5) or 5)
+        cancel_gap = float(cfg.get("cancel_gap_sec", 0.15) or 0.15)
 
         session = current_session()
         if session is None:
@@ -246,7 +249,7 @@ def _run_job(job: SellFollowupJob) -> None:
         steps += 1
         if not _cancel(job.host, job.ord_no, job.stk_cd, row):
             continue
-        time.sleep(0.4)
+        time.sleep(max(0.05, cancel_gap))
         new_no = _place_aggressive_sell(job.host, job.stk_cd, remain, strategy=job.strategy)
         if not new_no:
             record_sell_followup_outcome(

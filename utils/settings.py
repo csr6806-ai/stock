@@ -198,25 +198,76 @@ def get_buy_time_settings() -> tuple[int, str]:
 
 
 def get_sell_followup_settings() -> dict:
-    """시장가 매도 미체결 감시·재주문 (trading/sell_followup.py)."""
-    block = _merged_block("sell_followup")
+    """시장가 매도 미체결 감시·재주문 (trading/sell_followup.py).
+
+    레거시 timeout≥15 / reconcile≥20 이면 기본(5/8)로 한 번 당겨 저장해
+    sell all·시장가 잔류를 빨리 재추격한다.
+    """
+    settings = load_settings()
+    defaults = load_json(DEFAULT_FILE).get("sell_followup", {})
+    block = dict(settings.get("sell_followup") or {})
+    merged = {**defaults, **block}
     try:
-        timeout = max(5.0, float(block.get("timeout_sec", 20)))
+        timeout = max(2.0, float(merged.get("timeout_sec", 5)))
     except (TypeError, ValueError):
-        timeout = 20.0
+        timeout = 5.0
     try:
-        max_steps = max(1, int(block.get("max_steps", 5)))
+        max_steps = max(1, int(merged.get("max_steps", 8)))
     except (TypeError, ValueError):
-        max_steps = 5
+        max_steps = 8
     try:
-        reconcile_age = max(0.0, float(block.get("reconcile_min_age_sec", 30)))
+        reconcile_age = max(0.0, float(merged.get("reconcile_min_age_sec", 8)))
     except (TypeError, ValueError):
-        reconcile_age = 30.0
+        reconcile_age = 8.0
+    try:
+        cancel_gap = max(0.05, float(merged.get("cancel_gap_sec", 0.15)))
+    except (TypeError, ValueError):
+        cancel_gap = 0.15
+
+    # 레거시 느린 값(명시된 timeout≥15 등) → 기본으로 승격·저장
+    changed = False
+    if "timeout_sec" in block:
+        try:
+            if float(block.get("timeout_sec") or 0) >= 15:
+                block["timeout_sec"] = int(defaults.get("timeout_sec", 5) or 5)
+                timeout = float(block["timeout_sec"])
+                changed = True
+        except (TypeError, ValueError):
+            pass
+    if "reconcile_min_age_sec" in block:
+        try:
+            if float(block.get("reconcile_min_age_sec") or 0) >= 20:
+                block["reconcile_min_age_sec"] = float(defaults.get("reconcile_min_age_sec", 8) or 8)
+                reconcile_age = float(block["reconcile_min_age_sec"])
+                changed = True
+        except (TypeError, ValueError):
+            pass
+    if "max_steps" in block:
+        try:
+            if int(block.get("max_steps") or 0) < int(defaults.get("max_steps", 8) or 8) and int(
+                block.get("max_steps") or 0
+            ) <= 5:
+                block["max_steps"] = int(defaults.get("max_steps", 8) or 8)
+                max_steps = int(block["max_steps"])
+                changed = True
+        except (TypeError, ValueError):
+            pass
+    if block and "cancel_gap_sec" not in block:
+        block["cancel_gap_sec"] = cancel_gap
+        changed = True
+    if changed:
+        settings["sell_followup"] = {**defaults, **block}
+        try:
+            save_settings(settings)
+        except Exception:
+            pass
+
     return {
-        "enabled": bool(block.get("enabled", True)),
+        "enabled": bool(merged.get("enabled", True)),
         "timeout_sec": timeout,
         "max_steps": max_steps,
         "reconcile_min_age_sec": reconcile_age,
+        "cancel_gap_sec": cancel_gap,
     }
 
 

@@ -12,8 +12,7 @@ from utils.order_session import resolve_order_route
 
 
 class SellOrderRouteTest(unittest.TestCase):
-    def test_regular_market_sell_uses_sor_on_real(self) -> None:
-        now = datetime(2026, 12, 15, 9, 16, 26)
+    def test_regular_market_sell_uses_best_and_sor_on_real(self) -> None:
         with (
             mock.patch("utils.order_session.is_mock", return_value=False),
             mock.patch("utils.order_session.current_session") as cs,
@@ -24,7 +23,8 @@ class SellOrderRouteTest(unittest.TestCase):
             cs.return_value = Session("KRX 정규장", _T(9, 0), _T(15, 20))
             route = resolve_order_route("https://api.kiwoom.com", "020560", "sell", None)
         self.assertEqual(route.stex, "SOR")
-        self.assertEqual(route.trde_tp, "3")
+        self.assertEqual(route.trde_tp, "6")
+        self.assertIn("최유리", route.note)
         self.assertFalse(route.blocked)
 
     def test_fill_priority_sell_uses_best_bid_type(self) -> None:
@@ -54,7 +54,7 @@ class SellOrderRouteTest(unittest.TestCase):
             cs.return_value = Session("KRX 정규장", _T(9, 0), _T(15, 20))
             route = resolve_order_route("https://mockapi.kiwoom.com", "020560", "sell", None)
         self.assertEqual(route.stex, "KRX")
-        self.assertEqual(route.trde_tp, "3")
+        self.assertEqual(route.trde_tp, "6")
 
 
 class SellFollowupSettingsTest(unittest.TestCase):
@@ -63,8 +63,11 @@ class SellFollowupSettingsTest(unittest.TestCase):
 
         cfg = get_sell_followup_settings()
         self.assertTrue(cfg["enabled"])
-        self.assertGreaterEqual(cfg["timeout_sec"], 5)
-        self.assertGreaterEqual(cfg["max_steps"], 1)
+        self.assertLessEqual(cfg["timeout_sec"], 8)
+        self.assertGreaterEqual(cfg["timeout_sec"], 2)
+        self.assertGreaterEqual(cfg["max_steps"], 5)
+        self.assertLessEqual(cfg["reconcile_min_age_sec"], 15)
+        self.assertIn("cancel_gap_sec", cfg)
 
 
 if __name__ == "__main__":

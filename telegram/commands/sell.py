@@ -5,7 +5,7 @@ from utils import session
 from utils.formatters import normalize_stk_cd, parse_qty
 
 
-def _place_sell(host_url: str, stk_cd: str, ord_qty: int) -> str:
+def _place_sell(host_url: str, stk_cd: str, ord_qty: int, *, stk_nm: str = "") -> str:
     from utils.stock_blacklist import trade_block_reason
 
     blocked = trade_block_reason(stk_cd)
@@ -13,7 +13,8 @@ def _place_sell(host_url: str, stk_cd: str, ord_qty: int) -> str:
         return blocked
 
     try:
-        result = fn_kt10001(host_url, stk_cd, ord_qty)
+        # 최유리·SOR 체결우선 (fill_priority) — 일반 시장가 대비 잔류 감소
+        result = fn_kt10001(host_url, stk_cd, ord_qty, fill_priority=True)
     except Exception as exc:
         return f"매도 주문 중 오류가 발생했습니다: {exc}"
 
@@ -23,12 +24,13 @@ def _place_sell(host_url: str, stk_cd: str, ord_qty: int) -> str:
     from trading.trade_log import register_order
     from utils.trade_strategy import current_strategy
 
+    strategy = current_strategy()
     register_order(
         stk_cd,
         "sell",
-        strategy=current_strategy(),
+        strategy=strategy,
         qty=ord_qty,
-        reason=f"수동 매도 · 시장가 · {ord_qty:,}주 (텔레그램 sell)",
+        reason=f"수동 매도 · 최유리·SOR · {ord_qty:,}주 (텔레그램 sell)",
     )
 
     from utils.sell_cooldown import record_sell
@@ -36,7 +38,22 @@ def _place_sell(host_url: str, stk_cd: str, ord_qty: int) -> str:
     from utils.order_session import route_note
 
     record_sell(stk_cd)
-    order_no = result.get("ord_no") or "-"
+    order_no = str(result.get("ord_no") or "-")
+    try:
+        from trading.sell_followup import SellFollowupJob, schedule_sell_followup
+
+        schedule_sell_followup(
+            SellFollowupJob(
+                host=host_url,
+                stk_cd=stk_cd,
+                stk_nm=stk_nm or stk_cd,
+                ord_no=order_no,
+                ord_qty=ord_qty,
+                strategy=strategy or "telegram",
+            )
+        )
+    except Exception as exc:
+        print(f"[sell] sell_followup 등록 실패: {exc}", flush=True)
     return f"매도 주문 접수 완료: {ord_qty}주 (주문번호 {order_no}){route_note(result)}"
 
 
@@ -106,10 +123,16 @@ def handle_sell_all() -> str:
     if not holdings:
         return "보유 중인 종목이 없습니다."
 
-    lines = [f"보유 {len(holdings)}종목 전량 시장가 매도", ""]
-    for stk_cd, ord_qty, stk_nm in holdings:
+    import time
+
+    from utils.multi_order import ORDER_INTERVAL_SEC
+
+    lines = [f"보유 {len(holdings)}종목 전량 최유리·SOR 매도", ""]
+    for idx, (stk_cd, ord_qty, stk_nm) in enumerate(holdings):
+        if idx > 0:
+            time.sleep(ORDER_INTERVAL_SEC)
         label = f"{stk_nm}({stk_cd})" if stk_nm else stk_cd
-        order_msg = _place_sell(host_url, stk_cd, ord_qty)
+        order_msg = _place_sell(host_url, stk_cd, ord_qty, stk_nm=stk_nm)
         lines.append(f"· {label} {ord_qty}주\n  {order_msg}")
 
     return "\n".join(lines)
@@ -158,8 +181,8 @@ def handle_sell(command: str) -> str:
             return f"보유하지 않은 종목입니다: {stk_cd}"
         ord_qty, stk_nm = found
         label = f"{stk_nm}({stk_cd})" if stk_nm else stk_cd
-        order_msg = _place_sell(host_url, stk_cd, ord_qty)
-        return f"{label} 전량 시장가 매도 ({ord_qty}주)\n{order_msg}"
+        order_msg = _place_sell(host_url, stk_cd, ord_qty, stk_nm=stk_nm)
+        return f"{label} 전량 최유리·SOR 매도 ({ord_qty}주)\n{order_msg}"
 
     ord_qty = parse_qty(parts[2], None)
     if ord_qty is None or ord_qty <= 0:

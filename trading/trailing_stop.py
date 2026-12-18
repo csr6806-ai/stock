@@ -309,7 +309,7 @@ def _execute_sell(
                 stk_nm=stk_nm,
                 reason=f"트레일링 스탑: {reason_text}",
             )
-            result = fn_kt10001(host, stk_cd, qty)
+            result = fn_kt10001(host, stk_cd, qty, fill_priority=True)
     except Exception as exc:
         send_message(f"[ERR] 트레일링 매도 실패: {stk_nm}({stk_cd}) — {exc}")
         _restore_after_sell_fail(stk_cd, backoff_sec)

@@ -462,7 +462,7 @@ def _sell(host: str, entry: StopEntry, qty: int, price: int, held_qty: int, reas
                     "PreTP1": 1.0 if entry.pre_tp1_armed else 0.0,
                 },
             )
-            result = fn_kt10001(host, entry.stk_cd, qty)
+            result = fn_kt10001(host, entry.stk_cd, qty, fill_priority=True)
     except Exception as exc:
         _notify(f"[ERR] 자동 청산 {entry.label} 매도 주문 오류: {exc} ({SELL_RETRY_SEC}초 후 재시도)")
         return False
