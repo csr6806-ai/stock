@@ -133,8 +133,11 @@ def resolve_order_route(
         # 정규장: 실전은 KRX+NXT 통합(SOR)로 유동성 편중 미체결을 줄인다 (모의는 KRX만)
         stex = session.stex if mock or session.stex != "KRX" else "SOR"
         if ord_uv is None:
-            # 시장가 매도: 최유리(6)+SOR 로 바로 체결 우선 (일반 시장가 3은 VI·얇은호가에 자주 잔류)
+            # 시장가 매도: 실전은 최유리(6)+SOR. 모의는 RC4026으로 최유리·최우선 불가 → 시장가(3)
             if side == "sell":
+                if mock:
+                    note = f"{session.name} 시장가 (모의 · 최유리 불가 · {stex})"
+                    return OrderRoute(stex, "3", "", note)
                 tag = "미체결 재주문" if fill_priority else "체결우선"
                 note = f"{session.name} 최유리지정가 ({tag} · {stex})"
                 return OrderRoute(stex, "6", "", note)

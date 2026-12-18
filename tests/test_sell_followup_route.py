@@ -43,7 +43,8 @@ class SellOrderRouteTest(unittest.TestCase):
         self.assertEqual(route.trde_tp, "6")
         self.assertIn("최유리", route.note)
 
-    def test_mock_keeps_krx(self) -> None:
+    def test_mock_keeps_krx_market_not_best(self) -> None:
+        """모의는 RC4026으로 최유리 불가 → 시장가(3) + KRX."""
         with (
             mock.patch("utils.order_session.is_mock", return_value=True),
             mock.patch("utils.order_session.current_session") as cs,
@@ -54,7 +55,9 @@ class SellOrderRouteTest(unittest.TestCase):
             cs.return_value = Session("KRX 정규장", _T(9, 0), _T(15, 20))
             route = resolve_order_route("https://mockapi.kiwoom.com", "020560", "sell", None)
         self.assertEqual(route.stex, "KRX")
-        self.assertEqual(route.trde_tp, "6")
+        self.assertEqual(route.trde_tp, "3")
+        self.assertIn("모의", route.note)
+        self.assertIn("최유리 불가", route.note)
 
 
 class SellFollowupSettingsTest(unittest.TestCase):
