@@ -470,7 +470,8 @@ rank 4 cmd 10 gdcrs add () 100000
 | `auto review` | 키움 보유 auto 포지션 **Gemini 장중 리뷰** (주문 없음 · 기본 스케줄 11:00·14:00 `auto_position_advisor`) |
 | `auto sell [종목코드\|종목명] [news]` | 보유 종목(생략 시 전체) 매도 종합 점수 진단 → 🔴 **70점 이상** 3/3 전량 · 🟠 **60~69점** 누적 2/3 · 🟡 **50~59점** 누적 1/3. **실전+confirm** 이면 `y` 승인 후 매도 · **모의 또는 auto trade auto** 이면 진단 직후 자동 매도. `news` = AI 뉴스 악재 가산 |
 | `auto list` | 자동 청산 종목 (수량·평단·손절가·1/2차 익절가·단계·체결 대기/보유). **보유 전 종목이 1분마다 자동 등록**(`exit_policy.cover_all_holdings`, 블랙리스트 제외) |
-| `auto del {종목코드}` | 감시만 해제 (보유 주식은 유지). 보유 중이면 1분 안에 다시 등록되므로 영구 제외는 `blacklist add` |
+| `auto del {종목코드}` | 감시만 해제 (보유 주식은 유지). 보유 중이면 1분 안에 다시 등록되므로 영구 제외는 `auto purge` / `blacklist add` |
+| `auto purge {종목코드\|종목명}` | **거래정지 등 강제 로컬 제외**: 자동청산 감시·분할상태·관심종목 삭제 + 블랙리스트. 증권사 잔고·미체결은 유지 |
 | `auto frac` | 3분할 매수·매도 진행률 (`🟩 [1/3 매수 완료]` 등) · 체결 대기 주문 |
 | `auto frac reset {종목코드}` | 종목 분할 상태 초기화 (보유 주식은 유지, 다음 auto buy 는 1차 진입부터) |
 
@@ -1000,7 +1001,7 @@ rank | rank {1-4} | rank {1-4} cmd [{n}] {템플릿}
 rsv list | rsv once {HH:MM} {명령} | rsv remove {id|all} | rsv {HH:MM} {명령}
 srch {코드}
 buy ... | sell | sell all | sell {코드} [수량]
-auto buy {금액} [seq] [news] | auto score [0~100] | auto sell [코드] [news] | auto list | auto del {코드}      (앞에 / 허용)
+auto buy {금액} [seq] [news] | auto score [0~100] | auto sell [코드] [news] | auto list | auto del {코드} | auto purge {코드}      (앞에 / 허용)
 panic | panic mode {block|review|approve} | panic perf | panic bt [seq] [종목수]      (앞에 / 허용)
 watch add|del {종목}[, …] | watch list [그룹] | watch clear | watch hygiene [그룹] | watch recm|analyze [그룹] [news] | watch buy {금액} [그룹] [news] | watch sell [그룹] [news] | watch groups | watch group {그룹} | watch import {그룹} | watch real [계좌] [add|set|qty|del|list|clear …] | watch real anal {계좌}      (앞에 / 허용)
 us watch add|del|list [그룹]|clear|groups|group|import|quote|recm [그룹] [news]|analyze [그룹] [news]      (미국 · 국내 watch recm 동일 총점 공식)

@@ -23,12 +23,13 @@
     "sell_retry_backoff_sec": 10
   },
   "buy_time": {
-    "timeout_sec": 0,
-    "mode": "off",
+    "timeout_sec": 20,
+    "mode": "market",
     "max_chase_pct": 1.2,
     "max_spread_ticks": 3,
     "allow_market_fallback": true,
-    "max_followup_steps": 10
+    "max_followup_steps": 10,
+    "reconcile_min_age_sec": 30
   },
   "buy_followup": {
     "enabled": true,

@@ -19,6 +19,8 @@ from utils.krx_tick import align_krx_price, krx_tick_size
 from utils.settings import get_buy_followup_guards, get_buy_time_settings
 
 _OUTCOME_PATH = Path(__file__).resolve().parent.parent / "logs" / "review" / "buy_followup_outcomes.jsonl"
+_tracked_lock = threading.Lock()
+_tracked_ord: set[str] = set()
 
 
 @dataclass
@@ -429,6 +431,7 @@ def _parse_price(raw) -> int:
 
 def _holding_qty(host: str, stk_cd: str) -> int:
     from api.kt00004 import fn_kt00004
+    from utils.kt00004_fields import holdings_rows
 
     try:
         result = fn_kt00004(host, get_api_account_number())
@@ -437,23 +440,28 @@ def _holding_qty(host: str, stk_cd: str) -> int:
     if result.get("return_code") not in (0, "0", None):
         return 0
     target = _norm_stk(stk_cd)
-    for item in result.get("acnt_evlt_dtl", []) or []:
+    for item in holdings_rows(result):
         if _norm_stk(str(item.get("stk_cd", ""))) != target:
             continue
         return _parse_int(item.get("rmnd_qty", "0"))
     return 0
 
 
-def _fetch_oso(host: str) -> list[dict]:
+def _fetch_oso(host: str, *, buys_only: bool = False) -> list[dict]:
     from api.ka10075 import fn_ka10075
 
     try:
-        result = fn_ka10075(host)
+        result = fn_ka10075(host, trde_tp="2" if buys_only else "0")
     except Exception:
         return []
     if result.get("return_code") not in (0, "0", None):
         return []
     return [r for r in (result.get("oso") or []) if isinstance(r, dict)]
+
+
+def _is_buy_side(row: dict) -> bool:
+    name = str(row.get("io_tp_nm") or row.get("trde_tp") or "")
+    return "매수" in name or "buy" in name.lower()
 
 
 def _oso_keys(rows: list[dict]) -> frozenset[str]:
@@ -1280,6 +1288,11 @@ def schedule_buy_followup(job: BuyFollowupJob) -> None:
         job.signal_ts = time.time()
     if job.orig_order_price <= 0 and job.ord_uv and job.ord_uv > 0:
         job.orig_order_price = int(job.ord_uv)
+    key = f"{_norm_ord(job.ord_no)}:{_norm_stk(job.stk_cd)}"
+    with _tracked_lock:
+        if key in _tracked_ord:
+            return
+        _tracked_ord.add(key)
     with _stats_lock:
         _session_stats.tracked += 1
 
@@ -1290,3 +1303,69 @@ def schedule_buy_followup(job: BuyFollowupJob) -> None:
         daemon=True,
     )
     thread.start()
+
+
+def reconcile_unfilled_buys(host: str) -> int:
+    """방치된 매수 미체결을 buy_time follow-up에 올려 호가 상향·시장가 전환. 시작한 job 수."""
+    sec, mode = get_buy_time_settings()
+    if mode == "off" or sec <= 0 or not host:
+        return 0
+    guards = get_buy_followup_guards()
+    if not bool(guards.get("enabled", True)):
+        return 0
+    try:
+        min_age = float(guards.get("reconcile_min_age_sec", 30) or 30)
+    except (TypeError, ValueError):
+        min_age = 30.0
+
+    started = 0
+    now = time.time()
+    rows = _fetch_oso(host, buys_only=True)
+    if not rows:
+        rows = [r for r in _fetch_oso(host) if _is_buy_side(r)]
+    else:
+        # 매도 혼입 방어
+        filtered = [r for r in rows if _is_buy_side(r) or "매도" not in str(r.get("io_tp_nm") or "")]
+        rows = filtered or rows
+    for row in rows:
+        if "매도" in str(row.get("io_tp_nm") or ""):
+            continue
+        remain = _parse_int(row.get("oso_qty", "0"))
+        if remain <= 0:
+            continue
+        ord_no = _norm_ord(str(row.get("ord_no") or ""))
+        stk_cd = _norm_stk(str(row.get("stk_cd") or ""))
+        if not ord_no or not stk_cd:
+            continue
+        tm = str(row.get("tm") or "").strip()
+        age_ok = True
+        if len(tm) >= 6 and tm[:6].isdigit() and min_age > 0:
+            try:
+                hh, mm, ss = int(tm[0:2]), int(tm[2:4]), int(tm[4:6])
+                placed = datetime.now().replace(hour=hh, minute=mm, second=ss, microsecond=0)
+                age_ok = (now - placed.timestamp()) >= min_age
+            except Exception:
+                age_ok = True
+        if not age_ok:
+            continue
+        with _tracked_lock:
+            if f"{ord_no}:{stk_cd}" in _tracked_ord:
+                continue
+        ord_uv = _parse_price(row.get("ord_pric", ""))
+        schedule_buy_followup(
+            BuyFollowupJob(
+                host=host,
+                stk_cd=stk_cd,
+                stk_nm=str(row.get("stk_nm") or ""),
+                ord_no=ord_no,
+                ord_qty=remain,
+                ord_uv=ord_uv or None,
+                qty_before=_holding_qty(host, stk_cd),
+                oso_keys_before=frozenset(),
+                strategy="buy_reconcile",
+                orig_order_price=ord_uv,
+                signal_ts=time.time(),
+            )
+        )
+        started += 1
+    return started

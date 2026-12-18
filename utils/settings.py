@@ -156,15 +156,45 @@ def set_trailing_stop(drawdown_raw: str, min_profit_raw: str) -> tuple[float, fl
 
 
 def get_buy_time_settings() -> tuple[int, str]:
-    """(대기 초, 모드 off|cancel|market). timeout 0 또는 off 이면 비활성."""
+    """(대기 초, 모드 off|cancel|market). timeout 0 또는 off 이면 비활성.
+
+    레거시 settings(buy_time off) + auto_buy.limit_followup 이면 기본값(market)으로
+    지정가 미체결 방치를 막는다. 한 번 보정하면 settings.json 에도 저장한다.
+    """
     settings = load_settings()
     defaults = load_json(DEFAULT_FILE).get("buy_time", {})
-    block = settings.get("buy_time", {})
-    sec = int(block.get("timeout_sec", defaults.get("timeout_sec", 0)))
-    mode = str(block.get("mode", defaults.get("mode", "off"))).lower()
-    if sec <= 0 or mode not in ("cancel", "market"):
+    block = dict(settings.get("buy_time") or {})
+    try:
+        sec = int(block.get("timeout_sec", defaults.get("timeout_sec", 20)))
+    except (TypeError, ValueError):
+        sec = int(defaults.get("timeout_sec", 20) or 20)
+    mode = str(block.get("mode", defaults.get("mode", "market"))).lower()
+    if sec > 0 and mode in ("cancel", "market"):
+        return sec, mode
+
+    # 레거시 off: 지정가 follow-up 이 켜져 있으면 default market 으로 승격
+    ab = settings.get("auto_buy") or {}
+    ab_defaults = load_json(DEFAULT_FILE).get("auto_buy", {})
+    limit_fu = bool(ab.get("limit_followup", ab_defaults.get("limit_followup", True)))
+    if not limit_fu:
         return 0, "off"
-    return sec, mode
+    try:
+        dsec = max(1, int(defaults.get("timeout_sec", 20) or 20))
+    except (TypeError, ValueError):
+        dsec = 20
+    dmode = str(defaults.get("mode", "market") or "market").lower()
+    if dmode not in ("cancel", "market"):
+        dmode = "market"
+    block["timeout_sec"] = dsec
+    block["mode"] = dmode
+    if "reconcile_min_age_sec" not in block:
+        block["reconcile_min_age_sec"] = int(defaults.get("reconcile_min_age_sec", 30) or 30)
+    settings["buy_time"] = block
+    try:
+        save_settings(settings)
+    except Exception:
+        pass
+    return dsec, dmode
 
 
 def get_sell_followup_settings() -> dict:
@@ -246,7 +276,18 @@ def get_buy_followup_guards() -> dict:
         "followup_vwap_max_premium_pct": vwap_prem,
         "followup_check_vi": bool(block.get("followup_check_vi", True)),
         "followup_fail_closed": bool(block.get("followup_fail_closed", True)),
+        "reconcile_min_age_sec": _safe_reconcile_age(block, time_block),
     }
+
+
+def _safe_reconcile_age(block: dict, time_block: dict) -> float:
+    try:
+        return max(
+            0.0,
+            float(block.get("reconcile_min_age_sec", time_block.get("reconcile_min_age_sec", 30))),
+        )
+    except (TypeError, ValueError):
+        return 30.0
 
 
 def set_buy_time_cancel(seconds_raw: str) -> tuple[int, str] | None:
