@@ -9,7 +9,7 @@
   1) run_total(조건식) 로 수급55%+차트25%+섹터5%+시황5%+유동성5%+재료5% 가중 통합 점수 → 총점 ≥ min_score 만 후보
      news 옵션: AI 뉴스·공시 점수(±30) 가감, 치명적 악재 종목은 0점으로 차단 (리포트에 차단 사유 표시)
   2) 순위: 총점 → 수급 점수 → 20일 평균 거래대금 (모두 내림차순)
-  3) 매수 불가 종목 제외: 분할 매수 3/3 완료·분할 주문 체결 대기·블랙리스트·매도 쿨다운·체결 대기 중·손절가 없음
+  3) 매수 불가 종목 제외: 분할 매수 한도 완료(기본 3/3, 평가≤500만원이면 최대 7회)·분할 주문 체결 대기·블랙리스트·매도 쿨다운·체결 대기 중·손절가 없음
      보유 종목은 추매 판정(recm_scoring.evaluate_additional_buy) 통과 시에만 추매 — 물타기 차단·비중 한도는 제외
   4) D+2 추정예수금 ≥ 예산 확인 후 1순위부터 순서대로
        현재가 조회 → 현재가 ≤ 손절가면 건너뜀
@@ -50,10 +50,15 @@ from trading import market_analyzer
 from trading.market_analyzer import MarketStatus, get_market_status, market_panel_lines
 from trading.ai_news_analyzer import NewsScore, news_line
 from trading.fractional_manager import (
+    EXTENDED_BUY_MAX_STEP,
     MAX_STEP,
+    SMALL_HOLDING_KRW,
     badge,
+    buy_cap_for_holding,
     clamp_followup_target,
+    is_buy_maxed,
     manager as fractional,
+    position_notional_krw,
     tranche_amount,
 )
 from trading.panic_review import PanicItem, PanicPending, orders_from, review_holdings, review_lines
@@ -100,8 +105,10 @@ class BuyCandidate:
     risk_alloc_before: int = 0  # 1R 캡 전 배정
     risk_alloc_after: int = 0  # 1R 캡 후 배정
     buy_to_step: int | None = None  # 주문 시 fractional to_step 오버라이드 (최대예수금 1차 전액 등)
+    buy_step_cap: int = MAX_STEP  # 보유금액 기준 회차 상한 (소액이면 7)
+    holding_krw: int = 0  # 필터 시점 평가금액
     max_deposit_full: bool = False  # 최대예수금 모드에서 1차 타겟 전액 집행
-    maxed: bool = False  # 분할 매수 MAX_STEP 완료로 차단
+    maxed: bool = False  # 분할 매수 회차 상한 도달로 차단
     price: int = 0
     order_price: int = 0  # 0 = 시장가
     qty: int = 0
@@ -148,18 +155,20 @@ class BuyCandidate:
 
     @property
     def next_step(self) -> int:
+        cap = max(1, int(self.buy_step_cap or MAX_STEP))
         if self.buy_to_step is not None:
-            return min(max(int(self.buy_to_step), self.step + 1), MAX_STEP)
-        return min(self.step + 1, MAX_STEP)
+            return min(max(int(self.buy_to_step), self.step + 1), cap)
+        return min(self.step + 1, cap)
 
     @property
     def label(self) -> str:
         if self.maxed:
             return "매수 차단"
         n = self.next_step
+        cap = max(1, int(self.buy_step_cap or MAX_STEP))
         if n == 1:
             return "1차 분할 추매 진입" if self.adding else "1차 매수 진입"
-        return f"{n}차 {'최종' if n >= MAX_STEP else '추가'} 매수"
+        return f"{n}차 {'최종' if n >= cap else '추가'} 매수"
 
     @property
     def market_pct(self) -> int:
@@ -627,15 +636,34 @@ def apply_filters(cands: list[BuyCandidate], portfolio: Portfolio) -> None:
     review_panic = get_auto_buy_settings()["panic_mode"] != "block"
     for c in cands:
         m = c.market
-        held = portfolio.position(c.code) is not None
+        pos = portfolio.position(c.code)
+        held = pos is not None
         scale = c.scale_in
         st = states.get(c.code)
+        pos_krw = position_notional_krw(pos)
+        c.holding_krw = pos_krw
+        c.buy_step_cap = buy_cap_for_holding(pos_krw)
         if st:
-            c.step, c.target_budget, c.maxed = st.buy_step, st.target_budget, st.buy_maxed
+            c.step = st.buy_step
+            c.target_budget = st.target_budget
+            c.maxed = is_buy_maxed(st.buy_step, position_krw=pos_krw)
+        else:
+            c.maxed = False
+        cap = c.buy_step_cap
         c.skip = (
-            (f"분할 매수 한도 초과({MAX_STEP}/{MAX_STEP} 완료)" if c.maxed else "")
+            (
+                f"분할 매수 한도 초과({c.step}/{cap} 완료"
+                + (
+                    f" · 평가 {pos_krw:,}원>{SMALL_HOLDING_KRW // 10_000}만원"
+                    if c.step >= MAX_STEP and pos_krw > SMALL_HOLDING_KRW
+                    else ""
+                )
+                + ")"
+                if c.maxed
+                else ""
+            )
             or ("분할 주문 체결 대기 중 (체결 확인 후 다음 회차 진행)" if st and st.pending else "")
-            or (_panic_skip(m.kr_name, review_panic) if m is not None and m.panic else "")
+            or (_panic_skip(m.state_name, review_panic) if m is not None and m.panic else "")
             or trade_block_reason(c.code)
             or buy_block_reason(c.code)
             or ("이미 매수 주문 접수됨 (체결 대기 중)" if c.code in pending else "")
@@ -643,9 +671,9 @@ def apply_filters(cands: list[BuyCandidate], portfolio: Portfolio) -> None:
             or (scale.reason if held and scale is not None and not scale.can_buy else "")
             or ("손절가 산출 불가 (매매 계획 없음)" if c.stop <= 0 else "")
         )
-        if held and not c.skip:
-            pos = portfolio.position(c.code)
+        if held and not c.skip and pos is not None:
             c.held_qty, c.held_avg = pos.qty, pos.avg_price
+
 
 
 def scale_in_stop(c: BuyCandidate) -> tuple[int, int]:
@@ -826,6 +854,19 @@ async def cascade_orders(
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             else:
                 tranche = tranche_amount(c.target_budget, 0)
+        elif c.step >= MAX_STEP:
+            # 소액 보유 연장 회차(4~7): 기본 3분할 1회분 금액으로 추가 매수
+            unit = (
+                tranche_amount(c.target_budget, MAX_STEP - 1)
+                if c.target_budget > 0
+                else max(0, fresh_cap // MAX_STEP)
+            )
+            tranche = min(unit, fresh_cap) if unit > 0 else fresh_cap
+            note = (
+                f"소액연장 {c.step + 1}/{c.buy_step_cap or EXTENDED_BUY_MAX_STEP}회 "
+                f"(평가 {c.holding_krw:,}원≤{SMALL_HOLDING_KRW // 10_000}만원)"
+            )
+            c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
         elif reclamp:
             new_target, tranche, prev = clamp_followup_target(c.target_budget, c.step, fresh_cap)
             if new_target < prev:
@@ -1599,12 +1640,19 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
             lines.append(f"* 비고: {c.note}")
         return lines
     if c.maxed:
+        cap = max(1, int(c.buy_step_cap or MAX_STEP))
+        reason = f"{cap}차 분할 매수 완료 — 추가 매수 차단"
+        if c.step >= MAX_STEP and c.holding_krw > SMALL_HOLDING_KRW:
+            reason = (
+                f"기본 {MAX_STEP}차 완료 · 평가 {c.holding_krw:,}원 > "
+                f"{SMALL_HOLDING_KRW // 10_000}만원 — 추가 매수 차단"
+            )
         return [
             SEP,
             head,
             *src_line,
-            f"* 상태: {badge(MAX_STEP)} (MAX 비중 도달)",
-            f"* 사유: {MAX_STEP}차 분할 매수 완료 — 추가 매수 차단",
+            f"* 상태: {badge(c.step or cap, max_step=cap)} (MAX 비중 도달)",
+            f"* 사유: {reason}",
             *_holding_lines(c),
             f"* 점수: {_score_formula(c)}",
         ]
@@ -1744,7 +1792,8 @@ def format_report(result: AutoBuyResult) -> str:
     else:
         lines.append(
             f"* 분할 매수: 타겟 예산의 1/{MAX_STEP}씩 · 체결 확인 후 단계 진행 · "
-            f"{MAX_STEP}/{MAX_STEP} 완료 종목 차단"
+            f"{MAX_STEP}/{MAX_STEP} 완료 후 평가≤{SMALL_HOLDING_KRW // 10_000}만원이면 "
+            f"최대 {EXTENDED_BUY_MAX_STEP}회까지 추가 · 그 외 차단"
         )
     if result.news_blocked:
         lines.append(f"* 악재 제외 {len(result.news_blocked)}종목: {' / '.join(result.news_blocked)}")

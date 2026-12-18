@@ -1,6 +1,8 @@
 """분할 매매 상태 관리 — 종목별 n분할 매수·매도 진행률을 config/data/fractional_state.json 에 영구 저장.
 
-  buy_step      : 체결 확인된 분할 매수 회차 (0~MAX_STEP). MAX_STEP 이면 auto buy 추가 매수 차단
+  buy_step      : 체결 확인된 분할 매수 회차 (0~EXTENDED_BUY_MAX_STEP).
+                  기본 MAX_STEP(3) 완료 시 추가 매수 차단. 단 평가금액 ≤SMALL_HOLDING_KRW 이면
+                  EXTENDED_BUY_MAX_STEP(7)까지 추가 매수 허용.
   sell_step     : 체결 확인된 분할 매도 회차. MAX_STEP 도달·전량 매도 체결이면 종목 키 삭제(초기화)
   target_budget : 1차 진입 때 정한 총 타겟 예산 — n차 집행액 = 타겟 예산의 1/MAX_STEP (마지막 회차는 나머지 전부)
   sell_base_qty : 1차 분할 매도 직전 보유 수량 — n차 매도 수량 = 기준 수량의 1/MAX_STEP 누적분
@@ -28,12 +30,54 @@ from utils.formatters import abs_int
 from utils.stock_blacklist import normalize_stk_cd
 
 MAX_STEP = 3
+# 기본 3분할 완료 후에도 평가금액이 이 금액 이하면 추가 매수 허용 (총 상한 EXTENDED_BUY_MAX_STEP)
+SMALL_HOLDING_KRW = 5_000_000
+EXTENDED_BUY_MAX_STEP = 7
 FILL_POLL_SEC = 5
 QUERY_INTERVAL_SEC = 0.3  # 키움 조회 TR 연속 호출 간격
 RECONCILE_GRACE_MIN = 10  # 체결 직후 잔고 반영 지연을 감안해 이 시간 안에 갱신된 종목은 정리하지 않음
 STEP_ICONS = ("[0/3]", "[1/3]", "[2/3]", "[3/3]")
 SIDE_BUY = "buy"
 SIDE_SELL = "sell"
+
+
+def buy_cap_for_holding(position_krw: int) -> int:
+    """보유 평가금액 기준 매수 회차 상한. 소액(≤500만원)이면 7, 아니면 기본 3."""
+    try:
+        krw = int(position_krw or 0)
+    except (TypeError, ValueError):
+        krw = 0
+    if 0 < krw <= SMALL_HOLDING_KRW:
+        return EXTENDED_BUY_MAX_STEP
+    return MAX_STEP
+
+
+def is_buy_maxed(buy_step: int, *, position_krw: int = 0) -> bool:
+    """buy_step 이 보유금액 기준 상한에 도달했는지."""
+    try:
+        step = int(buy_step or 0)
+    except (TypeError, ValueError):
+        step = 0
+    return step >= buy_cap_for_holding(position_krw)
+
+
+def position_notional_krw(pos: object | None) -> int:
+    """Position/잔고 행에서 평가금액(없으면 매입·수량×가격)을 원 단위로."""
+    if pos is None:
+        return 0
+    for key in ("evaluation", "purchase"):
+        try:
+            v = int(getattr(pos, key, 0) or 0)
+            if v > 0:
+                return v
+        except (TypeError, ValueError):
+            pass
+    try:
+        qty = int(getattr(pos, "qty", 0) or 0)
+        px = int(getattr(pos, "price", 0) or getattr(pos, "avg_price", 0) or 0)
+        return max(0, qty * px)
+    except (TypeError, ValueError):
+        return 0
 
 _FILE = Path(__file__).resolve().parent.parent / "config" / "data" / "fractional_state.json"
 _lock = threading.RLock()
@@ -67,7 +111,12 @@ class FractionalState:
 
     @property
     def buy_maxed(self) -> bool:
+        """보유금액 모를 때 기본 3분할 기준. 소액 연장은 is_buy_blocked(position_krw) 사용."""
         return self.buy_step >= MAX_STEP
+
+    def is_buy_blocked(self, position_krw: int = 0) -> bool:
+        """평가금액 기준 추가 매수 차단 여부 (소액이면 최대 7회)."""
+        return is_buy_maxed(self.buy_step, position_krw=position_krw)
 
     def has_pending(self, side: str | None = None) -> bool:
         return any(side is None or p.side == side for p in self.pending)
@@ -112,9 +161,10 @@ def step_icon(step: int) -> str:
     return STEP_ICONS[min(step, len(STEP_ICONS) - 2)]
 
 
-def badge(step: int, side: str = "매수") -> str:
-    """'[1/3 매수 완료]' 형식 진행률 뱃지."""
-    return f"[{step}/{MAX_STEP} {side} 완료]"
+def badge(step: int, side: str = "매수", *, max_step: int | None = None) -> str:
+    """'[1/3 매수 완료]' 형식 진행률 뱃지. max_step 미지정 시 기본 3."""
+    ms = MAX_STEP if max_step is None else max(1, int(max_step))
+    return f"[{int(step)}/{ms} {side} 완료]"
 
 
 def tranche_amount(target_budget: int, step: int) -> int:
@@ -299,7 +349,16 @@ class FractionalOrderManager:
                 elif tb < s.target_budget:
                     # 2·3차 하향 재클램프 반영 (상향은 무시)
                     s.target_budget = tb
-            s.pending.append(PendingOrder(ord_no, SIDE_BUY, qty, min(to_step, MAX_STEP), held_before, _now()))
+            s.pending.append(
+                PendingOrder(
+                    ord_no,
+                    SIDE_BUY,
+                    qty,
+                    min(max(0, int(to_step)), EXTENDED_BUY_MAX_STEP),
+                    held_before,
+                    _now(),
+                )
+            )
             s.last_updated = _now()
             states[code] = s
             self._save(states)
@@ -381,11 +440,20 @@ class FractionalOrderManager:
                     "====================",
                     f"* 종목: {s.label}",
                     f"* 체결 수량: {filled_qty:,}주",
-                    f"* 단계: {badge(s.buy_step)}",
+                    f"* 단계: {badge(s.buy_step, max_step=(EXTENDED_BUY_MAX_STEP if s.buy_step > MAX_STEP else MAX_STEP))}",
                     f"* 출처: {source} · 주문번호 {ord_no}",
                 ])
-                if s.buy_maxed:
-                    msg += f"\n> {MAX_STEP}/{MAX_STEP} 완료: 다음 auto buy 에서 추가 매수를 차단합니다."
+                if s.buy_step >= EXTENDED_BUY_MAX_STEP:
+                    msg += (
+                        f"\n> {EXTENDED_BUY_MAX_STEP}/{EXTENDED_BUY_MAX_STEP} 완료: "
+                        "다음 auto buy 에서 추가 매수를 차단합니다."
+                    )
+                elif s.buy_step >= MAX_STEP:
+                    msg += (
+                        f"\n> 기본 {MAX_STEP}/{MAX_STEP} 완료 — 평가금액 "
+                        f"{SMALL_HOLDING_KRW // 10_000}만원 이하면 "
+                        f"최대 {EXTENDED_BUY_MAX_STEP}회까지 추가 매수 가능"
+                    )
             elif order.full:
                 del states[code]
                 msg = "\n".join([
