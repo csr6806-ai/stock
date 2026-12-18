@@ -61,7 +61,9 @@ class AutoBuyMaxDepositCmdTest(unittest.TestCase):
         with mock.patch.object(auto_cmd.session, "get_host_url", return_value="http://x"), \
                 mock.patch.object(auto_cmd.session, "get_token", return_value="tok"), \
                 mock.patch.object(auto_cmd, "market_closed_reason", return_value=None), \
-                mock.patch.object(auto_cmd, "check_deposit", return_value=80_000_000) as chk, \
+                mock.patch.object(
+                    auto_cmd, "fit_budget_to_deposit", return_value=(1_000_000, 80_000_000)
+                ) as fit, \
                 mock.patch.object(auto_cmd, "start_locked", return_value=None), \
                 mock.patch.object(auto_cmd, "warmup_status", return_value={"active": False}), \
                 mock.patch.object(auto_cmd, "get_auto_buy_settings", return_value={
@@ -69,7 +71,8 @@ class AutoBuyMaxDepositCmdTest(unittest.TestCase):
                 }):
             out = auto_cmd.handle_auto("auto buy 1000000 0")
         self.assertIn("예산 1,000,000원", out)
-        chk.assert_called_once_with("http://x", 1_000_000)
+        fit.assert_called_once()
+        self.assertEqual(fit.call_args[0][:2], ("http://x", 1_000_000))
 
 
 class ScheduleMaxDepositTest(unittest.TestCase):

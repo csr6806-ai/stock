@@ -432,7 +432,7 @@ def execute_pending(host: str, pending: PanicPending) -> list[PanicExecution]:
         BuyCandidate,
         _quote,
         _send_buy,
-        check_deposit,
+        fit_budget_to_deposit,
         market_closed_reason,
     )
     from trading.fractional_manager import manager as fractional
@@ -450,14 +450,14 @@ def execute_pending(host: str, pending: PanicPending) -> list[PanicExecution]:
     if closed:
         raise AutoBuyError(closed)
     portfolio = get_portfolio(host, refresh=True)
-    check_deposit(host, pending.budget)
+    fitted, _deposit = fit_budget_to_deposit(host, pending.budget)
     markets = get_market_status(host)
     states = fractional.snapshot()
     watched = auto_stop.registered_codes()
     max_hold = get_max_holdings()
     free = None if max_hold <= 0 else max(0, max_hold - len(set(portfolio.positions) | watched))
 
-    rem = pending.budget
+    rem = fitted
     out: list[PanicExecution] = []
     sent = 0
     for o in pending.orders:

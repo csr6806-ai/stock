@@ -25,7 +25,7 @@ from trading import auto_stop
 from trading.auto_buy import (
     AutoBuyError,
     available_deposit,
-    check_deposit,
+    fit_budget_to_deposit,
     format_report,
     market_closed_reason,
     run_auto_buy,
@@ -197,6 +197,7 @@ def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = Fa
     closed = market_closed_reason()
     if closed:
         return f"Auto Buy 거부: {closed}"
+    fit_note = ""
     try:
         if use_max_deposit:
             deposit = available_deposit(host)
@@ -207,7 +208,10 @@ def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = Fa
                     f"최소 투자금액 {MIN_BUDGET:,}원 미만입니다."
                 )
         else:
-            deposit = check_deposit(host, budget)
+            requested = budget
+            budget, deposit = fit_budget_to_deposit(host, budget, min_budget=MIN_BUDGET)
+            if budget < requested:
+                fit_note = f"\n[예산 조정] 요청 {requested:,}원 → D+2 예수금 {deposit:,}원"
     except AutoBuyError as exc:
         return f"Auto Buy 취소: {exc}"
     except Exception as exc:
@@ -234,7 +238,7 @@ def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = Fa
     budget_note = "최대 예수금" if use_max_deposit else f"{budget:,}원"
     return (
         f"Auto Buy 시작 — {condition_labels(cond_seqs) if len(cond_seqs) > 1 else condition_label(cond_seqs[0])}"
-        f" · 조건 {cond_seq} · 예산 {budget_note} (D+2 추정예수금 {deposit:,}원){warmup_note}\n"
+        f" · 조건 {cond_seq} · 예산 {budget_note} (D+2 추정예수금 {deposit:,}원){warmup_note}{fit_note}\n"
         "시황 게이트(소속 시장 Panic → 일반 매수 차단 · Bear는 계좌 주식비중·종목배정 완화 적용"
         f"{'' if cfg['panic_mode'] == 'block' else ' · Panic 시장은 패닉 추매 검토만 (panic mode ' + cfg['panic_mode'] + ')'}) → "
         f"recmtotal(수급55+차트25+섹터5+시황5+유동성5+재료5%{' + AI 뉴스' if news else ''}) 최대 {cfg['max_stocks']}종목 채점 → "

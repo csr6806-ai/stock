@@ -28,7 +28,7 @@ from telegram.commands.recm_cmd import start_locked
 from telegram.commands.sell_cmd import _on_expire, format_diagnosis
 from telegram.tel_send import send_html_blocks, send_message
 from trading import auto_sell
-from trading.auto_buy import AutoBuyError, check_deposit, market_closed_reason
+from trading.auto_buy import AutoBuyError, fit_budget_to_deposit, market_closed_reason
 from trading.auto_sell import AutoSellError
 from trading.fractional_manager import MAX_STEP
 from trading.portfolio_manager import try_portfolio
@@ -375,8 +375,12 @@ def _handle_buy(raw: str, group_query: str, news: bool) -> str:
         return resolved
     items, source, note = resolved
     count = len(items)
+    fit_note = ""
     try:
-        deposit = check_deposit(host, budget)
+        requested = budget
+        budget, deposit = fit_budget_to_deposit(host, budget, min_budget=MIN_BUDGET)
+        if budget < requested:
+            fit_note = f"\n[예산 조정] 요청 {requested:,}원 → D+2 예수금 {deposit:,}원"
     except AutoBuyError as exc:
         return f"Watch Buy 취소: {exc}"
     except Exception as exc:
@@ -400,6 +404,7 @@ def _handle_buy(raw: str, group_query: str, news: bool) -> str:
     min_score = get_watch_settings()["min_score"]
     return _with_note(
         f"{WATCH_BADGE}\n[Watch Buy] 시작 — {source} {count}종목 · 예산 {budget:,}원 (D+2 추정예수금 {deposit:,}원)"
+        + fit_note
         + (" · news 옵션 적용 (+AI 뉴스 분석)" if news else "")
         + f"\n조건검색 통과 → recmtotal 채점 → {min_score}점 이상 1순위부터 {MAX_STEP}분할 순차 매수 "
         "(시황 게이트·비중 20% 한도·추매 검증·접수 즉시 자동 손절 감시)",
