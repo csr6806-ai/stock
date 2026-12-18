@@ -10,6 +10,7 @@
   auto list                                자동 손절 감시 중인 종목
   auto guard                               연패 워밍업 가드 상태
   auto del {종목코드}                      감시 해제 (보유 주식은 그대로)
+  auto purge {종목코드|종목명}             거래정지 등 강제 로컬 제외 (감시·분할·블랙리스트)
   auto frac [reset {종목코드}]             3분할 매매 진행률 조회·초기화 (fractional_manager)
 앞의 '/' 는 있어도 없어도 된다 (/auto buy 1000000).
 news: AI 뉴스·공시 점수 합성 — buy 는 총점 ±30·치명적 악재 0점 차단, sell 은 악재 점수만큼 위험 트랙 가산.
@@ -61,6 +62,7 @@ USAGE = (
     "  auto list — 자동 손절 감시 종목\n"
     "  auto guard — 연패 워밍업 가드 상태 (쿨다운 해제 후 축소 비중)\n"
     "  auto del {종목코드} — 자동 손절 감시 해제\n"
+    "  auto purge {종목코드|종목명} — 거래정지 등 강제 로컬 제외 (감시·분할·블랙리스트 · 증권사 잔고는 유지)\n"
     "  auto frac — 3분할 매수·매도 진행률 (auto frac reset {종목코드} 로 초기화)"
 )
 
@@ -106,6 +108,8 @@ def handle_auto(command: str, *, defer_if_busy: bool = False) -> str:
         return format_warmup_status()
     if sub in ("del", "remove") and len(parts) == 3:
         return _handle_del(parts[2])
+    if sub in ("purge", "force", "강제삭제", "강제제외") and len(parts) == 3:
+        return _handle_purge(parts[2])
     if sub == "frac" and len(parts) == 2:
         return _handle_frac()
     if sub == "frac" and len(parts) == 4 and parts[2].lower() == "reset":
@@ -278,10 +282,60 @@ def _handle_del(code: str) -> str:
         return f"{code} 은(는) 자동 청산 감시 목록에 없습니다. (auto list 로 확인)"
     note = (
         "\n※ 전 보유 종목 감시(exit_policy.cover_all_holdings)가 켜져 있어 1분 안에 평단 기준으로 다시 등록됩니다. "
-        "영구 제외는 블랙리스트에 추가하세요."
+        "거래정지·영구 제외는 auto purge {종목} 또는 blacklist add 를 쓰세요."
         if get_exit_policy().get("cover_all_holdings", True) else ""
     )
     return f"{entry.stk_nm}({entry.stk_cd}) 자동 청산 감시를 해제했습니다. 보유 주식은 그대로 유지됩니다.{note}"
+
+
+def _handle_purge(query: str) -> str:
+    """거래정지 등 — 증권사 잔고는 두고 로컬 감시·분할·블랙리스트만 강제 정리."""
+    from utils.formatters import normalize_stk_cd
+    from utils.stock_blacklist import add_code
+    from utils.stock_lookup import resolve_stk_cd_query
+
+    code, err = resolve_stk_cd_query(query)
+    if err:
+        # 종목명 조회 실패해도 6자리면 직접 처리 (거래정지 시 조회 실패 가능)
+        raw = normalize_stk_cd(query)
+        if len(raw) == 6 and raw.isdigit():
+            code = raw
+        else:
+            return err
+    code = normalize_stk_cd(code or query)
+    if len(code) != 6 or not code.isdigit():
+        return f"종목 코드 6자리를 입력해 주세요. (입력: {query})"
+
+    bits: list[str] = []
+    entry = auto_stop.remove_stop(code)
+    if entry:
+        bits.append(f"자동청산 감시 해제 · {entry.stk_nm}({entry.stk_cd})")
+    else:
+        bits.append(f"자동청산 감시 없음 · {code}")
+
+    frac = fractional.reset(code, "auto purge")
+    if frac:
+        bits.append(f"분할상태 초기화 · {frac.label}")
+    else:
+        bits.append("분할상태 없음")
+
+    try:
+        from trading.watchlist_manager import manager as watchlist
+
+        removed = watchlist.remove(code)
+        if removed:
+            label = f"{removed.name}({removed.code})" if getattr(removed, "name", "") else code
+            bits.append(f"관심종목 삭제 · {label}")
+    except Exception:
+        pass
+
+    ok, msg = add_code(code)
+    bits.append(msg if ok else f"블랙리스트: {msg}")
+
+    bits.append(
+        "※ 증권사 잔고·미체결은 그대로입니다. 거래정지 해제 후 sell / ccl pend 로 정리하세요."
+    )
+    return "[auto purge]\n- " + "\n- ".join(bits)
 
 
 def _handle_frac() -> str:
