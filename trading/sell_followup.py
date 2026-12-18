@@ -158,7 +158,7 @@ def _cancel(host: str, ord_no: str, stk_cd: str, row: dict | None) -> bool:
 
 
 def _place_aggressive_sell(host: str, stk_cd: str, qty: int, *, strategy: str) -> str | None:
-    """체결 우선 재주문 — 최유리지정가(6) + 실전 SOR."""
+    """체결 우선 재주문 — 실전 최유리(6)+SOR, 모의는 시장가(3) (RC4026)."""
     from api.kt10001 import fn_kt10001
     from trading.trade_log import register_order
     from utils.trade_strategy import strategy_scope
@@ -272,10 +272,10 @@ def _run_job(job: SellFollowupJob) -> None:
             action="REORDER",
             qty=remain,
             steps=steps,
-            detail=f"#{job.ord_no}→#{new_no} 최유리·SOR",
+            detail=f"#{job.ord_no}→#{new_no} 체결우선 재주문",
         )
         _notify(
-            f"{label} {sec:.0f}초 미체결 → 취소 후 최유리·SOR 재주문 #{new_no} ({remain}주, {steps}/{max_steps})"
+            f"{label} {sec:.0f}초 미체결 → 취소 후 체결우선 재주문 #{new_no} ({remain}주, {steps}/{max_steps})"
         )
         job.ord_no = new_no
         job.ord_qty = remain
