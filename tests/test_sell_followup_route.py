@@ -73,5 +73,97 @@ class SellFollowupSettingsTest(unittest.TestCase):
         self.assertIn("cancel_gap_sec", cfg)
 
 
+class SellFollowupNoExhaustTest(unittest.TestCase):
+    def test_continues_past_soft_steps_until_filled(self) -> None:
+        """max_steps 를 넘겨도 한도 초과로 끝내지 않고 체결까지 재추격."""
+        from trading.sell_followup import SellFollowupJob, _run_job
+
+        job = SellFollowupJob(
+            host="https://host",
+            stk_cd="362320",
+            stk_nm="청담글로벌",
+            ord_no="1",
+            ord_qty=10,
+            strategy="test",
+        )
+        oso_live = [{"ord_no": "1", "stk_cd": "362320", "oso_qty": "10", "stex_tp": "1"}]
+        calls = {"n": 0}
+
+        def fake_oso(_host: str):
+            calls["n"] += 1
+            if calls["n"] >= 3:
+                return []  # 체결·소멸
+            return list(oso_live)
+
+        with (
+            mock.patch(
+                "utils.settings.get_sell_followup_settings",
+                return_value={
+                    "enabled": True,
+                    "timeout_sec": 0.01,
+                    "max_steps": 1,
+                    "cancel_gap_sec": 0.01,
+                    "reconcile_min_age_sec": 1,
+                },
+            ),
+            mock.patch("trading.sell_followup.time.sleep"),
+            mock.patch("trading.sell_followup._fetch_oso", side_effect=fake_oso),
+            mock.patch("trading.sell_followup._cancel", return_value=True),
+            mock.patch("trading.sell_followup._place_aggressive_sell", return_value="2"),
+            mock.patch("trading.sell_followup._chase_stop_reason", return_value=None),
+            mock.patch("trading.sell_followup._notify"),
+            mock.patch("trading.sell_followup.record_sell_followup_outcome") as outcome,
+            mock.patch("utils.order_session.current_session") as cs,
+        ):
+            from utils.order_session import Session
+            from datetime import time as _T
+
+            cs.return_value = Session("KRX 정규장", _T(9, 0), _T(15, 20))
+            _run_job(job)
+
+        statuses = [c.kwargs.get("status") for c in outcome.call_args_list]
+        self.assertNotIn("exhausted", statuses)
+        self.assertIn("filled", statuses)
+
+    def test_halt_stops_without_exhaust(self) -> None:
+        from trading.sell_followup import SellFollowupJob, _run_job
+
+        job = SellFollowupJob(
+            host="https://host",
+            stk_cd="020560",
+            stk_nm="아시아나항공",
+            ord_no="206814",
+            ord_qty=216,
+        )
+        with (
+            mock.patch(
+                "utils.settings.get_sell_followup_settings",
+                return_value={
+                    "enabled": True,
+                    "timeout_sec": 0.01,
+                    "max_steps": 8,
+                    "cancel_gap_sec": 0.01,
+                    "reconcile_min_age_sec": 1,
+                },
+            ),
+            mock.patch("trading.sell_followup.time.sleep"),
+            mock.patch(
+                "trading.sell_followup._chase_stop_reason",
+                return_value="거래정지·블랙리스트",
+            ),
+            mock.patch("trading.sell_followup._notify") as notify,
+            mock.patch("trading.sell_followup.record_sell_followup_outcome") as outcome,
+            mock.patch("utils.order_session.current_session") as cs,
+        ):
+            from utils.order_session import Session
+            from datetime import time as _T
+
+            cs.return_value = Session("KRX 정규장", _T(9, 0), _T(15, 20))
+            _run_job(job)
+
+        self.assertEqual(outcome.call_args.kwargs.get("status"), "halt_stop")
+        self.assertNotIn("한도", notify.call_args.args[0])
+
+
 if __name__ == "__main__":
     unittest.main()

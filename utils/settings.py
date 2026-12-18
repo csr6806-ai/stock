@@ -200,6 +200,9 @@ def get_buy_time_settings() -> tuple[int, str]:
 def get_sell_followup_settings() -> dict:
     """시장가 매도 미체결 감시·재주문 (trading/sell_followup.py).
 
+    max_steps 는 중단 한도가 아니라 알림·대기 스트레치용 소프트 값이다.
+    재추격은 체결·장종료(또는 거래정지)까지 이어진다.
+
     레거시 timeout≥15 / reconcile≥20 이면 기본(5/8)로 한 번 당겨 저장해
     sell all·시장가 잔류를 빨리 재추격한다.
     """
