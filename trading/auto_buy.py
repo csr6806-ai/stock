@@ -36,8 +36,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import time
+from pathlib import Path
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -366,31 +368,87 @@ def _format_soften_labels(c: BuyCandidate) -> list[str]:
     return labels
 
 
+_SKIP_AUDIT = Path(__file__).resolve().parent.parent / "logs" / "buy_skip_audit.jsonl"
+
+
+def _soften_count_exclude_tags(cfg: dict) -> frozenset[str]:
+    raw = cfg.get("soften_count_exclude_tags", ["SECTOR_CROWD"])
+    if raw is None:
+        return frozenset({"SECTOR_CROWD"})
+    if isinstance(raw, str):
+        items = [raw]
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        items = list(raw)
+    else:
+        return frozenset()
+    return frozenset(str(x).strip() for x in items if str(x).strip())
+
+
+def record_buy_skip_event(
+    *,
+    code: str,
+    score: float,
+    ref_price: float,
+    reason_code: str,
+    soften_reasons: list[str] | None = None,
+    combined_scale: float = 1.0,
+    regime: str = "",
+    path: Path | None = None,
+) -> bool:
+    """스킵 사유를 JSONL에 남긴다. 쓰기 실패는 매수를 막지 않는다."""
+    target = path or _SKIP_AUDIT
+    row = {
+        "date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "code": str(code or ""),
+        "score": float(score or 0.0),
+        "ref_price": float(ref_price or 0.0),
+        "reason_code": str(reason_code or ""),
+        "soften_reasons": list(soften_reasons or []),
+        "combined_scale": float(combined_scale or 0.0),
+        "regime": str(regime or ""),
+    }
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        return True
+    except OSError as exc:
+        print(f"[WARN] buy skip audit write failed: {exc}", flush=True)
+        return False
+
+
 def evaluate_compound_soften(
     c: BuyCandidate, settings: dict | None = None
 ) -> tuple[bool, float, str]:
     """복합 완화 게이트.
 
     - GEMINI_BORDER 등 orthogonal 태그는 플래그 개수·배율 하한에서 제외(배정 곱에는 포함).
+    - SECTOR_CROWD 는 기본으로 플래그 개수에서 제외(배율만 반영).
     - NEAR_MISS_* / PREFLIGHT_DRIFT / ENTRY_SOFT 는 플래그 1개(ENTRY_SOFT)로 접음.
     Returns (allowed, combined_scale, code). code is "" when allowed,
+    SOFTEN_OVERRIDE_HIGH_SCORE when high score overrides the flag limit,
     else COMPOUND_SOFTEN_LIMIT / MIN_COMBINED_SCALE.
     """
     cfg = settings or get_auto_buy_settings()
     try:
-        max_flags = int(cfg.get("max_soften_flags", 1))
+        max_flags = int(cfg.get("max_soften_flags", 2))
     except (TypeError, ValueError):
-        max_flags = 1
+        max_flags = 2
     if max_flags < 0:
         max_flags = 999
     try:
-        min_combined = float(cfg.get("min_combined_scale", 0.35))
+        min_combined = float(cfg.get("min_combined_scale", 0.30))
     except (TypeError, ValueError):
-        min_combined = 0.35
+        min_combined = 0.30
     min_combined = max(0.0, min(1.0, min_combined))
+    try:
+        hard_skip_below = float(cfg.get("soften_hard_skip_score_below", 72.0))
+    except (TypeError, ValueError):
+        hard_skip_below = 72.0
 
     orthogonal = _orthogonal_soften_flags(cfg)
-    _, counted = _bucket_soften_reasons(list(c.soften_reasons or []), orthogonal)
+    exclude = _soften_count_exclude_tags(cfg)
+    _, counted = _bucket_soften_reasons(list(c.soften_reasons or []), orthogonal | exclude)
     soften_count = len(counted)
     factors = c.scale_factors or {}
     if not factors:
@@ -416,10 +474,16 @@ def evaluate_compound_soften(
     counted_prod = float(math.prod(counted_scales)) if counted_scales else 1.0
     counted_prod = max(0.0, min(1.0, counted_prod))
 
-    if soften_count > max_flags:
-        return False, combined, "COMPOUND_SOFTEN_LIMIT"
+    try:
+        score = float(getattr(c, "score", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        score = 0.0
     if counted_prod < min_combined:
         return False, combined, "MIN_COMBINED_SCALE"
+    if soften_count > max_flags:
+        if score >= hard_skip_below and combined >= min_combined:
+            return True, combined, "SOFTEN_OVERRIDE_HIGH_SCORE"
+        return False, combined, "COMPOUND_SOFTEN_LIMIT"
     return True, combined, ""
 
 
@@ -892,6 +956,9 @@ async def cascade_orders(
             c.skip = decision.message
             continue
         risk_note = decision.message if decision.allowed < alloc else ""
+        if "SECTOR_COUNT_BYPASS_LOW_PCT" in (decision.message or ""):
+            bypass = "SECTOR_COUNT_BYPASS_LOW_PCT"
+            c.note = f"{c.note} · {bypass}".strip(" ·") if c.note else bypass
         alloc = decision.allowed
         # 1R 리스크 상한 포지션 사이징 (gemini·warmup 전)
         from trading.exit_policy import calc_risk_capped_alloc, resolve_entry_stop_pct
@@ -958,7 +1025,13 @@ async def cascade_orders(
         if c.guard.soft_passes:
             from utils.settings import get_entry_guard
 
+            from trading.entry_guard import recover_bull_soft_scale
+
             soft_scale = max(0.1, min(1.0, float(get_entry_guard().get("near_miss_scale", 0.5))))
+            regime = str(getattr(c.market, "state", "") or "")
+            soft_scale = recover_bull_soft_scale(
+                soft_scale, regime=regime, score=c.score, cfg=get_entry_guard()
+            )
             labels = "·".join(x.label for x in c.guard.soft_passes)
             details = [_soft_detail_tag(sp) for sp in c.guard.soft_passes]
             _record_entry_soft(c, soft_scale, details)
@@ -1013,7 +1086,25 @@ async def cascade_orders(
             else:
                 c.skip = f"누적비중 미달 ({combined_scale:.2f} < {min_combined:.2f})"
             c.qty = 0
+            if bool(buy_cfg.get("skip_outcome_log_enabled", True)):
+                regime = ""
+                try:
+                    regime = str(getattr(c.market, "state", "") or "")
+                except Exception:
+                    regime = ""
+                record_buy_skip_event(
+                    code=c.code,
+                    score=float(c.score or 0),
+                    ref_price=float(c.price or 0),
+                    reason_code=soft_code,
+                    soften_reasons=list(c.soften_reasons or []),
+                    combined_scale=combined_scale,
+                    regime=regime,
+                )
             continue
+        if soft_code == "SOFTEN_OVERRIDE_HIGH_SCORE":
+            note = "SOFTEN_OVERRIDE_HIGH_SCORE"
+            c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
         # combined_scale 일괄 적용 (이미 gemini_scale 을 따로 곱하지 않은 경우)
         if combined_scale < 1.0 and (gemini_already or c.scale_factors):
             scaled = max(0, int(alloc * combined_scale))
@@ -1387,6 +1478,40 @@ def format_compound_soften_summary(candidates: list[BuyCandidate]) -> str:
         lines.append(f"- 복합감액 조합: {len(by_pair)}종목 ({pair_bits})")
     lines.append("> 요약: 다중 감액 저품질 후보 선제 스킵 및 고확신 후보 예산 우선 배정")
     lines.append(SEP)
+    return "\n".join(lines)
+
+
+def format_anti_overfilter_summary(candidates: list[BuyCandidate]) -> str:
+    """과잉필터 완화 요약 — 이모지 없음."""
+    from trading.report_format import SEP
+
+    override_n = sum(1 for c in candidates if "SOFTEN_OVERRIDE_HIGH_SCORE" in (c.note or ""))
+    kept_n = sum(
+        1
+        for c in candidates
+        if c.soften_reasons and not c.skip and "SOFTEN_OVERRIDE_HIGH_SCORE" not in (c.note or "")
+    )
+    skip_n = sum(1 for c in candidates if c.skip and skip_bucket(c.skip) == "복합감액·최소금액")
+    crowd_n = sum(1 for c in candidates if "SECTOR_CROWD" in (c.soften_reasons or []))
+    bypass_n = sum(1 for c in candidates if "SECTOR_COUNT_BYPASS_LOW_PCT" in (c.note or "") or "SECTOR_COUNT_BYPASS_LOW_PCT" in (c.skip or ""))
+    audit_n = 0
+    try:
+        if _SKIP_AUDIT.is_file():
+            audit_n = sum(1 for _ in _SKIP_AUDIT.open(encoding="utf-8"))
+    except OSError:
+        audit_n = 0
+    if not candidates:
+        return ""
+    lines = [
+        SEP,
+        "[1] 자동매수 과잉필터 완화 및 기회비용 요약",
+        f"* 복합감액 판정: 통과 {override_n + kept_n}건 (고확신예외 {override_n}, 배율유지 {kept_n}) / 스킵 {skip_n}건",
+        f"- 이중벌점 제외: SECTOR_CROWD {crowd_n}건 (플래그 카운트 미포함, 배율만 반영)",
+        f"- 섹터 종목수: 저비중 우회 {bypass_n}건 (COUNT_BYPASS)",
+        f"- 사후검증 기록: buy_skip_audit.jsonl 누적 {audit_n}건 (스킵 사유별 추적)",
+        "> 요약: 과보수 중첩 차단 완화 완료 (하드 리스크·VI·1R 한도 유지)",
+        SEP,
+    ]
     return "\n".join(lines)
 
 
@@ -1791,6 +1916,9 @@ def format_report(result: AutoBuyResult) -> str:
         lines += ["", result.vi_guard_report]
     if result.compound_soften_summary:
         lines += ["", result.compound_soften_summary]
+    anti = format_anti_overfilter_summary(result.ranked)
+    if anti:
+        lines += ["", anti]
     if not ordered and result.ranked:
         tip = skip_tip(result)
         if tip:

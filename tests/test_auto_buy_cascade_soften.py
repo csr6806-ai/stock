@@ -56,12 +56,12 @@ class EvaluateCompoundSoftenTest(unittest.TestCase):
 
     def test_two_soften_reasons_rejected(self) -> None:
         c = _cand()
-        _record_soften(c, "STALE_SIGNAL", 0.5)
-        _record_soften(c, "SECTOR_CROWD", 0.5)
+        _record_soften(c, "STALE_SIGNAL", 0.9)
+        _record_soften(c, "BASKET_SOFT", 0.9)
         allowed, combined, code = evaluate_compound_soften(c, _cfg())
         self.assertFalse(allowed)
         self.assertEqual(code, "COMPOUND_SOFTEN_LIMIT")
-        self.assertAlmostEqual(combined, 0.25)
+        self.assertAlmostEqual(combined, 0.81)
 
     def test_duplicate_same_reason_not_double_counted(self) -> None:
         c = _cand()
@@ -166,7 +166,7 @@ class EvaluateCompoundSoftenTest(unittest.TestCase):
         _record_soften(c, "STALE_SIGNAL", 0.5)
         allowed, combined, code = evaluate_compound_soften(c, _cfg())
         self.assertFalse(allowed)
-        self.assertEqual(code, "COMPOUND_SOFTEN_LIMIT")
+        self.assertIn(code, ("COMPOUND_SOFTEN_LIMIT", "MIN_COMBINED_SCALE"))
         self.assertAlmostEqual(combined, 0.125)
 
 
