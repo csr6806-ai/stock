@@ -295,11 +295,10 @@ git pull --ff-only origin main
 - **자동 수정** (`daily_briefing.auto_fix`, 기본 ON): 개선 유형이 **버그**이거나 런타임 진단 `needs_fix`이면 승인 없이 elevate 패치 파이프라인으로 즉시 적용 (`sched set briefing autofix on|off`)
 - 이력: `logs/review/daily_briefing.jsonl` · 끄기: `daily_briefing.enabled: false` · 스케줄: `sched on briefing` · `sched set briefing 10:45`
 
-#### Drive `dev_prompts` 일일 자동 적용 (**중지**)
+#### Drive `dev_prompts` 일일 자동 적용
 
-- **2026-12-19부터 매일 자동 적용은 중지.** Cloud Agent가 Drive `dev_prompts` 를 22:30(KST)에 점검해 구현·머지하지 않는다.
-- 사용자가 특정 파일을 지정하거나 자동 적용 재개를 명시한 경우에만 구현한다 (`.cursor/rules/dev-prompt-queue.mdc`).
-- 로컬 미러: `dev_prompts/*.md` · 대기열 `python -m utils.dev_prompt_queue status` · 최초 1회 `baseline` · 알림 `python scripts/notify_dev_prompt_queue.py` (데일리 브리핑 직후에도 실행, 알림만).
+- Google Drive **`dev_prompts`** 폴더에 올라온 고도화 md를 Cloud Agent가 **매일 22:30(KST)** 점검해, `dev_prompt_registry`에 없는 건만 날짜순 구현·`main` 즉시 머지한다 (`.cursor/rules/dev-prompt-queue.mdc`).
+- 로컬 미러: `dev_prompts/*.md` · 대기열 `python -m utils.dev_prompt_queue status` · 최초 1회 `baseline` · 알림 `python scripts/notify_dev_prompt_queue.py` (데일리 브리핑 직후에도 실행).
 
 #### `고도화` (`elevate`) — 15분 승인형 AI 개발
 
