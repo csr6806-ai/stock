@@ -1,23 +1,30 @@
 ---
-description: Drive/로컬 고도화 프롬프트 일일 점검·순차 자동 구현
+description: Drive/로컬 고도화 프롬프트 대기열 (일일 자동 적용은 중지)
 alwaysApply: true
 ---
 
-# 고도화 프롬프트 일일 자동 처리
+# 고도화 프롬프트 처리
 
-Google Drive 폴더 **`dev_prompts`** (`folderId=1altw8Xoh-NFBBrO7n1mwcN_diSg77GpO`) 와 로컬 `dev_prompts/*.md` 를 소스로 쓴다.
+Google Drive 폴더 **`dev_prompts`** (`folderId=1altw8Xoh-NFBBrO7n1mwcN_diSg77GpO`) 와 로컬 `dev_prompts/*.md` 를 소스로 쓸 수 있다.
 
-## 일일 / 타이머 / “자동 실행” 요청 시
+## 일일 자동 적용 — 중지
 
-1. Drive MCP `search` — `folderId=1altw8Xoh-NFBBrO7n1mwcN_diSg77GpO`, **오늘(KST) 생성·수정** 파일 위주 (필요 시 최근 2일도).
-2. 각 `.md` 본문에서 **선정 배경** · **기대 개선 효과** 를 추출한다.
-3. `python -m utils.dev_prompt_registry find --background "…" --effect "…"`  
+사용자가 **2026-12-19** 에 Drive 고도화 개발건의 **매일 자동 적용을 중지**했다.
+
+- 타이머·cron·세션 시작·“자동 실행”만으로 Drive/로컬 `dev_prompts` 를 구현하지 않는다.
+- 새 타이머를 구독하거나 기존 22:30 KST 스케줄을 다시 켜지 않는다.
+- 오늘 신규 파일이 있어도 **조용히 종료**한다. 구현·PR·머지를 시작하지 않는다.
+- 사용자가 **특정 파일을 지정**하거나 “이 프롬프트 구현해”, “다시 켜”, “자동 적용 재개”처럼 **명시적으로 요청한 경우에만** 구현한다.
+
+명시 요청으로 구현할 때만 아래를 따른다.
+
+1. 지정된 `.md` 본문에서 **선정 배경** · **기대 개선 효과** 를 추출한다.
+2. `python -m utils.dev_prompt_registry find --background "…" --effect "…"`  
    - 매칭되면 **스킵** (이미 개발분).  
    - `NO_MATCH` 만 구현 대상.
-4. 파일명 날짜순으로 **한 건씩** 구현 → 테스트 → `changelog add` → `dev_prompt_registry add` →  
+3. 구현 → 테스트 → `changelog add` → `dev_prompt_registry add` →  
    `python -m utils.dev_prompt_queue done --file <이름>` (로컬 미러가 있을 때) →  
    PR 생성 후 **`auto-merge-after-dev` 규칙대로 main 즉시 머지**.
-5. 오늘 신규가 없으면 **조용히 종료** (불필요한 알림 금지).
 
 ## 로컬 대기열
 
@@ -27,10 +34,10 @@ python -m utils.dev_prompt_queue status
 python -m utils.dev_prompt_queue next
 ```
 
-- `session-context` 출력이 있으면 대기 파일을 순차 구현한다.
+- `session-context` 출력이 있어도 **자동 구현하지 않는다**. 상태 확인·알림만 가능하다.
 - 알림만: `python scripts/notify_dev_prompt_queue.py`
 
 ## 금지
 
 - 이미 registry 에 있는 동일 배경·효과 재구현 (사용자가 “다시” 요청한 경우만 예외).
-- 오늘 이전 파일을 일일 자동 실행에서 전부 재처리하지 말 것 (신규·미적용만).
+- 사용자 명시 요청 없이 과거·당일 Drive 파일을 자동 재처리하지 말 것.
