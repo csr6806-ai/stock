@@ -1592,13 +1592,62 @@ def _soft_tag_for_key(key: str, *, preflight: bool = False) -> str:
     return f"NEAR_MISS_{k.upper()}" if k else "NEAR_MISS"
 
 
+def recover_bull_soft_scale(
+    scale: float,
+    *,
+    regime: str | None = None,
+    score: float | None = None,
+    cfg: dict | None = None,
+    auto_place_above: float | None = None,
+) -> float:
+    """강세장·고확신일 때만 soft 배율을 조금 되돌린다. 최종 배율은 1.0을 넘지 않는다."""
+    cfg = cfg or {}
+    try:
+        base = float(scale)
+    except (TypeError, ValueError):
+        base = 1.0
+    base = max(0.0, min(1.0, base))
+    label = str(regime or "").strip().upper().replace("_", " ")
+    if label not in ("BULL", "STRONG BULL"):
+        return base
+    try:
+        sc = float(score) if score is not None else None
+    except (TypeError, ValueError):
+        sc = None
+    if sc is None:
+        return base
+    try:
+        floor = float(
+            auto_place_above
+            if auto_place_above is not None
+            else cfg.get("auto_place_above", 65)
+        )
+    except (TypeError, ValueError):
+        floor = 65.0
+    if sc < floor:
+        return base
+    try:
+        bonus = float(cfg.get("soften_bull_regime_bonus_scale", 1.15))
+    except (TypeError, ValueError):
+        bonus = 1.15
+    bonus = max(1.0, bonus)
+    return min(1.0, base * bonus)
+
+
 def soften_auto_guard(
-    result: GuardResult, cfg: dict | None = None, *, preflight: bool = False
+    result: GuardResult,
+    cfg: dict | None = None,
+    *,
+    preflight: bool = False,
+    regime: str | None = None,
+    score: float | None = None,
 ) -> GuardResult:
     """자동 경로: 심각하지 않은 실패는 ½배정 통과. 심각 실패·일봉 조회 실패는 유지."""
     cfg = cfg or {}
     if result.disabled or result.source != SOURCE_AUTO or not bool(cfg.get("auto_soften", True)):
         return result
+    # regime/score 는 호출 호환용. 하드 차단은 여기서 완화하지 않는다.
+    _ = (regime, score)
     for chk in result.checks:
         if chk.ok is False and not chk.severe:
             chk.ok = True

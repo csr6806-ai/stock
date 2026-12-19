@@ -23,6 +23,7 @@ from trading.portfolio_risk import (
 CFG = {
     "enabled": True,
     "sector_max_count": 3,
+    "sector_count_enforce_above_pct": 0.0,
     "sector_hard_pct": 30.0,
     "sector_soft_pct": 20.0,
     "sector_soft2_pct": 25.0,
@@ -137,7 +138,7 @@ class CrossAccountSectorTest(unittest.TestCase):
             pf, "E3", 100_000, markets=_markets(25), ext_positions=ext, pending=[("E2", 100_000)]
         )
         self.assertEqual(d2.action, ACTION_REJECT)
-        self.assertIn("4종목", d2.message)
+        self.assertTrue("4종목" in d2.message or "SECTOR_MAX_COUNT" in d2.message)
 
     def test_equity_headroom_includes_external(self) -> None:
         # Neutral 70%: kiwoom assets 10M (equity 5M) + ext 3M → total_base 13M

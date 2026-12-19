@@ -462,6 +462,30 @@ def get_auto_buy_settings() -> dict:
     buy_timing = str(merged.get("buy_timing", "confirm") or "off").strip().lower()
     if buy_timing not in ("off", "advisory", "confirm"):
         buy_timing = "confirm"
+    # 이전 기본값(플래그 1 · 누적배율 0.35)이 settings.json 에 남아 있으면 과잉필터 완화 기본값으로 승격
+    raw_ab = (load_settings().get("auto_buy") or {}) if SETTINGS_FILE.exists() else {}
+    migrated_ab: dict = {}
+    try:
+        if "max_soften_flags" in raw_ab and int(raw_ab.get("max_soften_flags")) == 1:
+            merged["max_soften_flags"] = 2
+            migrated_ab["max_soften_flags"] = 2
+    except (TypeError, ValueError):
+        pass
+    try:
+        if "min_combined_scale" in raw_ab and abs(float(raw_ab.get("min_combined_scale")) - 0.35) < 1e-9:
+            merged["min_combined_scale"] = 0.30
+            migrated_ab["min_combined_scale"] = 0.30
+    except (TypeError, ValueError):
+        pass
+    if migrated_ab:
+        try:
+            settings = load_settings()
+            block = dict(settings.get("auto_buy") or {})
+            block.update(migrated_ab)
+            settings["auto_buy"] = block
+            save_settings(settings)
+        except Exception:
+            pass
     scale_in = str(merged.get("scale_in_gemini", "confirm") or "off").strip().lower()
     if scale_in not in ("off", "advisory", "confirm"):
         scale_in = "confirm"
@@ -523,10 +547,19 @@ def get_auto_buy_settings() -> dict:
         # 복합 완화 상한 · cascade 재배분
         "max_soften_flags": (
             999
-            if int(merged.get("max_soften_flags", 1)) < 0
-            else max(0, int(merged.get("max_soften_flags", 1)))
+            if int(merged.get("max_soften_flags", 2)) < 0
+            else max(0, int(merged.get("max_soften_flags", 2)))
         ),
-        "min_combined_scale": max(0.0, min(1.0, float(merged.get("min_combined_scale", 0.35)))),
+        "min_combined_scale": max(0.0, min(1.0, float(merged.get("min_combined_scale", 0.30)))),
+        "soften_hard_skip_score_below": max(
+            0.0, float(merged.get("soften_hard_skip_score_below", 72.0))
+        ),
+        "soften_count_exclude_tags": (
+            [str(x).strip() for x in merged.get("soften_count_exclude_tags", ["SECTOR_CROWD"]) if str(x).strip()]
+            if isinstance(merged.get("soften_count_exclude_tags", ["SECTOR_CROWD"]), (list, tuple))
+            else []
+        ),
+        "skip_outcome_log_enabled": bool(merged.get("skip_outcome_log_enabled", True)),
         # 플래그 개수·배율 하한에서 제외(배정 곱에는 포함). 기본: Gemini 경계
         "orthogonal_soften_flags": (
             [str(x).strip() for x in merged.get("orthogonal_soften_flags", ["GEMINI_BORDER"]) if str(x).strip()]
@@ -1011,6 +1044,12 @@ def get_entry_guard() -> dict:
                 block[key] = float(block.get(key, default))
         except (TypeError, ValueError):
             block[key] = default
+    try:
+        block["soften_bull_regime_bonus_scale"] = max(
+            1.0, min(1.5, float(block.get("soften_bull_regime_bonus_scale", 1.15)))
+        )
+    except (TypeError, ValueError):
+        block["soften_bull_regime_bonus_scale"] = 1.15
     return block
 
 
@@ -1122,9 +1161,26 @@ def get_portfolio_risk() -> dict:
     except (TypeError, ValueError):
         block["sector_soft_count"] = 2
     try:
-        block["sector_soft_scale"] = max(0.1, min(1.0, float(block.get("sector_soft_scale", 0.6))))
+        block["sector_soft_scale"] = max(0.1, min(1.0, float(block.get("sector_soft_scale", 0.7))))
     except (TypeError, ValueError):
-        block["sector_soft_scale"] = 0.6
+        block["sector_soft_scale"] = 0.7
+    raw_pr_soft = (load_settings().get("portfolio_risk") or {}) if SETTINGS_FILE.exists() else {}
+    try:
+        if "sector_soft_scale" in raw_pr_soft and abs(float(raw_pr_soft.get("sector_soft_scale")) - 0.6) < 1e-9:
+            block["sector_soft_scale"] = 0.7
+            settings = load_settings()
+            pr = dict(settings.get("portfolio_risk") or {})
+            pr["sector_soft_scale"] = 0.7
+            settings["portfolio_risk"] = pr
+            save_settings(settings)
+    except Exception:
+        pass
+    try:
+        block["sector_count_enforce_above_pct"] = max(
+            0.0, float(block.get("sector_count_enforce_above_pct", 15.0))
+        )
+    except (TypeError, ValueError):
+        block["sector_count_enforce_above_pct"] = 15.0
     try:
         block["rebalance_min_sell_krw"] = max(0.0, float(block.get("rebalance_min_sell_krw", 100000)))
     except (TypeError, ValueError):

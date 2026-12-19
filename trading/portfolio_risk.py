@@ -593,10 +593,15 @@ class PortfolioRiskManager:
             except (TypeError, ValueError):
                 soft_count = 2
             try:
-                soft_scale = float(cfg.get("sector_soft_scale", 0.6))
+                soft_scale = float(cfg.get("sector_soft_scale", 0.7))
             except (TypeError, ValueError):
-                soft_scale = 0.6
+                soft_scale = 0.7
             soft_scale = max(0.1, min(1.0, soft_scale))
+            try:
+                enforce_above = float(cfg.get("sector_count_enforce_above_pct", 15.0))
+            except (TypeError, ValueError):
+                enforce_above = 15.0
+            enforce_above = max(0.0, enforce_above)
             if soft_count >= max_n > 0:
                 soft_count = max_n  # soft >= hard 이면 soft 스케일 생략(하드만)
             hard = float(cfg["sector_hard_pct"])
@@ -608,7 +613,19 @@ class PortfolioRiskManager:
                 if use_ext_sector
                 else f"키움 {kiwoom_sector:,.0f}원 (타사 제외)"
             )
-            count_gate_on = max_n > 0
+            sector_eval_amt = sum(members.values())
+            exposure_base = weight_base if weight_base > 0 else 0.0
+            if exposure_base > 0:
+                sector_exposure_pct = sector_eval_amt / exposure_base * 100.0
+            else:
+                sector_exposure_pct = 0.0
+            count_exposure_ok = exposure_base > 0 and sector_exposure_pct + 1e-9 >= enforce_above
+            if (not held) and max_n > 0 and not count_exposure_ok:
+                decision.reasons.append(
+                    f"[Risk] SECTOR_COUNT_BYPASS_LOW_PCT {sector} "
+                    f"{sector_exposure_pct:.1f}% < {enforce_above:g}%"
+                )
+            count_gate_on = max_n > 0 and count_exposure_ok
             count_hard_hit = (not held) and count_gate_on and sector_count >= max_n
             if count_hard_hit or weight_after > hard:
                 why = (

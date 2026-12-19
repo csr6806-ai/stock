@@ -10,6 +10,7 @@ from trading.portfolio_risk import ACTION_ALLOW, ACTION_REJECT, ACTION_SCALE, Po
 CFG = {
     "enabled": True,
     "sector_max_count": 3,
+    "sector_count_enforce_above_pct": 0.0,
     "sector_hard_pct": 30.0,
     "sector_soft_pct": 20.0,
     "sector_soft2_pct": 25.0,

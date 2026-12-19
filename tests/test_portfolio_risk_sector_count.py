@@ -21,6 +21,7 @@ from trading.portfolio_risk import (
 CFG = {
     "enabled": True,
     "sector_max_count": 3,
+    "sector_count_enforce_above_pct": 0.0,
     "sector_soft_count": 2,
     "sector_soft_scale": 0.6,
     "sector_hard_pct": 30.0,
