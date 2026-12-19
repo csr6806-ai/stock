@@ -1270,6 +1270,27 @@ def get_daily_briefing() -> dict:
     }
 
 
+def get_drive_apply() -> dict:
+    """텔레그램 드라이브적용 — Drive 폴더·패치 파일 수·git push."""
+    defaults = load_json(DEFAULT_FILE).get(
+        "drive_apply",
+        {
+            "folder_id": "1altw8Xoh-NFBBrO7n1mwcN_diSg77GpO",
+            "max_files": 8,
+            "implement_timeout_sec": 180,
+            "git_push": True,
+        },
+    )
+    merged = {**defaults, **_merged_block("drive_apply")}
+    folder = str(merged.get("folder_id") or defaults.get("folder_id") or "").strip()
+    return {
+        "folder_id": folder or "1altw8Xoh-NFBBrO7n1mwcN_diSg77GpO",
+        "max_files": max(1, min(12, int(merged.get("max_files", 8)))),
+        "implement_timeout_sec": max(60, int(merged.get("implement_timeout_sec", 180))),
+        "git_push": bool(merged.get("git_push", True)),
+    }
+
+
 def get_elevate_cycle() -> dict:
     """고도화 승인 사이클 (telegram/elevate_*.py) — interval_min(기본 10)·Gemini 타임아웃·자동 패치 파일 수."""
     defaults = load_json(DEFAULT_FILE).get(

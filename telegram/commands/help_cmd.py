@@ -47,6 +47,7 @@ FULL_HELP_LINES: list[str] = [
     "  anss {일수} - 최근 N일 체결을 AI로 짧게 해설. 예: anss 3",
     "  점검 - AI 시스템 점검 브리핑 지금 받기 (매일 10:00 자동 · Gemini: 복기 개선 1건 + 개발 개선 1건 + 프롬프트)",
     "  고도화 [on|off|now|cancel] - 주기적으로 개선안 제안 → y면 코드 개발 시도 (기본 10분 · 별도: 고도화 on)",
+    "  드라이브적용 [list|status|stop] - Drive 고도화 파일 중 미적용을 날짜순으로 읽어 적용",
     "  gitpush [메시지] | gitpush status - 소스 변경을 GitHub에 올리기 / 대기 상태 확인",
     "  변경이력 [개수|번호] - 프로그램이 바뀐 기록 보기 · 번호=상세 · 변경이력 diff {번호}=코드 차이 · scan=지금 변경 감지",
     "  복기 [일수] - 내 매매 성적표 (기본 30일: 승률·손익비·전략·섹터 주도/순환매[11]·추천 점수대별)",
@@ -162,6 +163,9 @@ _ALIASES: dict[str, str] = {
     "점검": "점검",
     "고도화": "고도화",
     "elevate": "고도화",
+    "드라이브적용": "드라이브적용",
+    "드라이브": "드라이브적용",
+    "driveapply": "드라이브적용",
     "복기": "복기",
     "변경이력": "변경이력",
     "changelog": "변경이력",
@@ -251,6 +255,8 @@ def _matches(line: str, topic: str) -> bool:
         return prefix.startswith("점검")
     if head in ("고도화", "elevate"):
         return prefix.startswith("고도화") or prefix.startswith("elevate")
+    if head in ("드라이브적용", "드라이브", "driveapply"):
+        return prefix.startswith("드라이브적용") or prefix.startswith("드라이브 적용") or prefix.startswith("driveapply")
     if head == "복기":
         return "복기" in prefix
     if head == "변경이력":

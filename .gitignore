@@ -5,6 +5,7 @@
 
 # --- 인증 정보 · 시크릿 ------------------------------------------------------
 config/config.py
+config/google_drive*.json
 appkey.txt
 app_secret.txt
 *secret*

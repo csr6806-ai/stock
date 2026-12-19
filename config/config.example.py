@@ -31,6 +31,13 @@ account_number = paper_account_number
 google_ai_api_key = ""
 google_ai_api_key_2 = ""
 
+# Google Drive (텔레그램 드라이브적용) — 서비스 계정 JSON 경로 또는 OAuth refresh
+# 서비스 계정을 쓰면 Drive dev_prompts 폴더를 그 계정 이메일에 공유해야 한다.
+google_drive_service_account_file = ""
+google_drive_client_id = ""
+google_drive_client_secret = ""
+google_drive_refresh_token = ""
+
 # --- 한국투자증권 OpenAPI (키움과 분리 · 실제 값은 KIS Developers / 모의투자 신청 후 기입) ---
 kis_real_host_url = "https://openapi.koreainvestment.com:9443"
 kis_paper_host_url = "https://openapivts.koreainvestment.com:29443"

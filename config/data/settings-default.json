@@ -462,6 +462,12 @@
     "eod_digest": true,
     "eod_digest_time": "15:40"
   },
+  "drive_apply": {
+    "folder_id": "1altw8Xoh-NFBBrO7n1mwcN_diSg77GpO",
+    "max_files": 8,
+    "implement_timeout_sec": 180,
+    "git_push": true
+  },
   "elevate_cycle": {
     "enabled": false,
     "lane_mode": "trading",

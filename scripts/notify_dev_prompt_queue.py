@@ -49,7 +49,7 @@ def main() -> int:
     if len(pending) > 10:
         lines.append(f"- … 외 {len(pending) - 10}건")
     lines += [
-        "> Cloud Agent 일일 점검이 Drive/로컬 대기열을 순차 구현·머지합니다.",
+        "> 텔레그램 `드라이브적용` 또는 Cloud Agent 일일 점검이 미적용 파일을 날짜순 구현합니다.",
         "> 로컬 Cursor를 열면 session 대기열도 함께 주입됩니다.",
         "====================",
     ]
