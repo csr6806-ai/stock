@@ -30,7 +30,7 @@ NO_CHANGES_TEXT = "수정된 파일이 없습니다."
 _GIT_FALLBACKS = (r"C:\Program Files\Git\cmd\git.exe", r"C:\Program Files (x86)\Git\cmd\git.exe")
 
 SENSITIVE_GLOBS = (
-    "config/config.py", "appkey.txt", "app_secret.txt", "*secret*", "*credentials*",
+    "config/config.py", "config/google_drive*.json", "appkey.txt", "app_secret.txt", "*secret*", "*credentials*",
     "*token*.json", "*token*.txt", "*_token*", "kis_token*",
     "*.env", ".env", ".env.*", "*.key", "*.pem", "*.p12", "*.pfx",
     "*.xlsx", "*.xls", "*.csv", "*.log", "*.bak", "*.jsonl", "logs/*",

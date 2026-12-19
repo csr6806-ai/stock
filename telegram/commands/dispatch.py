@@ -147,6 +147,20 @@ def dispatch_command(text: str) -> str | None:
 
         threading.Thread(target=run_daily_briefing, name="daily-briefing", daemon=True).start()
         return "[점검] AI 시스템 점검 브리핑 생성 중… (실제 복기·기록 데이터 수집 → Gemini, 약 1~3분)"
+    drive_head = command.strip().lstrip("/")
+    if (
+        drive_head == "드라이브적용"
+        or drive_head.startswith("드라이브적용 ")
+        or drive_head == "드라이브 적용"
+        or drive_head.startswith("드라이브 적용 ")
+        or auto_command == "driveapply"
+        or auto_command.startswith("driveapply ")
+        or auto_command == "drive apply"
+        or auto_command.startswith("drive apply ")
+    ):
+        from telegram.commands.drive_apply_cmd import handle_drive_apply
+
+        return handle_drive_apply(command)
     if auto_command == "고도화" or auto_command.startswith("고도화 ") or auto_command == "elevate" or auto_command.startswith("elevate "):
         from telegram.commands.elevate_cmd import handle_elevate
 

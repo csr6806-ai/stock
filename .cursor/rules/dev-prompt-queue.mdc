@@ -8,6 +8,7 @@ alwaysApply: true
 Google Drive 폴더 **`dev_prompts`** (`folderId=1altw8Xoh-NFBBrO7n1mwcN_diSg77GpO`) 와 로컬 `dev_prompts/*.md` 를 소스로 쓴다.
 
 사용자가 **2026-12-19** 에 매일 자동 적용을 다시 켰다. 스케줄은 **매일 22:30 KST** (`30 13 * * *` UTC).
+텔레그램 **`드라이브적용`** 은 같은 Drive 폴더에서 미적용 파일을 날짜순으로 즉시 적용한다.
 
 ## 일일 / 타이머 / “자동 실행” 요청 시
 
