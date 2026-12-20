@@ -630,5 +630,36 @@
     "enforce_entry_guard": true,
     "enforce_portfolio_risk": true,
     "guard_fail_closed": true
+  },
+  "condition_strategy": {
+    "amount_caps_enabled": true,
+    "amount_cap_mode": "strict_min",
+    "keep_stricter_amount_on_overlap": true,
+    "reallocate_capped_remainder": true,
+    "amount_caps_krw": {
+      "단타": 30000000,
+      "스윙": 50000000,
+      "역매공파": 70000000
+    },
+    "max_adv_pct": {
+      "단타": 1.0,
+      "스윙": 1.5,
+      "역매공파": 2.0
+    },
+    "group_max_amount_krw": {
+      "단타": 0,
+      "스윙": 0,
+      "역매공파": 0
+    },
+    "first_tranche_ratio": {
+      "단타": 1.0,
+      "스윙": 0.6,
+      "역매공파": 0.5
+    },
+    "min_order_amount_override_krw": {
+      "단타": 100000,
+      "스윙": 100000,
+      "역매공파": 100000
+    }
   }
 }
