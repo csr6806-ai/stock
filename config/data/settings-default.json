@@ -103,7 +103,54 @@
     "divergence_strong_pillar_bonus": 6.0,
     "divergence_strong_pillar_min": 85.0,
     "core_guard": 65.0,
-    "sector_guard_factor": 0.5
+    "sector_guard_factor": 0.5,
+    "regime_weights_enabled": false,
+    "regime_weight_bull_market_100": 62,
+    "regime_weight_bear_market_100": 38,
+    "regime_weights": {
+      "bull": {
+        "supply": 0.48,
+        "chart": 0.24,
+        "sector": 0.10,
+        "market": 0.04,
+        "liquidity": 0.06,
+        "event": 0.08
+      },
+      "sideways": {
+        "supply": 0.55,
+        "chart": 0.25,
+        "sector": 0.05,
+        "market": 0.05,
+        "liquidity": 0.05,
+        "event": 0.05
+      },
+      "bear": {
+        "supply": 0.42,
+        "chart": 0.23,
+        "sector": 0.05,
+        "market": 0.15,
+        "liquidity": 0.09,
+        "event": 0.06
+      },
+      "panic": {
+        "supply": 0.32,
+        "chart": 0.20,
+        "sector": 0.05,
+        "market": 0.25,
+        "liquidity": 0.13,
+        "event": 0.05
+      }
+    },
+    "weight_bounds_enabled": true,
+    "weight_bounds": {
+      "supply": [0.25, 0.70],
+      "chart": [0.15, 0.45],
+      "sector": [0.00, 0.20],
+      "market": [0.00, 0.30],
+      "liquidity": [0.00, 0.20],
+      "event": [0.00, 0.20]
+    },
+    "missing_factor_redistribute": false
   },
   "safety_guard": {
     "enabled": true,

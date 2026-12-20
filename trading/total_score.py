@@ -36,7 +36,16 @@ import math
 from dataclasses import dataclass, field
 
 from trading import market_analyzer
-from trading.weight_config import AUX_KEYS, DEFAULT_WEIGHTS, WEIGHT_LABELS, WEIGHT_TOL, current_weights
+from trading.weight_config import (
+    AUX_KEYS,
+    DEFAULT_WEIGHTS,
+    WEIGHT_LABELS,
+    WEIGHT_TOL,
+    current_weights,
+    current_weights_for_regime,
+    normalize_regime_key,
+    weight_manager,
+)
 from trading.weight_config import WeightValidationError, validate_weights  # noqa: F401 — 기존 import 경로 유지
 
 # 가중치는 import 시점에 고정하지 않는다 — 계산할 때마다 WeightConfigManager 에서 최신 값을 읽는다 (Hot-Reload).
@@ -123,6 +132,10 @@ class TotalScoreBreakdown:
     base_weights: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_WEIGHTS))  # 이 계산에 쓴 설정 가중치 (Guard 전)
     extras_capped: int = 0  # 호재 상한으로 깎인 점수 (0=미적용)
     divergence_guarded: bool = False
+    regime_profile: str = "default"
+    weight_source: str = ""
+    missing_redistributed: bool = False
+    redistributed_keys: tuple[str, ...] = ()
 
     # -- 환경·재료 종합 (섹터·시황·유동성·재료) -------------------------------
 
@@ -178,6 +191,16 @@ class TotalScoreBreakdown:
             f"가중 수급{self.w_supply:.0%}/차트{self.w_chart:.0%}/섹터{self.w_sector:.1%}/"
             f"시황{self.w_market:.0%}/유동성{self.w_liquidity:.0%}/재료{self.w_event:.0%}"
         )
+
+    @property
+    def profile_summary(self) -> str:
+        source = self.weight_source or "기본값"
+        if self.missing_redistributed and self.redistributed_keys:
+            labels = ",".join(WEIGHT_LABELS.get(k, k) for k in self.redistributed_keys)
+            redist = labels
+        else:
+            redist = "없음"
+        return f"프로필={self.regime_profile}({source}) / 재배분={redist}"
 
 
 def _panic_cap() -> int:
@@ -322,6 +345,8 @@ def calculate_total_score(
     extras: int = 0,
     extras_note: str = "",
     panic: bool = False,
+    regime_label: str = "",
+    use_regime_weights: bool | None = None,
 ) -> TotalScoreBreakdown:
     """100점 기준 가중 통합 + Threshold Guard · 약한 core 호재 캡 · 차트/수급 괴리 가드.
 
@@ -349,25 +374,58 @@ def calculate_total_score(
     except (TypeError, ValueError):
         sector_factor = float(SECTOR_GUARD_FACTOR)
 
-    base = current_weights()
+    mkt100 = _to_100(market_100) if market_100 is not None else market_to_100(market_score)
+    manager = weight_manager()
+    if use_regime_weights is None:
+        regime_on = manager.regime_weights_enabled()
+    else:
+        regime_on = bool(use_regime_weights)
+    if regime_on:
+        key = normalize_regime_key(regime_label, market_100=mkt100, panic=panic)
+        base, regime_profile, weight_source = manager.get_for_regime(key, force=True)
+    else:
+        base, regime_profile, weight_source = current_weights(), "default", manager.source
     assert math.isclose(sum(base.values()), 1.0, abs_tol=WEIGHT_TOL), base
     c100, s100 = _score(chart), _score(supply)
     sec100 = _to_100(sector_100) if sector_100 is not None else sector_to_100(sector_adj, sector_kind)
-    mkt100 = _to_100(market_100) if market_100 is not None else market_to_100(market_score)
     liq100, evt100 = _to_100(liquidity), _to_100(event_catalyst)
 
-    core = stock_core_score(c100, s100, base)
-    wc, ws, wsec, wm, wl, we = (base[k] for k in ("chart", "supply", "sector", "market", "liquidity", "event"))
-    denom = base["chart"] + base["supply"]
+    missing_keys = [
+        key for key, raw in (("liquidity", liquidity), ("event", event_catalyst)) if raw is None
+    ]
+    missing_redistributed = False
+    redistributed_keys: tuple[str, ...] = ()
+    work = dict(base)
+    if manager.missing_factor_redistribute() and missing_keys:
+        valid = [k for k in DEFAULT_WEIGHTS if k not in missing_keys]
+        avail = sum(work[k] for k in valid)
+        if avail > 0:
+            for key in missing_keys:
+                work[key] = 0.0
+            for key in valid:
+                work[key] = work[key] / avail
+            if math.isclose(sum(work.values()), 1.0, abs_tol=1e-6):
+                missing_redistributed = True
+                redistributed_keys = tuple(missing_keys)
+            else:
+                work = dict(base)
+
+    core = stock_core_score(c100, s100, work)
+    wc, ws, wsec, wm, wl, we = (work[k] for k in ("chart", "supply", "sector", "market", "liquidity", "event"))
+    base_for_guard = work
+    denom = work["chart"] + work["supply"]
     guard = core < core_guard and wsec > 0 and denom > 0
     reasons: list[str] = []
+    if missing_redistributed:
+        labels = ",".join(WEIGHT_LABELS.get(k, k) for k in redistributed_keys)
+        reasons.append(f"결측 팩터 재배분({labels})")
 
     if guard:
         # 섹터 과적합 Cap: 가중치 절반 → 약한 본점수가 테마만으로 BUY_CUTOFF 돌파 방지
         freed = wsec * (1.0 - sector_factor)
         wsec *= sector_factor
-        wc += freed * (base["chart"] / denom)
-        ws += freed * (base["supply"] / denom)
+        wc += freed * (base_for_guard["chart"] / denom)
+        ws += freed * (base_for_guard["supply"] / denom)
         reasons.append(f"Threshold Guard: 본점 {core:.0f}<{core_guard:g} → 섹터 가중 ×{sector_factor:g}")
 
     raw_extras = int(extras)
@@ -433,4 +491,8 @@ def calculate_total_score(
         base_weights=base,
         extras_capped=extras_cut,
         divergence_guarded=divergence_guarded,
+        regime_profile=regime_profile,
+        weight_source=weight_source,
+        missing_redistributed=missing_redistributed,
+        redistributed_keys=redistributed_keys,
     )

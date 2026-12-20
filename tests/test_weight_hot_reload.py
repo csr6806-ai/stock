@@ -140,13 +140,13 @@ class LiveScoreTest(_IsolatedManager):
     def test_calculation_uses_new_weights_without_restart(self) -> None:
         kw = dict(sector_100=50, market_100=50, liquidity=50, event_catalyst=50)
         before = ts.calculate_total_score(90, 40, **kw)
-        self.manager.update({"supply": 0.25, "chart": 0.55})
+        self.manager.update({"supply": 0.40, "chart": 0.40})
         after = ts.calculate_total_score(90, 40, **kw)
-        self.assertAlmostEqual(after.w_chart, 0.55)
-        self.assertAlmostEqual(after.base_weights["supply"], 0.25)
+        self.assertAlmostEqual(after.w_chart, 0.40)
+        self.assertAlmostEqual(after.base_weights["supply"], 0.40)
         self.assertGreater(after.weighted, before.weighted)
-        self.assertAlmostEqual(ts.W_CHART, 0.55)
-        self.assertIn("차트55%", ts.weights_text())
+        self.assertAlmostEqual(ts.W_CHART, 0.40)
+        self.assertIn("차트40%", ts.weights_text())
 
 
 if __name__ == "__main__":
