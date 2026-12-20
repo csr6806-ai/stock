@@ -1563,6 +1563,16 @@ def get_kis() -> dict:
     block["enforce_entry_guard"] = bool(block.get("enforce_entry_guard", True))
     block["enforce_portfolio_risk"] = bool(block.get("enforce_portfolio_risk", True))
     block["guard_fail_closed"] = bool(block.get("guard_fail_closed", True))
+    try:
+        block["kis_max_order_drift_pct"] = max(0.0, float(block.get("kis_max_order_drift_pct", 1.5)))
+    except (TypeError, ValueError):
+        block["kis_max_order_drift_pct"] = 1.5
+    block["kis_risk_sizing_enabled"] = bool(block.get("kis_risk_sizing_enabled", True))
+    try:
+        block["kis_min_order_amount_krw"] = max(10_000, int(block.get("kis_min_order_amount_krw", 100_000)))
+    except (TypeError, ValueError):
+        block["kis_min_order_amount_krw"] = 100_000
+    block["kis_skip_audit_enabled"] = bool(block.get("kis_skip_audit_enabled", True))
     return block
 
 
