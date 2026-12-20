@@ -1,5 +1,6 @@
 """프로그램 변경 이력 (utils/changelog.py · 변경이력 명령).  python -m unittest tests.test_changelog"""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -183,11 +184,12 @@ class RecordTest(_Project):
         self.assertEqual(entry.pr, 29)
         self.assertEqual(entry.title, "승인 입력 오인식 수정")
         notice = cl.detect_notice_text(entry, base=self.base)
-        self.assertTrue(notice.startswith("PR #29 "), msg=notice)
+        self.assertTrue(notice.startswith("#29 "), msg=notice)
         self.assertIn("예·네·전각 y", notice)
         self.assertIn("edited_message", notice)
         self.assertNotIn("trading/a.py", notice)
-        self.assertIn("> 상세: PR #29 · 변경이력", notice)
+        self.assertIn("> 상세: 변경이력 29", notice)
+        self.assertFalse(notice.rstrip().endswith("변경이력 2"))
         # 한 번 적용되면 재매칭 안 함
         (self.root / "trading" / "a.py").write_text("A = 10\nB = 2\n", encoding="utf-8")
         again = self.record(title="자동 감지 (프로그램 시작 시)", kind=cl.KIND_AUTO)
@@ -198,10 +200,13 @@ class RecordTest(_Project):
         self.record()
         (self.root / "trading" / "a.py").write_text("A = 3\n", encoding="utf-8")
         self.record("알림 PR 연결", summary="요약을 남김", details=["d1"], kind=cl.KIND_MANUAL)
-        updated = cl.set_notice_pr(42, root=self.root)
+        updated = cl.set_notice_pr(42, root=self.root, base=self.base)
         self.assertIsNotNone(updated)
         self.assertEqual(updated["pr"], 42)
         self.assertEqual(cl.load_change_notices(self.root)[-1]["pr"], 42)
+        stamped = cl.load_entries(self.base)[-1]
+        self.assertEqual(stamped.pr, 42)
+        self.assertTrue(cl.summary_line(stamped).startswith("#42 "))
 
 
 class BriefingTest(_Project):
@@ -240,6 +245,85 @@ class CommandTest(_Project):
             self.assertIn("#2 diff 파일을 보냈습니다", reply)
             self.assertIn("코드 diff 가 없는", changelog_cmd.handle_changelog("변경이력 diff 1"))
             self.assertEqual(changelog_cmd.handle_changelog("변경이력 abc"), changelog_cmd.USAGE)
+
+    def test_user_number_prefers_pr(self) -> None:
+        from telegram.commands import changelog_cmd
+
+        with mock.patch.object(cl, "BASE_DIR", self.base), mock.patch.object(cl, "ROOT", self.root):
+            self.record()
+            (self.root / "trading" / "a.py").write_text("A = 8\n", encoding="utf-8")
+            self.record("A 수정", summary="A 값을 8로 맞춤", details=["테스트용"], kind=cl.KIND_MANUAL, pr=119)
+            listing = changelog_cmd.handle_changelog("변경이력")
+            self.assertIn("#119", listing)
+            self.assertNotIn("이력 #2", listing)
+            detail = changelog_cmd.handle_changelog("변경이력 119")
+            self.assertIn("[변경 이력 #119]", detail)
+            self.assertEqual(cl.find_entry_by_user_number(119, self.base).pr, 119)
+
+    def test_backfill_unmatched_local_entry_uses_pr(self) -> None:
+        from telegram.commands import changelog_cmd
+
+        with mock.patch.object(cl, "BASE_DIR", self.base), mock.patch.object(cl, "ROOT", self.root):
+            self.record()
+            (self.root / "trading" / "a.py").write_text("A = 12\n", encoding="utf-8")
+            auto = self.record(title="자동 감지 (프로그램 시작 시)", kind=cl.KIND_AUTO)
+            self.assertIsNotNone(auto)
+            self.assertIsNone(auto.pr)
+            cl.publish_change_notice(
+                title="조건식 금액 상한",
+                summary="누적 상한을 적용",
+                details=["단타 3천만"],
+                files=["trading/a.py"],
+                pr=119,
+                root=self.root,
+            )
+            listing = changelog_cmd.handle_changelog("변경이력")
+            self.assertIn("#119", listing)
+            self.assertNotIn("#2 ", listing)
+            detail = changelog_cmd.handle_changelog("변경이력 119")
+            self.assertIn("[변경 이력 #119]", detail)
+            self.assertEqual(cl.get_entry(auto.id, self.base).pr, 119)
+
+    def test_backfill_ignores_old_overlapping_notice(self) -> None:
+        self.record()
+        cl.publish_change_notice(
+            title="예전 변경이력 수정",
+            summary="예전 작업",
+            details=["예전"],
+            files=["trading/a.py"],
+            pr=110,
+            root=self.root,
+        )
+        notices = cl.load_change_notices(self.root)
+        notices[0]["at"] = "2026-12-01T00:00:00"
+        path = cl.notices_path(self.root)
+        path.write_text(json.dumps(notices[0], ensure_ascii=False) + "\n", encoding="utf-8")
+        (self.root / "trading" / "a.py").write_text("A = 13\n", encoding="utf-8")
+        auto = self.record(title="자동 감지 (프로그램 시작 시)", kind=cl.KIND_AUTO)
+        self.assertIsNotNone(auto)
+        self.assertIsNone(auto.pr)
+        attached = cl.attach_missing_prs_from_notices(root=self.root, base=self.base)
+        self.assertEqual(attached, 0)
+        self.assertIsNone(cl.get_entry(auto.id, self.base).pr)
+
+    def test_empty_notice_files_still_match_on_deploy(self) -> None:
+        self.record()
+        cl.publish_change_notice(
+            title="조건식 금액 상한",
+            summary="누적 상한을 적용",
+            details=["단타 3천만"],
+            files=[],
+            pr=119,
+            root=self.root,
+        )
+        (self.root / "trading" / "a.py").write_text("A = 11\n", encoding="utf-8")
+        entry = self.record(title="자동 감지 (프로그램 시작 시)", kind=cl.KIND_AUTO)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.pr, 119)
+        self.assertEqual(entry.title, "조건식 금액 상한")
+        notice = cl.detect_notice_text(entry, base=self.base)
+        self.assertTrue(notice.startswith("#119 "), msg=notice)
+        self.assertIn("> 상세: 변경이력 119", notice)
 
     def test_dispatch_routes(self) -> None:
         from telegram.commands.dispatch import dispatch_command
