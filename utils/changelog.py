@@ -188,7 +188,7 @@ def publish_change_notice(
     return notice
 
 
-def set_notice_pr(pr: int, notice_id: str | None = None, *, root: Path | None = None) -> dict | None:
+def set_notice_pr(pr: int, notice_id: str | None = None, *, root: Path | None = None, base: Path | None = None) -> dict | None:
     """동기 알림에 GitHub PR 번호를 붙인다. notice_id 없으면 가장 건."""
     root = root or ROOT
     path = notices_path(root)
@@ -209,7 +209,58 @@ def set_notice_pr(pr: int, notice_id: str | None = None, *, root: Path | None = 
     tmp = path.with_suffix(".tmp")
     tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
     tmp.replace(path)
+    _stamp_local_entries_with_notice_pr(target_id, int(pr), base=base)
     return updated
+
+
+def _stamp_local_entries_with_notice_pr(notice_id: str, pr: int, base: Path | None = None) -> None:
+    """set-pr 이후 같은 notice_id 로컬 이력에도 PR 번호를 남긴다."""
+    base = base or BASE_DIR
+    if not notice_id:
+        return
+    with _lock:
+        entries = load_entries(base)
+        changed = False
+        for entry in entries:
+            if str(entry.notice_id or "") == str(notice_id) and entry.pr != pr:
+                entry.pr = int(pr)
+                changed = True
+        if changed:
+            _rewrite_entries(entries, base)
+
+
+def git_changed_tracked_files(root: Path | None = None) -> list[str]:
+    """작업트리·스테이징·origin/main 대비 바뀐 추적 파일. git 이 없으면 빈 목록."""
+    import subprocess
+
+    root = root or ROOT
+    tracked = set(tracked_files(root))
+    names: set[str] = set()
+    commands = (
+        ["git", "diff", "--name-only", "HEAD"],
+        ["git", "diff", "--name-only", "--cached"],
+        ["git", "diff", "--name-only", "origin/main"],
+        ["git", "ls-files", "--others", "--exclude-standard"],
+    )
+    for cmd in commands:
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=root,
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if proc.returncode != 0:
+            continue
+        for line in (proc.stdout or "").splitlines():
+            rel = line.strip().replace("\\", "/")
+            if rel in tracked:
+                names.add(rel)
+    return sorted(names)
 
 
 def match_change_notice(
@@ -218,18 +269,29 @@ def match_change_notice(
     root: Path | None = None,
     base: Path | None = None,
 ) -> dict | None:
-    """미적용 동기 알림 중 변경 파일과 겹치는 가장 오래된 건을 고른다."""
+    """미적용 동기 알림 중 변경 파일과 겹치는 가장 오래된 건을 고른다.
+
+    파일 목록이 비어 있는 알림은 파일 매칭이 불가능하므로, 겹치는 건이 없을 때
+    PR 번호가 있는 가장 최근 빈 알림으로 폴백한다.
+    """
     if not changes:
         return None
     root, base = root or ROOT, base or BASE_DIR
     applied = _load_applied_notice_ids(base)
     change_paths = {c.path for c in changes}
+    empty_pr_notices: list[dict] = []
+    now = datetime.now()
     for notice in load_change_notices(root):
         nid = str(notice.get("id") or "")
         if not nid or nid in applied:
             continue
+        notice_at = _parse_at(notice.get("at") or "")
+        if notice_at is not None and abs((now - notice_at).total_seconds()) > 7 * 24 * 3600:
+            continue
         nfiles = {str(p) for p in (notice.get("files") or []) if p}
         if not nfiles:
+            if notice.get("pr"):
+                empty_pr_notices.append(notice)
             continue
         overlap = nfiles & change_paths
         if not overlap:
@@ -237,6 +299,8 @@ def match_change_notice(
         # 알림 파일의 30% 이상 또는 2개 이상 겹치면 동일 작업으로 본다
         if len(overlap) >= 2 or (len(overlap) / len(nfiles)) >= 0.3:
             return notice
+    if empty_pr_notices:
+        return empty_pr_notices[-1]
     return None
 
 
@@ -368,6 +432,16 @@ def get_entry(entry_id: int, base: Path | None = None) -> Entry | None:
     return next((e for e in load_entries(base) if e.id == entry_id), None)
 
 
+def find_entry_by_user_number(number: int, base: Path | None = None, root: Path | None = None) -> Entry | None:
+    """텔레그램 조회 번호: GitHub PR 번호를 우선하고, 없으면 로컬 이력 번호."""
+    attach_missing_prs_from_notices(root=root, base=base)
+    entries = load_entries(base)
+    by_pr = [e for e in entries if e.pr == number]
+    if by_pr:
+        return by_pr[-1]
+    return next((e for e in entries if e.id == number), None)
+
+
 def briefing_entries(*, days: int = 30, max_entries: int = 15, base: Path | None = None) -> list[dict]:
     """데일리 브리핑 LLM 입력용 — 최근 변경 이력 요약(신규→과거 순, 패치 본문 제외)."""
     base = base or BASE_DIR
@@ -413,6 +487,142 @@ def _append(entry: Entry, base: Path) -> None:
     base.mkdir(parents=True, exist_ok=True)
     with log.open("a", encoding="utf-8") as f:
         f.write(json.dumps(asdict(entry), ensure_ascii=False) + "\n")
+
+
+def _rewrite_entries(entries: list[Entry], base: Path) -> None:
+    log = _paths(base)[0]
+    base.mkdir(parents=True, exist_ok=True)
+    tmp = log.with_suffix(".tmp")
+    tmp.write_text(
+        "".join(json.dumps(asdict(entry), ensure_ascii=False) + "\n" for entry in entries),
+        encoding="utf-8",
+    )
+    tmp.replace(log)
+
+
+def _parse_at(value: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _notice_near_entry(notice: dict, entry: Entry, hours: int = 7 * 24) -> bool:
+    notice_at, entry_at = _parse_at(notice.get("at") or ""), _parse_at(entry.at)
+    if notice_at is None or entry_at is None:
+        return False
+    delta = abs((entry_at - notice_at).total_seconds())
+    return delta <= hours * 3600
+
+
+def _notice_overlaps_entry(notice: dict, entry: Entry) -> bool:
+    nfiles = {str(p) for p in (notice.get("files") or []) if p}
+    if not nfiles or not entry.files:
+        return False
+    paths = {f.path for f in entry.files}
+    overlap = nfiles & paths
+    if not overlap:
+        return False
+    notice_ok = len(overlap) >= 2 or (len(overlap) / len(nfiles)) >= 0.3
+    entry_ok = (len(overlap) / len(paths)) >= 0.5
+    return notice_ok and entry_ok
+
+
+def _apply_notice_to_entry(entry: Entry, notice: dict) -> None:
+    if notice.get("pr"):
+        entry.pr = int(notice["pr"])
+    entry.notice_id = str(notice.get("id") or entry.notice_id or "")
+    generic = {
+        "",
+        "설명 없이 감지된 변경",
+        "자동 감지 (프로그램 시작 시)",
+        "수동 감지 (변경이력 scan)",
+    }
+    if entry.kind == KIND_AUTO or entry.title in generic:
+        if notice.get("title"):
+            entry.title = str(notice["title"])
+        if notice.get("summary"):
+            entry.summary = str(notice["summary"])
+        if notice.get("details"):
+            entry.details = list(notice["details"])
+        entry.kind = KIND_MANUAL
+
+
+def attach_missing_prs_from_notices(*, root: Path | None = None, base: Path | None = None) -> int:
+    """로컬 이력에 PR이 없으면 동기 알림 파일 겹침으로 GitHub PR 번호를 붙인다."""
+    root, base = root or ROOT, base or BASE_DIR
+    with _lock:
+        entries = load_entries(base)
+        if not entries:
+            return 0
+        used_prs = {int(e.pr) for e in entries if e.pr}
+        used_notice_ids = {str(e.notice_id) for e in entries if e.notice_id}
+        attached = 0
+        notices = load_change_notices(root)
+        notices_by_id = {str(n.get("id") or ""): n for n in notices if n.get("id")}
+        applied = _load_applied_notice_ids(base)
+        # 이미 notice_id 가 있으면 파일 겹침 없이 PR 만 채운다
+        for entry in entries:
+            nid = str(entry.notice_id or "")
+            notice = notices_by_id.get(nid)
+            if not notice or not notice.get("pr"):
+                continue
+            pr_n = int(notice["pr"])
+            if entry.pr != pr_n:
+                entry.pr = pr_n
+                used_prs.add(pr_n)
+                used_notice_ids.add(nid)
+                attached += 1
+        applied_times = [
+            _parse_at(n.get("at") or "")
+            for n in notices
+            if str(n.get("id") or "") in applied
+        ]
+        applied_times = [t for t in applied_times if t is not None]
+        cutoff = max(applied_times) if applied_times else None
+        unapplied_pr = [
+            n for n in notices
+            if str(n.get("id") or "") not in applied and n.get("pr")
+        ]
+        if cutoff is not None:
+            candidates = [
+                n for n in unapplied_pr
+                if (_parse_at(n.get("at") or "") or cutoff) >= cutoff
+            ]
+        else:
+            candidates = unapplied_pr[-1:]
+        recent_notices = list(reversed(candidates))
+        for entry in reversed(entries):
+            if entry.pr or not entry.files:
+                continue
+            matched = None
+            for notice in recent_notices:
+                nid = str(notice.get("id") or "")
+                pr = notice.get("pr")
+                if not nid or nid in used_notice_ids or nid in applied or not pr:
+                    continue
+                try:
+                    pr_n = int(pr)
+                except (TypeError, ValueError):
+                    continue
+                if pr_n in used_prs:
+                    continue
+                if not _notice_near_entry(notice, entry):
+                    continue
+                if _notice_overlaps_entry(notice, entry):
+                    matched = notice
+                    break
+            if matched is None:
+                continue
+            _apply_notice_to_entry(entry, matched)
+            used_prs.add(int(entry.pr))
+            used_notice_ids.add(str(entry.notice_id))
+            if entry.notice_id:
+                _mark_notice_applied(entry.notice_id, base)
+            attached += 1
+        if attached:
+            _rewrite_entries(entries, base)
+        return attached
 
 
 def _next_id(base: Path) -> int:
@@ -474,11 +684,12 @@ def record(
             title = "설명 없이 감지된 변경"
         do_publish = publish_notice if publish_notice is not None else (kind == KIND_MANUAL and not matched)
         if do_publish and (summary or details or changes):
+            notice_files = [f.path for f in changes] or git_changed_tracked_files(root)
             published = publish_change_notice(
                 title=title,
                 summary=summary or "",
                 details=list(details or []),
-                files=[f.path for f in changes],
+                files=notice_files,
                 pr=int(pr) if pr else None,
                 root=root,
             )
@@ -500,7 +711,12 @@ def record(
             _update_snapshot(root, base, current, changes)
         if matched and notice_id:
             _mark_notice_applied(notice_id, base)
-        return entry
+    attach_missing_prs_from_notices(root=root, base=base)
+    if entry.pr is None:
+        refreshed = get_entry(entry.id, base)
+        if refreshed is not None:
+            return refreshed
+    return entry
 
 
 def add_history(items: list[dict], base: Path | None = None) -> int:
@@ -555,9 +771,7 @@ def summary_line(
     """
     label = KIND_LABELS.get(e.kind, e.kind)
     if e.pr:
-        head = f"PR #{e.pr} {_when(e.at)} [{label}] {e.title}"
-        if not for_notice:
-            head += f" · 이력 #{e.id}"
+        head = f"#{e.pr} {_when(e.at)} [{label}] {e.title}"
     else:
         head = f"#{e.id} {_when(e.at)} [{label}] {e.title}"
     if e.files and not for_notice:
@@ -766,7 +980,7 @@ def detect_notice_text(
     lines = [summary_line(e, for_notice=True)]
     lines += _three_line_content_summary(e, base=base)
     if e.pr:
-        lines.append(f"> 상세: PR #{e.pr} · 변경이력 {e.id}")
+        lines.append(f"> 상세: 변경이력 {e.pr}")
     else:
         lines.append(f"> 상세: 변경이력 {e.id}")
     text = "\n".join(lines)
@@ -778,7 +992,7 @@ def detect_notice_text(
 def detail_lines(e: Entry, max_files: int = 40) -> list[str]:
     head = f"[변경 이력 #{e.id}] {e.title}"
     if e.pr:
-        head = f"[PR #{e.pr} · 변경 이력 #{e.id}] {e.title}"
+        head = f"[변경 이력 #{e.pr}] {e.title}"
     lines = [head, f"* 일시: {_when(e.at)} · 구분: {KIND_LABELS.get(e.kind, e.kind)}"]
     if e.pr:
         lines.append(f"* GitHub PR: #{e.pr}")
@@ -794,7 +1008,8 @@ def detail_lines(e: Entry, max_files: int = 40) -> list[str]:
         if len(e.files) > max_files:
             lines.append(f" - … 외 {len(e.files) - max_files}개")
     if e.patch:
-        lines.append(f"> 코드 diff: 변경이력 diff {e.id} (logs/changes/{e.patch})")
+        shown = e.pr or e.id
+        lines.append(f"> 코드 diff: 변경이력 diff {shown} (logs/changes/{e.patch})")
     return lines
 
 
@@ -853,10 +1068,11 @@ def main(argv: list[str] | None = None) -> int:
         entry = record()
         print(summary_line(entry) if entry else "변경 없음")
     elif args.cmd == "list":
+        attach_missing_prs_from_notices()
         for e in reversed(load_entries()[-args.count:]):
             print(summary_line(e))
     elif args.cmd == "show":
-        entry = get_entry(args.id)
+        entry = find_entry_by_user_number(args.id)
         print("\n".join(detail_lines(entry)) if entry else f"#{args.id} 이력이 없습니다.")
     return 0
 
