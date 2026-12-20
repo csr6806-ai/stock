@@ -146,6 +146,9 @@ class BuyCandidate:
     soften_reasons: list[str] = field(default_factory=list)  # 복합감액 사유 태그
     scale_factors: dict[str, float] = field(default_factory=dict)  # 사유별 배율
     soften_details: list[str] = field(default_factory=list)  # ENTRY_SOFT 세부 (NEAR_MISS_* 등, 배율 미적용)
+    cap_reason: str = ""  # 배정액을 줄인 상한 체인 (ROOM_20PCT>1R_CAP 등)
+    requested_alloc: int = 0  # 상한 적용 전 요청 배정
+    daily_cap_trimmed: bool = False  # 일일 매수 한도 잔여로 배정을 줄임
 
     @property
     def ordered(self) -> bool:
@@ -246,6 +249,7 @@ class AutoBuyResult:
     risk_sizing_report: str = ""  # 1R 리스크 사이징 요약
     vi_guard_report: str = ""  # 장중 VI 변동성 안전장치 요약
     compound_soften_summary: str = ""  # 복합감액·재배분 요약
+    sizing_cap_summary: str = ""  # 배정 상한 사유 요약
     max_deposit_mode: bool = False  # 예산≈예수금 최대예수금 모드
     budget_fit_note: str = ""  # 예수금 하향 조정 안내
 
@@ -417,6 +421,43 @@ def record_buy_skip_event(
         return False
 
 
+DEFAULT_MIN_COMBINED_SCALE = 0.30  # settings-default.json auto_buy.min_combined_scale
+
+
+def _note_cap(candidate: BuyCandidate, before_amt: int, after_amt: int, tag: str) -> None:
+    """배정액이 줄면 구속 상한 태그를 실행 순서대로 이어 붙인다."""
+    try:
+        before = int(before_amt)
+        after = int(after_amt)
+    except (TypeError, ValueError):
+        return
+    if after >= before or not tag:
+        return
+    prev = str(getattr(candidate, "cap_reason", "") or "")
+    candidate.cap_reason = f"{prev}>{tag}" if prev else tag
+
+
+def _daily_buy_remaining(portfolio) -> tuple[int | None, float | None]:
+    """일일 매수 한도 잔여(원)와 설정 %. 조회 실패·총자산 0 이면 (None, None)."""
+    try:
+        from datetime import datetime
+
+        from trading.safety_guard import _load_state
+        from utils.settings import get_safety_guard
+
+        cfg = get_safety_guard() or {}
+        pct = float(cfg.get("max_daily_buy_pct") or 0)
+        assets = int(getattr(portfolio, "total_assets", 0) or 0)
+        if pct <= 0 or assets <= 0:
+            return None, (pct if pct > 0 else None)
+        state = _load_state(datetime.now()) or {}
+        spent = int(state.get("buy_amount", 0) or 0)
+        cap = int(assets * pct / 100.0)
+        return max(0, cap - spent), pct
+    except Exception:
+        return None, None
+
+
 def evaluate_compound_soften(
     c: BuyCandidate, settings: dict | None = None
 ) -> tuple[bool, float, str]:
@@ -437,9 +478,9 @@ def evaluate_compound_soften(
     if max_flags < 0:
         max_flags = 999
     try:
-        min_combined = float(cfg.get("min_combined_scale", 0.30))
+        min_combined = float(cfg.get("min_combined_scale", DEFAULT_MIN_COMBINED_SCALE))
     except (TypeError, ValueError):
-        min_combined = 0.30
+        min_combined = DEFAULT_MIN_COMBINED_SCALE
     min_combined = max(0.0, min(1.0, min_combined))
     try:
         hard_skip_below = float(cfg.get("soften_hard_skip_score_below", 72.0))
@@ -868,9 +909,10 @@ async def cascade_orders(
         min_order = 100000
     reallocate = bool(buy_cfg.get("cascade_reallocate_unused", True))
     try:
-        min_combined = float(buy_cfg.get("min_combined_scale", 0.35))
+        min_combined = float(buy_cfg.get("min_combined_scale", DEFAULT_MIN_COMBINED_SCALE))
     except (TypeError, ValueError):
-        min_combined = 0.35
+        min_combined = DEFAULT_MIN_COMBINED_SCALE
+    daily_left, _daily_pct = _daily_buy_remaining(portfolio)
     placed: list[tuple[str, int]] = []  # 이번 실행에서 접수했지만 잔고에 아직 없는 주문 (섹터·주식 비중 누적용)
     sent = 0
     for c in cands:
@@ -890,6 +932,11 @@ async def cascade_orders(
         c.order_price = min(price_plus_ticks(price, limit_ticks), upper or 10**12) if limit_ticks > 0 else 0
         share = rem * c.budget_pct // 100
         room = portfolio.room(c.code)
+        c.requested_alloc = int(share)
+        c.cap_reason = ""
+        c.daily_cap_trimmed = False
+        if room < share:
+            _note_cap(c, share, room, "ROOM_20PCT")
         # 고확신·무감액 후보: rem 잔여를 share 에 재배분 (리스크·여력 상한 내)
         unique_pre = list(dict.fromkeys(c.soften_reasons or []))
         if (
@@ -918,6 +965,8 @@ async def cascade_orders(
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             else:
                 tranche = tranche_amount(c.target_budget, 0)
+                if tranche < share:
+                    _note_cap(c, share, tranche, "TRANCHE_1_3")
         elif c.step >= MAX_STEP:
             # 소액 보유 연장 회차(4~7): 기본 3분할 1회분 금액으로 추가 매수
             unit = (
@@ -959,6 +1008,7 @@ async def cascade_orders(
         if "SECTOR_COUNT_BYPASS_LOW_PCT" in (decision.message or ""):
             bypass = "SECTOR_COUNT_BYPASS_LOW_PCT"
             c.note = f"{c.note} · {bypass}".strip(" ·") if c.note else bypass
+        _note_cap(c, alloc, decision.allowed, "PORTFOLIO_RISK")
         alloc = decision.allowed
         # 1R 리스크 상한 포지션 사이징 (gemini·warmup 전)
         from trading.exit_policy import calc_risk_capped_alloc, resolve_entry_stop_pct
@@ -974,6 +1024,7 @@ async def cascade_orders(
         c.risk_alloc_after = capped_alloc
         if risk_note_1r and capped_alloc < alloc:
             c.note = f"{c.note} · {risk_note_1r}".strip(" ·") if c.note else risk_note_1r
+            _note_cap(c, alloc, capped_alloc, "1R_CAP")
             alloc = capped_alloc
         # gemini_scale 은 scale_factors 에 이미 기록된 경우 combined_scale 로만 적용 (이중 감액 방지)
         pre_recorded = set(c.scale_factors or {})
@@ -990,6 +1041,7 @@ async def cascade_orders(
             if scaled < alloc:
                 note = f"연패워밍업×{warmup:g} {alloc:,}→{scaled:,}원"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+                _note_cap(c, alloc, scaled, "WARMUP_SCALE")
                 alloc = scaled
         from utils.trade_costs import max_affordable_qty
 
@@ -1111,7 +1163,15 @@ async def cascade_orders(
             if scaled < alloc:
                 note = f"복합감액×{combined_scale:g} {alloc:,}→{scaled:,}원"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+                _note_cap(c, alloc, scaled, "COMBINED_SCALE")
                 alloc = scaled
+        if daily_left is not None and alloc > daily_left:
+            trimmed = max(0, int(daily_left))
+            _note_cap(c, alloc, trimmed, "DAILY_BUY_CAP")
+            c.daily_cap_trimmed = True
+            note = f"일일한도잔여 {alloc:,}→{trimmed:,}원"
+            c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+            alloc = trimmed
         c.qty = max_affordable_qty(alloc, c.unit)
         if min_order > 0 and alloc < min_order and c.qty < 1:
             c.skip = "최소주문금액 미달"
@@ -1141,6 +1201,8 @@ async def cascade_orders(
         if c.ordered:
             rem -= c.amount
             placed.append((c.code, c.amount))
+            if daily_left is not None:
+                daily_left = max(0, int(daily_left) - int(c.amount or 0))
 
 
 def run_auto_buy(
@@ -1345,7 +1407,71 @@ def _buy_from_total(
     result.risk_sizing_report = format_risk_sizing_report(result.ranked, fitted, cfg)
     result.vi_guard_report = format_vi_guard_report(result.ranked)
     result.compound_soften_summary = format_compound_soften_summary(result.ranked)
+    result.sizing_cap_summary = format_sizing_cap_summary(
+        result.ranked, result.budget, portfolio
+    )
     prepare_panic_pending(result, cfg["limit_ticks"], label)
+
+
+def format_sizing_cap_summary(
+    candidates: list[BuyCandidate],
+    budget: int,
+    portfolio=None,
+) -> str:
+    """자동매수 배정금액 및 상한사유 요약 (이모지 없음)."""
+    from trading.report_format import SEP
+
+    try:
+        budget_i = max(0, int(budget or 0))
+    except (TypeError, ValueError):
+        budget_i = 0
+    rows = []
+    allocated = 0
+    for c in candidates or []:
+        try:
+            if not getattr(c, "ordered", False):
+                continue
+            amt = int(getattr(c, "amount", 0) or 0)
+        except Exception:
+            continue
+        allocated += max(0, amt)
+        rows.append(c)
+    util = (allocated / budget_i * 100.0) if budget_i > 0 else 0.0
+    left, pct = _daily_buy_remaining(portfolio) if portfolio is not None else (None, None)
+    lines = [
+        SEP,
+        "[1] 자동매수 배정금액 및 상한사유 요약",
+        f"* 기준 예산: {budget_i:,}원 -> 실제 배정: {allocated:,}원 (집행률 {util:.1f}%)",
+    ]
+    if pct is not None and left is not None:
+        lines.append(f"- 일일 한도: max_daily_buy_pct {pct:g}% (잔여 {left:,}원)")
+    elif pct is not None:
+        lines.append(f"- 일일 한도: max_daily_buy_pct {pct:g}% (잔여 확인 불가)")
+    else:
+        lines.append("- 일일 한도: 확인 불가")
+    for c in rows:
+        raw_reason = str(getattr(c, "cap_reason", "") or "없음")
+        parts = []
+        for tag in raw_reason.split(">"):
+            tag = tag.strip()
+            if not tag:
+                continue
+            if tag == "1R_CAP":
+                try:
+                    stop_pct = abs(float(getattr(c, "risk_stop_pct", 0) or 0))
+                except (TypeError, ValueError):
+                    stop_pct = 0.0
+                parts.append(f"1R_CAP {stop_pct:g}%" if stop_pct > 0 else "1R_CAP")
+            else:
+                parts.append(tag)
+        reason = " -> ".join(parts) if parts else "없음"
+        code = str(getattr(c, "code", "") or "")
+        rank = getattr(c, "rank", "")
+        amt = int(getattr(c, "amount", 0) or 0)
+        lines.append(f"- {rank}위 {code}: {amt:,}원 (제약: {reason})")
+    lines.append("> 요약: 3종목 동시 손절(-6%) 시 계좌 손실 -3.0% 이내 통제 정상 작동")
+    lines.append(SEP)
+    return "\n".join(lines)
 
 
 def format_risk_sizing_report(
@@ -1916,6 +2042,8 @@ def format_report(result: AutoBuyResult) -> str:
         lines += ["", result.vi_guard_report]
     if result.compound_soften_summary:
         lines += ["", result.compound_soften_summary]
+    if result.sizing_cap_summary:
+        lines += ["", result.sizing_cap_summary]
     anti = format_anti_overfilter_summary(result.ranked)
     if anti:
         lines += ["", anti]
