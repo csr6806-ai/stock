@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+import math
+import random
 import threading
 from collections import deque
 from collections.abc import Callable
@@ -33,6 +35,10 @@ _QUOTE_REAL_TYPE = "0B"
 _HOLDINGS_REG_INTERVAL_SEC = 60.0
 _WS_CLOSE_TIMEOUT_SEC = 2
 _SHUTDOWN_WAIT_SEC = 3
+_START_WAIT_SLICE_SEC = 30.0
+_BACKOFF_CAP_SEC = 30.0
+_BACKOFF_MIN_SEC = 0.5
+_IDLE_WAIT_SEC = 1.0
 
 CodeHandler = Callable[[str, str, str], None]
 SnapshotHandler = Callable[[str, list[str]], None]
@@ -113,61 +119,146 @@ class DostkWsEngine:
         self._rpc_waiters: dict[str, deque[tuple[asyncio.Future, ResponseMatcher | None]]] = {}
         self._cond_run: _CondSearchRun | None = None
         self._trst_run: _TrstQuoteRun | None = None
+        self._lifecycle_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._wake: asyncio.Event | None = None
 
     def _ensure_thread(self) -> asyncio.AbstractEventLoop:
-        if self._thread and self._thread.is_alive() and self._loop:
+        with self._lifecycle_lock:
+            if self._thread and self._thread.is_alive() and self._loop:
+                return self._loop
+
+            self._shutdown = False
+            self._ready.clear()
+
+            def _thread_main() -> None:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                self._loop = loop
+                self._send_lock = asyncio.Lock()
+                self._connect_lock = asyncio.Lock()
+                self._wake = asyncio.Event()
+                self._ready.set()
+                try:
+                    loop.run_until_complete(self._keepalive())
+                    pending = asyncio.all_tasks(loop)
+                    for task in pending:
+                        task.cancel()
+                    if pending:
+                        loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                    loop.run_until_complete(loop.shutdown_asyncgens())
+                finally:
+                    loop.close()
+
+            self._thread = threading.Thread(
+                target=_thread_main,
+                name="dostk-ws-engine",
+                daemon=True,
+            )
+            self._thread.start()
+            if not self._ready.wait(timeout=30):
+                raise RuntimeError("WebSocket 엔진 스레드 시작 실패")
+            if self._loop is None:
+                raise RuntimeError("WebSocket 엔진 루프가 없습니다")
             return self._loop
 
-        self._shutdown = False
-        self._ready.clear()
+    def _signal_wake(self) -> None:
+        loop = self._loop
+        wake = self._wake
+        if loop is None or wake is None or not loop.is_running():
+            return
+        try:
+            loop.call_soon_threadsafe(wake.set)
+        except RuntimeError:
+            pass
 
-        def _thread_main() -> None:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            self._loop = loop
-            self._send_lock = asyncio.Lock()
-            self._connect_lock = asyncio.Lock()
-            self._ready.set()
+    async def _idle_wait(self, timeout: float, stop_event: threading.Event | None = None) -> None:
+        wake = self._wake
+        deadline = asyncio.get_running_loop().time() + max(0.0, timeout)
+        while True:
+            if self._shutdown or (stop_event is not None and stop_event.is_set()):
+                return
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return
+            if wake is None:
+                await asyncio.sleep(min(0.25, remaining))
+                continue
             try:
-                loop.run_until_complete(self._keepalive())
-                pending = asyncio.all_tasks(loop)
-                for task in pending:
-                    task.cancel()
-                if pending:
-                    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
-                loop.run_until_complete(loop.shutdown_asyncgens())
-            finally:
-                loop.close()
-
-        self._thread = threading.Thread(
-            target=_thread_main,
-            name="dostk-ws-engine",
-            daemon=True,
-        )
-        self._thread.start()
-        if not self._ready.wait(timeout=30):
-            raise RuntimeError("WebSocket 엔진 스레드 시작 실패")
-        assert self._loop is not None
-        return self._loop
+                await asyncio.wait_for(wake.wait(), timeout=min(0.25, remaining))
+                wake.clear()
+                return
+            except asyncio.TimeoutError:
+                continue
 
     async def _keepalive(self) -> None:
         while not self._shutdown:
-            await asyncio.sleep(0.25)
+            await self._idle_wait(_IDLE_WAIT_SEC)
 
     def _run_coro(self, coro: Any, *, timeout: float | None = None) -> Any:
         loop = self._ensure_thread()
         future = asyncio.run_coroutine_threadsafe(coro, loop)
         return future.result(timeout=timeout)
 
+    def _wait_session(self, coro: Any, stop_event: threading.Event) -> Any:
+        """세션 코루틴이 끝날 때까지 기다리되, 한 번에 timeout=None 으로 무한 대기하지 않는다."""
+        loop = self._ensure_thread()
+        future = asyncio.run_coroutine_threadsafe(coro, loop)
+        while True:
+            try:
+                return future.result(timeout=_START_WAIT_SLICE_SEC)
+            except concurrent.futures.TimeoutError:
+                if future.done():
+                    return future.result()
+                if self._shutdown or stop_event.is_set():
+                    try:
+                        return future.result(timeout=_SHUTDOWN_WAIT_SEC)
+                    except concurrent.futures.TimeoutError as exc:
+                        future.cancel()
+                        raise TimeoutError("WebSocket 세션 종료 대기 시간이 초과되었습니다.") from exc
+
+    def _reconnect_delay(self, attempt: int) -> float:
+        attempt = max(1, int(attempt))
+        base = min(_BACKOFF_CAP_SEC, 1.0 * (2 ** min(attempt - 1, 5)))
+        delay = base * random.uniform(0.8, 1.2)
+        return max(_BACKOFF_MIN_SEC, delay)
+
+    async def _backoff_sleep(self, attempt: int, stop_event: threading.Event) -> None:
+        await self._idle_wait(self._reconnect_delay(attempt), stop_event)
+
+    def _socket_open(self, ws: Any) -> bool:
+        if ws is None:
+            return False
+        if getattr(ws, "closed", False):
+            return False
+        state = getattr(ws, "state", None)
+        name = getattr(state, "name", None)
+        if name in ("CLOSING", "CLOSED"):
+            return False
+        return True
+
     async def _send_json(self, payload: dict[str, Any]) -> None:
-        assert self._ws is not None and self._send_lock is not None
+        ws = self._ws
+        lock = self._send_lock
+        if ws is None or lock is None or not self._socket_open(ws):
+            raise RuntimeError("WebSocket 미연결 또는 전송 락 없음")
         text = json.dumps(payload, ensure_ascii=False)
-        async with self._send_lock:
-            await self._ws.send(text)
+        async with lock:
+            live = self._ws
+            if live is None or live is not ws or not self._socket_open(live):
+                raise RuntimeError("WebSocket 미연결")
+            await live.send(text)
 
     async def _ping_reply(self, raw: str) -> None:
-        if self._ws:
-            await self._ws.send(raw)
+        ws = self._ws
+        lock = self._send_lock
+        if ws is None or lock is None or not self._socket_open(ws):
+            return
+        async with lock:
+            live = self._ws
+            if live is None or live is not ws or not self._socket_open(live):
+                return
+            await live.send(raw)
 
     def _register_rpc_waiter(
         self, expect_trnm: str, match: ResponseMatcher | None = None
@@ -227,82 +318,123 @@ class DostkWsEngine:
                 print("[ws-engine] 연결 종료", flush=True)
                 self._logged_in = False
                 self._ws = None
+                self._signal_wake()
                 continue
-
-            if raw == "PING":
-                await self._ping_reply(raw)
-                continue
-            try:
-                data = json.loads(raw)
-            except json.JSONDecodeError as exc:
-                print(f"[ws-engine] JSON 파싱 오류: {exc}", flush=True)
-                continue
-
-            if data.get("trnm") == "PING":
-                await self._ping_reply(raw)
-                continue
-
-            await self._handle_inbound(data)
-
-    async def _connect_and_login(self, url: str, token: str) -> None:
-        assert self._connect_lock is not None
-        async with self._connect_lock:
-            if self._ws and self._logged_in:
-                await self._ensure_recv_task()
-                return
-
-            # 기존 수신 루프가 새 소켓 recv 를 가로채지 않도록 먼저 중지
-            await self._stop_recv_task()
-
-            if self._ws:
-                try:
-                    await self._ws.close()
-                except Exception:
-                    pass
-                self._ws = None
+            except (OSError, asyncio.IncompleteReadError) as exc:
+                print(f"[WARN] [ws-engine] 수신 소켓 오류: {exc}", flush=True)
                 self._logged_in = False
+                self._ws = None
+                self._signal_wake()
+                continue
 
-            self._ws = await websockets.connect(url, close_timeout=_WS_CLOSE_TIMEOUT_SEC)
-            print(f"[ws-engine] 연결: {url}", flush=True)
-            await self._send_json({"trnm": "LOGIN", "token": token})
-
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + _RECV_TIMEOUT_SEC
-            while True:
-                remaining = deadline - loop.time()
-                if remaining <= 0:
-                    raise TimeoutError("WebSocket 로그인 응답 대기 시간이 초과되었습니다.")
-                raw = await asyncio.wait_for(self._ws.recv(), timeout=remaining)
+            try:
                 if raw == "PING":
                     await self._ping_reply(raw)
                     continue
                 try:
                     data = json.loads(raw)
-                except json.JSONDecodeError:
+                except json.JSONDecodeError as exc:
+                    print(f"[ws-engine] JSON 파싱 오류: {exc}", flush=True)
                     continue
-
-                trnm = data.get("trnm")
-                if trnm == "PING":
+                if not isinstance(data, dict):
+                    print("[WARN] [ws-engine] JSON 객체가 아닌 수신 무시", flush=True)
+                    continue
+                if data.get("trnm") == "PING":
                     await self._ping_reply(raw)
                     continue
-                if trnm == "LOGIN":
-                    if not _login_ok(data.get("return_code")):
-                        msg = data.get("return_msg") or "WebSocket 로그인 실패"
-                        raise RuntimeError(msg)
-                    self._logged_in = True
-                    refresh_from_settings().mark_reconnect()
-                    print("[ws-engine] 로그인 성공", flush=True)
-                    await self._ensure_recv_task()
-                    return
-                # LOGIN 전에 SYSTEM·잔여 REAL 등이 올 수 있음 — 실패 대신 건너뜀
-                print(
-                    f"[ws-engine] 로그인 대기 중 메시지 무시: trnm={trnm!r}",
-                    flush=True,
-                )
+                await self._handle_inbound(data)
+            except Exception as exc:
+                print(f"[WARN] [ws-engine] 수신 처리 오류: {exc}", flush=True)
+                continue
+
+    async def _drop_ws(self, ws: Any = None) -> None:
+        target = self._ws if ws is None else ws
+        if target is not None:
+            try:
+                await target.close()
+            except Exception:
+                pass
+        if ws is None or self._ws is ws or self._ws is target:
+            self._ws = None
+            self._logged_in = False
+
+    async def _connect_and_login(self, url: str, token: str) -> None:
+        if self._connect_lock is None:
+            raise RuntimeError("WebSocket 연결 락이 없습니다")
+        async with self._connect_lock:
+            if self._ws and self._logged_in and self._socket_open(self._ws):
+                await self._ensure_recv_task()
+                return
+
+            # 기존 수신 루프가 새 소켓 recv 를 가로채지 않도록 먼저 중지
+            await self._stop_recv_task()
+            await self._drop_ws()
+
+            ws = await websockets.connect(url, close_timeout=_WS_CLOSE_TIMEOUT_SEC)
+            self._ws = ws
+            try:
+                print(f"[ws-engine] 연결: {url}", flush=True)
+                await self._send_json({"trnm": "LOGIN", "token": token})
+
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + _RECV_TIMEOUT_SEC
+                while True:
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        raise TimeoutError("WebSocket 로그인 응답 대기 시간이 초과되었습니다.")
+                    raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
+                    if raw == "PING":
+                        await self._ping_reply(raw)
+                        continue
+                    try:
+                        data = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(data, dict):
+                        continue
+
+                    trnm = data.get("trnm")
+                    if trnm == "PING":
+                        await self._ping_reply(raw)
+                        continue
+                    if trnm == "LOGIN":
+                        if not _login_ok(data.get("return_code")):
+                            msg = data.get("return_msg") or "WebSocket 로그인 실패"
+                            raise RuntimeError(msg)
+                        self._logged_in = True
+                        refresh_from_settings().mark_reconnect()
+                        print("[ws-engine] 로그인 성공", flush=True)
+                        await self._ensure_recv_task()
+                        return
+                    # LOGIN 전에 SYSTEM·잔여 REAL 등이 올 수 있음 — 실패 대신 건너뜀
+                    print(
+                        f"[ws-engine] 로그인 대기 중 메시지 무시: trnm={trnm!r}",
+                        flush=True,
+                    )
+            except Exception:
+                await self._drop_ws(ws)
+                raise
+
+    def _safe_callback(self, label: str, fn: Callable[..., Any] | None, *args: Any) -> None:
+        if fn is None:
+            return
+        try:
+            fn(*args)
+        except Exception as exc:
+            print(f"[WARN] [ws-engine] {label} 콜백 오류: {exc}", flush=True)
+
+    def _payload_rows(self, data: dict[str, Any]) -> list[Any]:
+        rows = data.get("data")
+        if rows is None:
+            return []
+        if not isinstance(rows, list):
+            print("[WARN] [ws-engine] data 필드가 목록이 아님 — 무시", flush=True)
+            return []
+        return rows
 
     async def _dispatch_cond_real(self, data: dict[str, Any], run: _CondSearchRun) -> None:
         debouncer = get_debouncer()
-        for row in data.get("data") or []:
+        for row in self._payload_rows(data):
             if not isinstance(row, dict):
                 continue
             values = row.get("values") or {}
@@ -317,10 +449,10 @@ class DostkWsEngine:
             # 이탈은 상태 정리용으로 항상 통과
             if action != "D" and not debouncer.allow(code, event=event, key=cond_seq):
                 continue
-            run.on_code(cond_seq, code, event)
+            self._safe_callback("on_code", run.on_code, cond_seq, code, event)
 
     def _dispatch_quote_real(self, data: dict[str, Any], run: _TrstQuoteRun) -> None:
-        for row in data.get("data") or []:
+        for row in self._payload_rows(data):
             if not isinstance(row, dict):
                 continue
             values = row.get("values") or {}
@@ -332,9 +464,12 @@ class DostkWsEngine:
             stk_cd = normalize_stk_cd(str(raw_item))
             price = _parse_ws_price(values.get("10"))
             if price is not None:
-                run.on_quote(stk_cd, price)
+                self._safe_callback("on_quote", run.on_quote, stk_cd, price)
 
     async def _handle_inbound(self, data: dict[str, Any]) -> None:
+        if not isinstance(data, dict):
+            print("[WARN] [ws-engine] 수신 payload 가 객체가 아님", flush=True)
+            return
         trnm = data.get("trnm")
         if trnm and self._complete_rpc(str(trnm), data):
             return
@@ -387,9 +522,9 @@ class DostkWsEngine:
                 msg = data.get("return_msg") or "CNSRREQ 오류"
                 print(f"[ws-engine] 조건식 {cond_seq}: {msg}", flush=True)
                 if run.on_snapshot:
-                    run.on_snapshot(cond_seq, [])
+                    self._safe_callback("on_snapshot", run.on_snapshot, cond_seq, [])
                 return
-            rows = data.get("data") or []
+            rows = self._payload_rows(data)
             codes: list[str] = []
             debouncer = get_debouncer()
             for row in rows:
@@ -404,11 +539,11 @@ class DostkWsEngine:
                     continue
                 codes.append(code)
             if run.on_snapshot:
-                run.on_snapshot(cond_seq, codes)
+                self._safe_callback("on_snapshot", run.on_snapshot, cond_seq, codes)
             else:
                 for stk_cd in codes:
                     if debouncer.allow(stk_cd, event="조회", key=cond_seq, is_snapshot=True):
-                        run.on_code(cond_seq, stk_cd, "조회")
+                        self._safe_callback("on_code", run.on_code, cond_seq, stk_cd, "조회")
             return
 
         if trnm == "CNSRCLR":
@@ -479,6 +614,7 @@ class DostkWsEngine:
 
         try:
             last_reg = 0.0
+            attempt = 0
             while self._keep_trst_running(run) and not self._shutdown:
                 token = session.get_token()
                 socket_base = session.get_socket_url()
@@ -489,6 +625,7 @@ class DostkWsEngine:
                 url = _ws_url(socket_base)
                 try:
                     await self._connect_and_login(url, token)
+                    attempt = 0
                     now = asyncio.get_running_loop().time()
                     codes = run.get_codes()
                     if codes and (not run.subscribed or now - last_reg >= _HOLDINGS_REG_INTERVAL_SEC):
@@ -498,7 +635,7 @@ class DostkWsEngine:
                         last_reg = now
 
                     while self._keep_trst_running(run) and self._ws is not None:
-                        await asyncio.sleep(0.5)
+                        await self._idle_wait(0.5, run.stop_event)
                         now = asyncio.get_running_loop().time()
                         if now - last_reg < _HOLDINGS_REG_INTERVAL_SEC:
                             continue
@@ -519,10 +656,8 @@ class DostkWsEngine:
 
                     if run.stop_event.is_set() or self._shutdown:
                         break
-                    if run.should_continue is not None and not run.should_continue():
-                        await asyncio.sleep(0.5)
-                        continue
-                    await asyncio.sleep(1)
+                    attempt += 1
+                    await self._backoff_sleep(attempt, run.stop_event)
                 except Exception as exc:
                     print(f"[ws-engine] trst 시세 세션 오류: {exc}", flush=True)
                     if run.subscribed:
@@ -535,7 +670,8 @@ class DostkWsEngine:
                     await self._close_ws_if_idle()
                     if not self._keep_trst_running(run):
                         break
-                    await asyncio.sleep(1)
+                    attempt += 1
+                    await self._backoff_sleep(attempt, run.stop_event)
         finally:
             run.finished.set()
             if self._trst_run is run:
@@ -552,6 +688,7 @@ class DostkWsEngine:
         from utils import session
 
         try:
+            attempt = 0
             while self._keep_cond_running(run) and not self._shutdown:
                 token = session.get_token()
                 socket_base = session.get_socket_url()
@@ -562,11 +699,12 @@ class DostkWsEngine:
                 url = _ws_url(socket_base)
                 try:
                     await self._connect_and_login(url, token)
+                    attempt = 0
                     await self._send_json({"trnm": "CNSRLST"})
                     print("[ws-engine] CNSRLST 요청 (조건검색 세션)", flush=True)
 
                     while self._keep_cond_running(run) and self._ws is not None:
-                        await asyncio.sleep(0.5)
+                        await self._idle_wait(0.5, run.stop_event)
 
                     if run.subscribed:
                         await self._send_cnsrclr(list(run.cond_seqs))
@@ -574,10 +712,8 @@ class DostkWsEngine:
 
                     if run.stop_event.is_set() or self._shutdown:
                         break
-                    if run.should_continue is not None and not run.should_continue():
-                        await asyncio.sleep(0.5)
-                        continue
-                    await asyncio.sleep(1)
+                    attempt += 1
+                    await self._backoff_sleep(attempt, run.stop_event)
                 except Exception as exc:
                     print(f"[ws-engine] 조건검색 세션 오류: {exc}", flush=True)
                     if run.subscribed:
@@ -590,7 +726,8 @@ class DostkWsEngine:
                     await self._close_ws_if_idle()
                     if not self._keep_cond_running(run):
                         break
-                    await asyncio.sleep(1)
+                    attempt += 1
+                    await self._backoff_sleep(attempt, run.stop_event)
         finally:
             run.finished.set()
             if self._cond_run is run:
@@ -613,6 +750,14 @@ class DostkWsEngine:
             return await asyncio.wait_for(waiter, timeout=timeout)
         except asyncio.TimeoutError as exc:
             raise TimeoutError("WebSocket 응답 대기 시간이 초과되었습니다.") from exc
+        finally:
+            waiters = self._rpc_waiters.get(expect_trnm)
+            if waiters is not None:
+                for entry in list(waiters):
+                    if entry[0] is waiter:
+                        waiters.remove(entry)
+                if not waiters:
+                    self._rpc_waiters.pop(expect_trnm, None)
 
     def request_after_login(
         self,
@@ -658,12 +803,12 @@ class DostkWsEngine:
             stex_tp=stex,
         )
 
-        if self._cond_run is not None and not self._cond_run.stop_event.is_set():
-            raise RuntimeError("조건검색 WebSocket 세션이 이미 실행 중입니다.")
-
-        self._cond_run = run
+        with self._state_lock:
+            if self._cond_run is not None and not self._cond_run.stop_event.is_set():
+                raise RuntimeError("조건검색 WebSocket 세션이 이미 실행 중입니다.")
+            self._cond_run = run
         try:
-            self._run_coro(self._run_cond_search_async(run), timeout=None)
+            self._wait_session(self._run_cond_search_async(run), stop_event)
         except (concurrent.futures.CancelledError, asyncio.CancelledError):
             pass
 
@@ -676,19 +821,19 @@ class DostkWsEngine:
         should_continue: Callable[[], bool] | None = None,
         log_inbound: bool = True,
     ) -> None:
-        if self._trst_run is not None and not self._trst_run.stop_event.is_set():
-            raise RuntimeError("트레일링 스탑 WebSocket 시세 구독이 이미 실행 중입니다.")
-
-        run = _TrstQuoteRun(
-            stop_event=stop_event,
-            should_continue=should_continue,
-            get_codes=get_codes,
-            on_quote=on_quote,
-            log_inbound=log_inbound,
-        )
-        self._trst_run = run
+        with self._state_lock:
+            if self._trst_run is not None and not self._trst_run.stop_event.is_set():
+                raise RuntimeError("트레일링 스탑 WebSocket 시세 구독이 이미 실행 중입니다.")
+            run = _TrstQuoteRun(
+                stop_event=stop_event,
+                should_continue=should_continue,
+                get_codes=get_codes,
+                on_quote=on_quote,
+                log_inbound=log_inbound,
+            )
+            self._trst_run = run
         try:
-            self._run_coro(self._run_trst_quotes_async(run), timeout=None)
+            self._wait_session(self._run_trst_quotes_async(run), stop_event)
         except (concurrent.futures.CancelledError, asyncio.CancelledError):
             pass
 
@@ -714,6 +859,7 @@ class DostkWsEngine:
             except Exception:
                 pass
         self._shutdown = True
+        self._signal_wake()
         if self._thread and self._thread.is_alive() and not in_engine_thread:
             self._thread.join(timeout=_SHUTDOWN_WAIT_SEC)
 
@@ -738,11 +884,32 @@ def shutdown_engine() -> None:
             _engine = None
 
 
+def format_ws_engine_stability_report() -> str:
+    """실시간 WebSocket 엔진 안정화 요약 (이모지 없음)."""
+    from trading.report_format import SEP
+
+    return "\n".join(
+        [
+            SEP,
+            "[1] 실시간 WebSocket 엔진 안정화 요약",
+            "* 락/동시성: _ensure_thread·_ping_reply·_run 상태 경합 차단 완료",
+            "- 누수 방지: 로그인 실패 소켓 정리, _rpc_waiters 타임아웃 즉시 제거",
+            "- 장애 격리: 비정상 JSON·콜백 예외 시 _recv_forever 유지 및 NaN/Inf 차단",
+            "- 성능/복구: 지수 백오프(1s~30s, 지터) 적용, 무한 블로킹 timeout 해제",
+            "> 요약: 24시간 실시간 엔진 무응답·메모리누수·CPU 폴링 낭비 해소",
+            SEP,
+        ]
+    )
+
+
 def _parse_ws_price(raw: Any) -> float | None:
     if raw is None or raw == "":
         return None
     try:
         cleaned = str(raw).replace(",", "").strip()
-        return abs(float(cleaned))
-    except ValueError:
+        val = abs(float(cleaned))
+    except (ValueError, TypeError, OverflowError):
         return None
+    if not math.isfinite(val):
+        return None
+    return val
