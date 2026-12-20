@@ -36,6 +36,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import re
 import statistics
 from collections import defaultdict, deque
@@ -1599,6 +1600,258 @@ def sector_rotation_lines(review: TradeReview) -> list[str]:
     return out
 
 
+@dataclass(frozen=True)
+class SkipReasonStats:
+    reason_code: str
+    n: int
+    evaluated: int
+    avg_ret_1d: float | None
+    avg_ret_3d: float | None
+    avg_ret_5d: float | None
+    avoided_loss_n: int
+    missed_upside_n: int
+    verdict: str
+
+
+def _ymd(raw: object) -> str:
+    text = str(raw or "").strip()
+    digits = "".join(ch for ch in text if ch.isdigit())
+    return digits[:8] if len(digits) >= 8 else ""
+
+
+def _skip_cfg(cfg: dict | None) -> dict:
+    if cfg is not None:
+        base = {
+            "skip_audit_enabled": True,
+            "skip_audit_path": "logs/buy_skip_audit.jsonl",
+            "skip_eval_horizons_days": [1, 3, 5],
+            "skip_miss_threshold_pct": 2.0,
+            "skip_avoid_threshold_pct": -1.5,
+            "skip_min_samples_for_verdict": 5,
+        }
+        return {**base, **cfg}
+    from utils.settings import get_trade_review_settings
+
+    return get_trade_review_settings()
+
+
+def _default_skip_price_lookup(code: str, day: str, horizon: int) -> float | None:
+    """이미 기록된 signal_log 전방 수익률만 읽고, 주문 TR은 호출하지 않는다."""
+    try:
+        from trading.signal_log import load_signals
+    except Exception:
+        return None
+    try:
+        rows = load_signals()
+    except Exception:
+        return None
+    key = f"ret_{horizon}d"
+    for row in rows:
+        if str(row.get("code") or "") != code:
+            continue
+        if _ymd(row.get("date") or row.get("day")) != _ymd(day):
+            continue
+        raw = row.get(key)
+        if raw is None:
+            continue
+        try:
+            ret = float(raw)
+        except (TypeError, ValueError):
+            continue
+        price = row.get("price") or row.get("close")
+        try:
+            base = float(price)
+        except (TypeError, ValueError):
+            continue
+        if base > 0:
+            return base * (1.0 + ret / 100.0)
+    return None
+
+
+def summarize_buy_skip_outcomes(
+    start: str,
+    end: str,
+    *,
+    audit_path: str | None = None,
+    price_lookup: Callable[[str, str, int], float | None] | None = None,
+    cfg: dict | None = None,
+) -> list[SkipReasonStats]:
+    """스킵 감사 로그를 사유별로 +1/+3/+5거래일 사후 수익률로 집계한다."""
+    conf = _skip_cfg(cfg)
+    path = Path(audit_path or conf.get("skip_audit_path") or "logs/buy_skip_audit.jsonl")
+    if not path.is_absolute():
+        path = Path(__file__).resolve().parent.parent / path
+    if not path.exists():
+        return []
+    start_ymd, end_ymd = _ymd(start), _ymd(end)
+    horizons = [int(h) for h in (conf.get("skip_eval_horizons_days") or [1, 3, 5])]
+    miss_cut = float(conf.get("skip_miss_threshold_pct", 2.0))
+    avoid_cut = float(conf.get("skip_avoid_threshold_pct", -1.5))
+    min_n = int(conf.get("skip_min_samples_for_verdict", 5))
+    lookup = price_lookup or _default_skip_price_lookup
+
+    chosen: dict[tuple[str, str, str], dict] = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        print(f"[WARN] buy skip audit read failed: {exc}", flush=True)
+        return []
+    for line in lines:
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            row = json.loads(text)
+        except json.JSONDecodeError:
+            print("[WARN] buy skip audit malformed line skipped", flush=True)
+            continue
+        if not isinstance(row, dict):
+            print("[WARN] buy skip audit non-object line skipped", flush=True)
+            continue
+        day = _ymd(row.get("date"))
+        code = str(row.get("code") or "").strip()
+        reason = str(row.get("reason_code") or "").strip() or "UNKNOWN"
+        try:
+            ref = float(row.get("ref_price"))
+        except (TypeError, ValueError):
+            print("[WARN] buy skip audit ref_price invalid", flush=True)
+            continue
+        if not day or not code or ref <= 0:
+            print("[WARN] buy skip audit row skipped", flush=True)
+            continue
+        if start_ymd and day < start_ymd:
+            continue
+        if end_ymd and day > end_ymd:
+            continue
+        key = (day, code, reason)
+        prev = chosen.get(key)
+        stamp = str(row.get("date") or "")
+        if prev is None or stamp < str(prev.get("date") or ""):
+            chosen[key] = {**row, "_day": day, "_code": code, "_reason": reason, "_ref": ref}
+
+    buckets: dict[str, dict] = {}
+    for row in chosen.values():
+        reason = row["_reason"]
+        bucket = buckets.setdefault(
+            reason,
+            {"n": 0, "evaluated": 0, "rets": {h: [] for h in horizons}, "avoid": 0, "miss": 0, "primary": []},
+        )
+        bucket["n"] += 1
+        fwd: dict[int, float | None] = {}
+        for horizon in horizons:
+            try:
+                close = lookup(row["_code"], row["_day"], horizon)
+            except Exception:
+                close = None
+            if close is None:
+                fwd[horizon] = None
+                continue
+            try:
+                px = float(close)
+            except (TypeError, ValueError):
+                fwd[horizon] = None
+                continue
+            if px <= 0:
+                fwd[horizon] = None
+                continue
+            ret = (px - row["_ref"]) / row["_ref"] * 100.0
+            fwd[horizon] = ret
+            bucket["rets"][horizon].append(ret)
+        primary = None
+        for horizon in (3, 1, 5):
+            if fwd.get(horizon) is not None:
+                primary = fwd[horizon]
+                break
+        if primary is None:
+            continue
+        bucket["evaluated"] += 1
+        bucket["primary"].append(primary)
+        if primary <= avoid_cut:
+            bucket["avoid"] += 1
+        if primary >= miss_cut:
+            bucket["miss"] += 1
+
+    out: list[SkipReasonStats] = []
+    for reason, bucket in buckets.items():
+        avgs = {}
+        for horizon in (1, 3, 5):
+            vals = bucket["rets"].get(horizon) or []
+            avgs[horizon] = round(sum(vals) / len(vals), 2) if vals else None
+        evaluated = int(bucket["evaluated"])
+        primary_vals = bucket["primary"]
+        avg_primary = (sum(primary_vals) / len(primary_vals)) if primary_vals else None
+        if evaluated < min_n:
+            verdict = "표본부족"
+        elif (
+            bucket["miss"] > bucket["avoid"] * 1.5
+            and avg_primary is not None
+            and avg_primary > 0.5
+        ):
+            verdict = "과잉차단의심"
+        elif bucket["avoid"] >= bucket["miss"] and avg_primary is not None and avg_primary <= 0.0:
+            verdict = "방어우수"
+        else:
+            verdict = "균형"
+        out.append(
+            SkipReasonStats(
+                reason_code=reason,
+                n=int(bucket["n"]),
+                evaluated=evaluated,
+                avg_ret_1d=avgs.get(1),
+                avg_ret_3d=avgs.get(3),
+                avg_ret_5d=avgs.get(5),
+                avoided_loss_n=int(bucket["avoid"]),
+                missed_upside_n=int(bucket["miss"]),
+                verdict=verdict,
+            )
+        )
+    out.sort(key=lambda item: (-item.n, item.reason_code))
+    return out
+
+
+def format_buy_skip_review_block(
+    stats: list[SkipReasonStats],
+    *,
+    start: str = "",
+    end: str = "",
+) -> list[str]:
+    """이모지 없는 매수 스킵 기회비용 복기 블록."""
+    from trading.report_format import SEP
+
+    if not stats:
+        return []
+    deduped = sum(item.n for item in stats)
+    evaluated = sum(item.evaluated for item in stats)
+    span = f"{_ymd(start) or start} ~ {_ymd(end) or end}".strip(" ~")
+    lines = [
+        SEP,
+        "[9] 매수 스킵 기회비용 복기 (사유별 사후 수익률)",
+        f"* 분석 구간: {span} (중복제거 {deduped}건, 평가완료 {evaluated}건)",
+    ]
+    hints: list[str] = []
+    for item in stats:
+        bits = []
+        for label, value in (("+1d", item.avg_ret_1d), ("+3d", item.avg_ret_3d), ("+5d", item.avg_ret_5d)):
+            if value is not None:
+                bits.append(f"{label} {value:+.1f}%")
+        avg_txt = " / ".join(bits) if bits else "사후가 없음"
+        if item.verdict == "표본부족":
+            detail = f"{item.n}건 (평균 {avg_txt}, 표본부족)"
+        else:
+            detail = (
+                f"{item.n}건 (평균 {avg_txt}, 회피 {item.avoided_loss_n} / 놓침 {item.missed_upside_n}"
+                f" -> {item.verdict})"
+            )
+        lines.append(f"- {item.reason_code}: {detail}")
+        if item.verdict == "과잉차단의심":
+            hints.append(f"{item.reason_code} 완화 검토 권장")
+        elif item.verdict == "방어우수":
+            hints.append(f"{item.reason_code} 현행 유지")
+    lines.append("> 판정: " + (", ".join(hints) if hints else "사유별 표본을 더 모은 뒤 가드를 조정"))
+    lines.append(SEP)
+    return lines
+
+
 def format_review_report(review: TradeReview, signals: list[dict], *, returns_note: str = "") -> str:
     from trading.report_format import SEP, section_title
     from trading.signal_log import BUY_DECISION_SOURCES, HORIZONS, SCORE_SOURCES, SELL_DECISION_SOURCES, SOURCE_LABELS
@@ -1620,6 +1873,17 @@ def format_review_report(review: TradeReview, signals: list[dict], *, returns_no
         lines += [*defer_block, ""]
     if followup_block:
         lines += [*followup_block, ""]
+    try:
+        skip_cfg = _skip_cfg(None)
+        if skip_cfg.get("skip_audit_enabled", True):
+            start_s = review.start.strftime("%Y%m%d")
+            end_s = review.end.strftime("%Y%m%d")
+            skip_stats = summarize_buy_skip_outcomes(start_s, end_s, cfg=skip_cfg)
+            skip_block = format_buy_skip_review_block(skip_stats, start=start_s, end=end_s)
+            if skip_block:
+                lines += [*skip_block, ""]
+    except Exception as exc:
+        print(f"[WARN] buy skip review skipped: {exc}", flush=True)
     lines += section_title(2, f"매매 복기 (최근 {days}일 · {mode_label_from_tag(review.mode_tag)})")
     stats = trip_stats(review.trips)
     lines.append(

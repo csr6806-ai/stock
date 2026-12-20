@@ -1017,6 +1017,46 @@ def get_total_score_settings() -> dict:
     }
 
 
+def get_trade_review_settings() -> dict:
+    """매수 스킵 기회비용 복기 설정. 키가 없으면 기본값."""
+    defaults = {
+        "skip_audit_enabled": True,
+        "skip_audit_path": "logs/buy_skip_audit.jsonl",
+        "skip_eval_horizons_days": [1, 3, 5],
+        "skip_miss_threshold_pct": 2.0,
+        "skip_avoid_threshold_pct": -1.5,
+        "skip_min_samples_for_verdict": 5,
+    }
+    block = _merged_block("trade_review")
+    out = {**defaults, **(block if isinstance(block, dict) else {})}
+    horizons = out.get("skip_eval_horizons_days") or [1, 3, 5]
+    parsed: list[int] = []
+    if isinstance(horizons, (list, tuple)):
+        for item in horizons:
+            try:
+                day = int(item)
+            except (TypeError, ValueError):
+                continue
+            if day > 0:
+                parsed.append(day)
+    out["skip_eval_horizons_days"] = parsed or [1, 3, 5]
+    try:
+        out["skip_miss_threshold_pct"] = float(out.get("skip_miss_threshold_pct", 2.0))
+    except (TypeError, ValueError):
+        out["skip_miss_threshold_pct"] = 2.0
+    try:
+        out["skip_avoid_threshold_pct"] = float(out.get("skip_avoid_threshold_pct", -1.5))
+    except (TypeError, ValueError):
+        out["skip_avoid_threshold_pct"] = -1.5
+    try:
+        out["skip_min_samples_for_verdict"] = max(1, int(out.get("skip_min_samples_for_verdict", 5)))
+    except (TypeError, ValueError):
+        out["skip_min_samples_for_verdict"] = 5
+    out["skip_audit_enabled"] = bool(out.get("skip_audit_enabled", True))
+    out["skip_audit_path"] = str(out.get("skip_audit_path") or "logs/buy_skip_audit.jsonl")
+    return out
+
+
 def get_market_analysis_params() -> dict:
     """시황 임계값 — scoring_params.json 의 market_analyzer (+ 별칭 market_analysis).
 
