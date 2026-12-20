@@ -41,6 +41,18 @@ def _cfg(cfg: dict | None) -> dict:
     return cfg if cfg is not None else get_exit_policy()
 
 
+def cfg_for_code(code: str, cfg: dict | None = None) -> dict:
+    """보유 전략 메타가 있으면 프로필 손절·익절을 덮어쓴다. 없으면 기존 설정."""
+    base = dict(_cfg(cfg))
+    try:
+        from trading.condition_strategy import overlay_exit_cfg
+
+        merged = overlay_exit_cfg(base, code)
+        return merged if isinstance(merged, dict) else base
+    except Exception:
+        return base
+
+
 @dataclass
 class ExitPlan:
     entry: int

@@ -8,12 +8,17 @@ from __future__ import annotations
 
 import json
 import re
+import threading
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 # 긴 키를 먼저 매칭해 '역매공파'가 부분 문자열에 가려지지 않게 한다.
 STRATEGY_KEYWORDS = ("역매공파", "스윙", "단타")
 DEFAULT_STRATEGY_KEY = "default"
 _NAMES_FILE = Path(__file__).resolve().parent.parent / "config" / "data" / "condition_names.json"
+_META_FILE = Path(__file__).resolve().parent.parent / "config" / "data" / "position_strategy_meta.json"
+_META_LOCK = threading.Lock()
 _SEQ_PREFIX = re.compile(r"^(\d+)")
 
 _FALLBACK_CFG: dict = {
@@ -317,6 +322,338 @@ def format_manwon(amount_krw: int | None) -> str:
     if value % 10_000 == 0:
         return f"{value // 10_000:,}만원"
     return f"{value:,}원"
+
+
+@dataclass
+class ConditionStrategyProfile:
+    strategy_key: str = DEFAULT_STRATEGY_KEY
+    primary_cond_seq: str = ""
+    primary_cond_name: str = ""
+    priority_rank: int = 999
+    matched_cond_seqs: list[str] = field(default_factory=list)
+    max_hold_bdays: int | None = None
+    max_hold_cdays: int | None = None
+    same_day_exit: bool = False
+    force_exit_next_day: bool = False
+    entry_cutoff_hhmm: str = ""
+    stop_min_pct: float | None = None
+    stop_max_pct: float | None = None
+    tp1_min_pct: float | None = None
+    tp2_atr_mult: float | None = None
+    stagnant_days: int | None = None
+
+
+def _hhmm(raw: str) -> str:
+    text = str(raw or "").strip()
+    if len(text) == 4 and text.isdigit():
+        return f"{text[:2]}:{text[2:]}"
+    return text
+
+
+def _parse_date(raw) -> date | None:
+    if isinstance(raw, datetime):
+        return raw.date()
+    if isinstance(raw, date):
+        return raw
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d", "%Y%m%d"):
+        try:
+            return datetime.strptime(text[:10] if fmt == "%Y-%m-%d" else text[:8], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _is_business_day(day: date) -> bool:
+    return day.weekday() < 5
+
+
+def count_business_days(start_date, end_date) -> int:
+    """매수일 다음 거래일부터 기준일까지 영업일 수. 당일이면 0."""
+    start = _parse_date(start_date)
+    end = _parse_date(end_date)
+    if start is None or end is None or end <= start:
+        return 0
+    count = 0
+    cur = start + timedelta(days=1)
+    while cur <= end:
+        if _is_business_day(cur):
+            count += 1
+        cur += timedelta(days=1)
+    return count
+
+
+def _cond_name(seq: str, names_map: dict[str, str] | None) -> str:
+    seq = str(seq or "").strip()
+    if isinstance(names_map, dict):
+        return str(names_map.get(seq) or names_map.get(_seq_id(seq)) or "")
+    try:
+        return str(load_condition_names_file().get(seq) or "")
+    except Exception:
+        return ""
+
+
+def match_strategy_key(cond_name: str, cfg: dict | None = None) -> str:
+    try:
+        block = load_condition_strategy_cfg(cfg)
+        text = str(cond_name or "").replace(" ", "")
+        if not text:
+            return DEFAULT_STRATEGY_KEY
+        profiles = block.get("profiles") if isinstance(block.get("profiles"), dict) else {}
+        keywords = block.get("priority_keywords")
+        order = [str(k) for k in keywords] if isinstance(keywords, list) and keywords else list(STRATEGY_KEYWORDS)
+        for key in order:
+            profile = profiles.get(key) if isinstance(profiles.get(key), dict) else {}
+            keys = profile.get("keywords") if isinstance(profile.get("keywords"), list) else [key]
+            if any(str(token).replace(" ", "") in text for token in keys if str(token).strip()):
+                return str(key)
+        return _strategy_from_text(text) or DEFAULT_STRATEGY_KEY
+    except Exception:
+        return DEFAULT_STRATEGY_KEY
+
+
+def _priority_rank(seq: str, name: str, cfg: dict, input_order: list[str]) -> tuple[int, int, int]:
+    override = cfg.get("seq_priority_override") if isinstance(cfg.get("seq_priority_override"), dict) else {}
+    if str(seq) in override:
+        try:
+            return (0, int(override[str(seq)]), 0)
+        except (TypeError, ValueError):
+            pass
+    key = match_strategy_key(name or seq, cfg)
+    keywords = cfg.get("priority_keywords")
+    order = [str(k) for k in keywords] if isinstance(keywords, list) and keywords else ["단타", "역매공파", "스윙"]
+    key_rank = order.index(key) if key in order else len(order)
+    try:
+        input_rank = input_order.index(str(seq))
+    except ValueError:
+        try:
+            input_rank = int(seq)
+        except (TypeError, ValueError):
+            input_rank = 999
+    return (1, key_rank, input_rank)
+
+
+def pick_primary_cond_seq(
+    cond_seqs: list[str],
+    *,
+    names_map: dict[str, str] | None = None,
+    cfg: dict | None = None,
+) -> tuple[str, str, int]:
+    """대표 조건식 번호, 전략키, 우선순위(작을수록 우선)."""
+    try:
+        block = load_condition_strategy_cfg(cfg)
+        seqs = []
+        seen: set[str] = set()
+        for raw in cond_seqs or []:
+            seq = str(raw or "").strip()
+            if seq and seq not in seen:
+                seen.add(seq)
+                seqs.append(seq)
+        if not seqs:
+            return "", DEFAULT_STRATEGY_KEY, 999
+        try:
+            from utils.settings import get_auto_buy_settings
+
+            input_order = [
+                part.strip()
+                for part in str(get_auto_buy_settings().get("cond_seq") or "").split(",")
+                if part.strip()
+            ]
+        except Exception:
+            input_order = list(seqs)
+        ranked = sorted(
+            seqs,
+            key=lambda seq: _priority_rank(seq, _cond_name(seq, names_map), block, input_order),
+        )
+        primary = ranked[0]
+        name = _cond_name(primary, names_map)
+        key = match_strategy_key(name or primary, block)
+        _group, key_rank, _tie = _priority_rank(primary, name, block, input_order)
+        return primary, key, int(key_rank)
+    except Exception:
+        first = str((cond_seqs or [""])[0] or "")
+        return first, DEFAULT_STRATEGY_KEY, 999
+
+
+def reorder_cond_seqs(
+    cond_seqs: list[str],
+    *,
+    names_map: dict[str, str] | None = None,
+    cfg: dict | None = None,
+) -> list[str]:
+    block = load_condition_strategy_cfg(cfg)
+    seqs = []
+    seen: set[str] = set()
+    for raw in cond_seqs or []:
+        seq = str(raw or "").strip()
+        if seq and seq not in seen:
+            seen.add(seq)
+            seqs.append(seq)
+    try:
+        from utils.settings import get_auto_buy_settings
+
+        input_order = [
+            part.strip()
+            for part in str(get_auto_buy_settings().get("cond_seq") or "").split(",")
+            if part.strip()
+        ]
+    except Exception:
+        input_order = list(seqs)
+    return sorted(
+        seqs,
+        key=lambda seq: _priority_rank(seq, _cond_name(seq, names_map), block, input_order),
+    )
+
+
+def resolve_strategy_profile(
+    cond_seqs: list[str],
+    *,
+    names_map: dict[str, str] | None = None,
+    cfg: dict | None = None,
+) -> ConditionStrategyProfile:
+    block = load_condition_strategy_cfg(cfg)
+    primary, key, rank = pick_primary_cond_seq(cond_seqs, names_map=names_map, cfg=block)
+    ordered = reorder_cond_seqs(cond_seqs, names_map=names_map, cfg=block)
+    profile = ConditionStrategyProfile(
+        strategy_key=key or DEFAULT_STRATEGY_KEY,
+        primary_cond_seq=primary,
+        primary_cond_name=_cond_name(primary, names_map),
+        priority_rank=rank,
+        matched_cond_seqs=ordered,
+    )
+    raw = (block.get("profiles") or {}).get(key) if isinstance(block.get("profiles"), dict) else None
+    if not isinstance(raw, dict) or key == DEFAULT_STRATEGY_KEY:
+        return profile
+    profile.max_hold_bdays = int(raw["max_hold_bdays"]) if raw.get("max_hold_bdays") is not None else None
+    profile.max_hold_cdays = int(raw["max_hold_cdays"]) if raw.get("max_hold_cdays") is not None else None
+    profile.same_day_exit = bool(raw.get("same_day_exit", False))
+    profile.force_exit_next_day = bool(raw.get("force_exit_next_day", False))
+    profile.entry_cutoff_hhmm = str(raw.get("entry_cutoff_hhmm") or "")
+    for attr in ("stop_min_pct", "stop_max_pct", "tp1_min_pct", "tp2_atr_mult"):
+        if raw.get(attr) is not None:
+            setattr(profile, attr, float(raw.get(attr)))
+    if raw.get("stagnant_days") is not None:
+        profile.stagnant_days = int(raw.get("stagnant_days"))
+    return profile
+
+
+def is_entry_allowed_now(profile: ConditionStrategyProfile, now_hhmm: str) -> tuple[bool, str]:
+    cutoff = _hhmm(getattr(profile, "entry_cutoff_hhmm", "") or "")
+    now = _hhmm(now_hhmm)
+    if not cutoff or not now:
+        return True, ""
+    if now >= cutoff and profile.strategy_key not in ("", DEFAULT_STRATEGY_KEY):
+        return False, f"{profile.strategy_key} 진입 마감({cutoff})"
+    return True, ""
+
+
+def evaluate_hold_expiry(
+    meta: dict,
+    today: date,
+    now_hhmm: str,
+    cfg: dict | None = None,
+) -> tuple[bool, str, bool]:
+    try:
+        block = load_condition_strategy_cfg(cfg)
+        if not isinstance(meta, dict):
+            return False, "", False
+        key = str(meta.get("strategy_key") or DEFAULT_STRATEGY_KEY)
+        if key in ("", DEFAULT_STRATEGY_KEY) or not bool(block.get("enabled", True)):
+            return False, "", False
+        bought = _parse_date(meta.get("bought_date"))
+        day = _parse_date(today) or date.today()
+        if bought is None:
+            return False, "", False
+        bdays = count_business_days(bought, day)
+        cdays = max(0, (day - bought).days)
+        now = _hhmm(now_hhmm)
+        force_at = _hhmm(str(block.get("force_exit_hhmm") or "15:10"))
+        if key == "단타":
+            if bdays >= 1 or bool(meta.get("overnight_force_exit")):
+                return True, "단타 익일 전량 강제 청산(이월 해소)", True
+            if bdays == 0 and now >= force_at:
+                return True, "단타 당일 청산(15:10 도달)", False
+            return False, "", False
+        if key == "역매공파":
+            if (bdays >= 5 and now >= force_at) or cdays >= 7 or bdays >= 6:
+                return True, "역매공파 최대 1주(5영업일) 만기 청산", False
+            return False, "", False
+        if key == "스윙":
+            if (bdays >= 10 and now >= force_at) or cdays >= 14 or bdays >= 11:
+                return True, "스윙 최대 2주(10영업일) 만기 청산", False
+            return False, "", False
+        return False, "", False
+    except Exception:
+        return False, "", False
+
+
+def load_position_strategy_meta(path: Path | None = None) -> dict:
+    target = path or _META_FILE
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def save_position_strategy_meta(code: str, meta: dict, *, cfg: dict | None = None, path: Path | None = None) -> dict:
+    """보유 전략 메타를 원자적으로 저장. 추가 매수 시 더 짧은 보유 기한을 유지."""
+    target = path or _META_FILE
+    block = load_condition_strategy_cfg(cfg)
+    code = str(code or "").strip()
+    with _META_LOCK:
+        data = load_position_strategy_meta(target)
+        prev = data.get(code) if isinstance(data.get(code), dict) else None
+        merged = dict(meta or {})
+        if prev and bool(block.get("keep_stricter_hold_on_add", True)):
+            prev_days = prev.get("max_hold_bdays")
+            new_days = merged.get("max_hold_bdays")
+            try:
+                if prev_days is not None and (new_days is None or int(prev_days) <= int(new_days)):
+                    keep = dict(prev)
+                    keep["matched_cond_seqs"] = list(
+                        dict.fromkeys(
+                            list(prev.get("matched_cond_seqs") or [])
+                            + list(merged.get("matched_cond_seqs") or [])
+                        )
+                    )
+                    merged = keep
+            except (TypeError, ValueError):
+                merged = dict(prev)
+        data[code] = merged
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(target)
+        return merged
+
+
+def overlay_exit_cfg(cfg: dict | None, code: str, *, path: Path | None = None) -> dict | None:
+    """전략 메타가 있으면 손절·익절 설정을 덮어쓴 사본을 반환. 없으면 원본."""
+    meta = load_position_strategy_meta(path).get(str(code or ""))
+    if not isinstance(meta, dict):
+        return cfg
+    key = str(meta.get("strategy_key") or "")
+    if key in ("", DEFAULT_STRATEGY_KEY):
+        return cfg
+    profile = resolve_strategy_profile(
+        list(meta.get("matched_cond_seqs") or [meta.get("primary_cond_seq") or ""]),
+        names_map={str(meta.get("primary_cond_seq") or ""): str(meta.get("primary_cond_name") or key)},
+    )
+    base = dict(cfg or {})
+    if profile.stop_min_pct is not None:
+        base["stop_min_pct"] = profile.stop_min_pct
+    if profile.stop_max_pct is not None:
+        base["stop_max_pct"] = profile.stop_max_pct
+    if profile.tp1_min_pct is not None:
+        base["tp1_min_pct"] = profile.tp1_min_pct
+    if profile.tp2_atr_mult is not None:
+        base["tp2_atr_mult"] = profile.tp2_atr_mult
+    if profile.stagnant_days is not None:
+        base["stagnant_days"] = profile.stagnant_days
+    return base
 
 
 def avg_value_to_krw(avg_value_mil: float | int | None) -> float | None:

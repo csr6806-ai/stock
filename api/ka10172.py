@@ -99,15 +99,26 @@ def fetch_condition_stocks(cond_seq: str) -> list[tuple[str, str]]:
     return results
 
 
-def fetch_condition_hits(cond_seqs: list[str]) -> list[tuple[str, str, list[str]]]:
+def fetch_condition_hits(
+    cond_seqs: list[str],
+    *,
+    priority_fn=None,
+) -> list[tuple[str, str, list[str]]]:
     """여러 조건식 합집합 + 종목별 출처 조건식 번호 목록.
 
     반환: [(코드, 종목명, [걸린 조건식번호…])]. 같은 종목이 여러 식에 걸리면 seq 를 모두 남긴다.
+    개별 조건식 조회 실패는 경고만 남기고 나머지 조건식 수집을 계속한다.
+    priority_fn(code, seqs) 가 있으면 출처 번호 목록만 재정렬한다. 전략 해석은 호출 측에 둔다.
     """
     by_code: dict[str, tuple[str, list[str]]] = {}
     order: list[str] = []
     for seq in cond_seqs:
-        for code, name in fetch_condition_stocks(seq):
+        try:
+            rows = fetch_condition_stocks(seq)
+        except Exception as exc:
+            print(f"[ka10172] 조건식 {seq} 조회 실패 — 나머지 조건식 계속: {exc}", flush=True)
+            continue
+        for code, name in rows:
             if code not in by_code:
                 by_code[code] = (name, [seq])
                 order.append(code)
@@ -117,7 +128,18 @@ def fetch_condition_hits(cond_seqs: list[str]) -> list[tuple[str, str, list[str]
                 seqs.append(seq)
             if name and not prev_name:
                 by_code[code] = (name, seqs)
-    return [(code, by_code[code][0], by_code[code][1]) for code in order]
+    hits = []
+    for code in order:
+        name, seqs = by_code[code]
+        if callable(priority_fn):
+            try:
+                ordered = priority_fn(code, list(seqs))
+                if isinstance(ordered, list) and ordered:
+                    seqs = [str(s) for s in ordered]
+            except Exception as exc:
+                print(f"[ka10172] 우선순위 정렬 생략 {code}: {exc}", flush=True)
+        hits.append((code, name, seqs))
+    return hits
 
 
 def fetch_condition_stocks_multi(cond_seqs: list[str]) -> list[tuple[str, str]]:

@@ -359,6 +359,18 @@ def decide(entry: StopEntry, price: int, held_qty: int, now: float, opening: boo
     qty = min(entry.qty, held_qty)
     if qty <= 0 or price <= 0:
         return None
+    try:
+        from trading.condition_strategy import evaluate_hold_expiry, load_position_strategy_meta
+
+        meta = load_position_strategy_meta().get(str(getattr(entry, "stk_cd", "") or ""))
+        if isinstance(meta, dict):
+            should_exit, _reason, _force = evaluate_hold_expiry(
+                meta, datetime.now().date(), datetime.now().strftime("%H:%M")
+            )
+            if should_exit:
+                return "hold_expiry", qty
+    except Exception as exc:
+        print(f"[auto_stop] 보유 기한 점검 생략: {exc}", flush=True)
     if entry.hard_floor and price <= entry.hard_floor:
         return "hard", qty
     _update_mfe_mae(entry, price)
@@ -428,6 +440,7 @@ _REASONS = {
     "trail": "트레일링·본전 손절가 이탈 (60초 확인)",
     "tp1": "1차 익절 (터치 확인)",
     "tp2": "2차 익절 (터치 확인)",
+    "hold_expiry": "전략 보유 기한 만기 청산",
 }
 
 
@@ -645,7 +658,13 @@ def _check_once() -> None:
                 entry.breach_at,
                 entry.tp_breach_at,
             )
-            action = decide(entry, h.price, h.qty, now, opening, cfg)
+            try:
+                from trading.condition_strategy import overlay_exit_cfg
+
+                cfg_use = overlay_exit_cfg(cfg, code)
+            except Exception:
+                cfg_use = cfg
+            action = decide(entry, h.price, h.qty, now, opening, cfg_use)
             if before != (
                 entry.stop_price,
                 entry.high_water,

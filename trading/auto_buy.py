@@ -150,6 +150,9 @@ class BuyCandidate:
     requested_alloc: int = 0  # 상한 적용 전 요청 배정
     daily_cap_trimmed: bool = False  # 일일 매수 한도 잔여로 배정을 줄임
     cond_strategy_key: str = "default"  # 단타/스윙/역매공파/default
+    primary_cond_seq: str = ""
+    strategy_key: str = "default"
+    max_hold_bdays: int | None = None
     cond_max_amount_krw: int | None = None  # 전략별 종목당 누적 상한
     cond_room_krw: int | None = None  # 보유+예정 차감 후 잔여 한도
     cond_adv_cap_krw: int | None = None  # 거래대금 대비 유동성 캡
@@ -806,7 +809,22 @@ def rank_candidates(items: list[TotalItem], markets: dict[str, MarketStatus] | N
             chart_score=i.chart.raw_total, stock_total=i.stock_total, market_adjust=i.chart.market_adjust,
             scores=score_columns(i.score_breakdown()),
             cond_seqs=list(getattr(i, "cond_seqs", None) or []),
+            primary_cond_seq=str(getattr(i, "primary_cond_seq", "") or ""),
+            strategy_key=str(getattr(i, "strategy_key", "") or "default"),
         )
+        try:
+            from trading.condition_strategy import resolve_strategy_profile
+
+            profile = resolve_strategy_profile(c.cond_seqs)
+            if not c.primary_cond_seq:
+                c.primary_cond_seq = profile.primary_cond_seq
+            if c.strategy_key in ("", "default") and profile.strategy_key:
+                c.strategy_key = profile.strategy_key
+            c.max_hold_bdays = profile.max_hold_bdays
+            if c.cond_strategy_key in ("", "default") and profile.strategy_key:
+                c.cond_strategy_key = profile.strategy_key
+        except Exception:
+            pass
         act = getattr(i, "log_action", "") or ""
         note = getattr(i, "log_note", "") or ""
         if act in ("observe", "buy_block"):
@@ -961,6 +979,27 @@ def _send_buy(host: str, c: BuyCandidate, strategy: str = STRATEGY_TAG) -> None:
         scores=c.scores,
     )
     record_entry(c.code)
+    try:
+        from datetime import date as _date
+
+        from trading.condition_strategy import resolve_strategy_profile, save_position_strategy_meta
+
+        profile = resolve_strategy_profile(list(c.cond_seqs or []))
+        save_position_strategy_meta(
+            c.code,
+            {
+                "primary_cond_seq": profile.primary_cond_seq or c.primary_cond_seq,
+                "primary_cond_name": profile.primary_cond_name,
+                "matched_cond_seqs": list(profile.matched_cond_seqs or c.cond_seqs or []),
+                "strategy_key": profile.strategy_key or c.strategy_key or "default",
+                "bought_date": _date.today().isoformat(),
+                "max_hold_bdays": profile.max_hold_bdays,
+                "max_hold_cdays": profile.max_hold_cdays,
+                "overnight_force_exit": False,
+            },
+        )
+    except Exception as exc:
+        print(f"[auto buy] 전략 메타 저장 생략: {exc}", flush=True)
     if follow and c.ord_no not in ("", "-"):
         try:
             from trading.buy_followup import BuyFollowupJob, schedule_buy_followup
@@ -1407,6 +1446,25 @@ async def cascade_orders(
             c.note = c.cut_note()
         if risk_note:
             c.note = f"{c.note} · {risk_note}" if c.note else risk_note
+        try:
+            from datetime import datetime as _dt
+
+            from trading.condition_strategy import is_entry_allowed_now, resolve_strategy_profile
+
+            profile = resolve_strategy_profile(list(c.cond_seqs or []))
+            allowed, why = is_entry_allowed_now(profile, _dt.now().strftime("%H:%M"))
+            if not allowed:
+                c.skip = why or "조건식 진입 마감"
+                c.qty = 0
+                record_buy_skip_event(
+                    code=c.code,
+                    score=float(c.score or 0),
+                    ref_price=float(c.price or 0),
+                    reason_code="CONDITION_ENTRY_CUTOFF",
+                )
+                continue
+        except Exception as exc:
+            print(f"[auto buy] 조건식 진입시각 검사 생략: {exc}", flush=True)
         if sent:
             await asyncio.sleep(ORDER_INTERVAL_SEC)
         await asyncio.to_thread(_send_buy, host, c, strategy)
@@ -2122,7 +2180,18 @@ def _cond_source_text(c: BuyCandidate) -> str:
     seqs = list(getattr(c, "cond_seqs", None) or [])
     if not seqs:
         return ""
-    return " · ".join(condition_label(s) for s in seqs)
+    base = " · ".join(condition_label(s) for s in seqs)
+    key = str(getattr(c, "strategy_key", "") or getattr(c, "cond_strategy_key", "") or "")
+    primary = str(getattr(c, "primary_cond_seq", "") or (seqs[0] if seqs else ""))
+    hold = getattr(c, "max_hold_bdays", None)
+    if key and key != "default":
+        hold_txt = "당일·익일" if key == "단타" else (f"최대 {hold}영업일" if hold else "")
+        dup = ",".join(seqs)
+        extra = f"[{key}] 대표 {primary}번 / 중복 {dup}"
+        if hold_txt:
+            extra += f" / {hold_txt}"
+        return f"{extra} · {base}" if base else extra
+    return base
 
 
 def _rank_tag(c: BuyCandidate) -> str:
