@@ -13,14 +13,17 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import pandas as pd
 
+from realtime.condition_search_stream import normalize_stk_cd
 from trading.ai_news_analyzer import analyze_news
 from trading.kiwoom_tr_manager import fetch_flow_data
 from trading.market_analyzer import MarketStatus, get_market_status
+from trading.mtf_filter import check_entry_timing
 from trading.portfolio_manager import try_portfolio
 from trading.recm_scoring import DEFAULT_STRATEGY, STRATEGIES
 from trading.recm_total import TotalItem, TotalResult, _item_block
@@ -31,6 +34,37 @@ from trading.watchlist_manager import WatchItem
 from utils.indicators import rsi
 from utils.settings import get_watch_settings
 from utils.tg_format import bold, esc, fold, italic
+
+
+def _safe_float(val: object, default: float | None = None) -> float | None:
+    """유한한 실수만 반환. 변환 실패·NaN·Inf 는 default."""
+    try:
+        num = float(val)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(num):
+        return default
+    return num
+
+
+def _warn(msg: str) -> None:
+    print(f"[WARN] [watch] {msg}", flush=True)
+
+
+def _dedupe_items(items: list[WatchItem]) -> list[WatchItem]:
+    """정규화 종목코드 기준 첫 등장만 남긴다."""
+    seen: set[str] = set()
+    out: list[WatchItem] = []
+    for item in items:
+        code = normalize_stk_cd(item.code)
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        if code != item.code:
+            out.append(WatchItem(code, item.name, item.added_at))
+        else:
+            out.append(item)
+    return out
 
 QUERY_INTERVAL_SEC = 0.25
 GC_LOOKBACK = 3
@@ -91,6 +125,17 @@ class WatchScreen:
     cio_review: object | None = None  # expert_review.ReviewResult
     cio_notes: dict[str, str] = field(default_factory=dict)
     cio_summary: str = ""
+    _hit_by_code: dict[str, ConditionHit] = field(default_factory=dict, repr=False, compare=False)
+    _hit_index_len: int = field(default=-1, repr=False, compare=False)
+
+    def _ensure_hit_index(self) -> dict[str, ConditionHit]:
+        if self._hit_index_len != len(self.hits):
+            index: dict[str, ConditionHit] = {}
+            for hit in self.hits:
+                index.setdefault(hit.code, hit)
+            self._hit_by_code = index
+            self._hit_index_len = len(self.hits)
+        return self._hit_by_code
 
     @property
     def passed(self) -> list[ConditionHit]:
@@ -105,7 +150,8 @@ class WatchScreen:
         return [h for h in self.hits if h.error]
 
     def signals_of(self, code: str) -> list[str]:
-        return next((h.signals for h in self.hits if h.code == code), [])
+        hit = self._ensure_hit_index().get(code)
+        return hit.signals if hit is not None else []
 
 
 # ---------------------------------------------------------------------------
@@ -122,8 +168,12 @@ def evaluate_conditions(daily: pd.DataFrame) -> tuple[list[str], list[str]]:
     """(통과 신호, 미충족 짧은 상태). 미충족은 리포트용 한 줄 요약에 쓴다."""
     if len(daily) < MIN_BARS:
         return [], [f"일봉 {len(daily)}일(필요 {MIN_BARS}일↑)"]
-    close = daily["close"].astype(float)
-    volume = daily["volume"].astype(float)
+    try:
+        close = pd.to_numeric(daily["close"], errors="coerce")
+        volume = pd.to_numeric(daily["volume"], errors="coerce")
+        high = pd.to_numeric(daily["high"], errors="coerce") if "high" in daily.columns else close
+    except (TypeError, ValueError, KeyError):
+        return [], ["일봉 수치 변환 실패"]
     ma5, ma20, ma60 = (close.rolling(n).mean() for n in (5, 20, 60))
     passed: list[str] = []
     missed: list[str] = []
@@ -137,25 +187,54 @@ def evaluate_conditions(daily: pd.DataFrame) -> tuple[list[str], list[str]]:
     else:
         missed.append(f"GC 정배열 {GC_LOOKBACK}일↑(돌파 아님)")
 
-    last, m20, m60 = float(close.iloc[-1]), float(ma20.iloc[-1]), float(ma60.iloc[-1])
-    high20 = float(daily["high"].astype(float).iloc[-20:].max())
-    gap = last / m20 - 1
-    drop = last / high20 - 1
-    if m20 > m60 and abs(gap) <= PULLBACK_BAND and last <= high20 * (1 - PULLBACK_DROP):
+    last = _safe_float(close.iloc[-1])
+    m20 = _safe_float(ma20.iloc[-1])
+    m60 = _safe_float(ma60.iloc[-1])
+    high20 = _safe_float(high.iloc[-20:].max())
+    gap = None
+    drop = None
+    if last is not None and m20 is not None and m20 > 0:
+        gap = last / m20 - 1
+        if not math.isfinite(gap):
+            gap = None
+    if last is not None and high20 is not None and high20 > 0:
+        drop = last / high20 - 1
+        if not math.isfinite(drop):
+            drop = None
+    pullback_ok = (
+        last is not None
+        and m20 is not None
+        and m60 is not None
+        and high20 is not None
+        and gap is not None
+        and m20 > m60
+        and abs(gap) <= PULLBACK_BAND
+        and last <= high20 * (1 - PULLBACK_DROP)
+    )
+    if pullback_ok and gap is not None:
         passed.append(f"눌림목(MA20 {gap:+.1%})")
     else:
         why = []
-        if not (m20 > m60):
+        if m20 is None or m60 is None or not (m20 > m60):
             why.append("MA20≤MA60")
-        if abs(gap) > PULLBACK_BAND:
-            why.append(f"이격{gap:+.1%}")
-        if last > high20 * (1 - PULLBACK_DROP):
+        if gap is None or abs(gap) > PULLBACK_BAND:
+            if gap is not None:
+                why.append(f"이격{gap:+.1%}")
+        if last is not None and high20 is not None and drop is not None and last > high20 * (1 - PULLBACK_DROP):
             why.append(f"고점대비{drop:+.1%}")
         missed.append("눌림 " + "·".join(why) if why else "눌림 미충족")
 
-    avg_vol = float(volume.iloc[-21:-1].mean())
-    vol_ratio = float(volume.iloc[-1] / avg_vol) if avg_vol > 0 else 0.0
-    bullish = close.iloc[-1] >= float(daily["open"].iloc[-1])
+    avg_vol = _safe_float(volume.iloc[-21:-1].mean(), 0.0) or 0.0
+    last_vol = _safe_float(volume.iloc[-1])
+    if avg_vol > 0 and last_vol is not None:
+        vol_ratio = last_vol / avg_vol
+        if not math.isfinite(vol_ratio):
+            vol_ratio = 0.0
+            avg_vol = 0.0
+    else:
+        vol_ratio = 0.0
+    open_px = _safe_float(daily["open"].iloc[-1]) if "open" in daily.columns else None
+    bullish = last is not None and open_px is not None and last >= open_px
     if avg_vol > 0 and vol_ratio >= VOLUME_SURGE and bullish:
         passed.append(f"거래량 급증({vol_ratio:.1f}배)")
     else:
@@ -164,9 +243,12 @@ def evaluate_conditions(daily: pd.DataFrame) -> tuple[list[str], list[str]]:
 
     series = rsi(close, 14).dropna()
     if len(series) > RSI_LOOKBACK + 1:
-        now, prev = float(series.iloc[-1]), float(series.iloc[-2])
-        low = float(series.iloc[-(RSI_LOOKBACK + 1):-1].min())
-        if low < RSI_OVERSOLD <= now and now > prev:
+        now = _safe_float(series.iloc[-1])
+        prev = _safe_float(series.iloc[-2])
+        low = _safe_float(series.iloc[-(RSI_LOOKBACK + 1):-1].min())
+        if now is None or prev is None or low is None:
+            missed.append("RSI 부족")
+        elif low < RSI_OVERSOLD <= now and now > prev:
             passed.append(f"RSI 과매도 탈출({low:.0f}→{now:.0f})")
         else:
             missed.append(f"RSI{now:.0f}(저{low:.0f})")
@@ -179,6 +261,7 @@ async def filter_watchlist_conditions(
     host: str, items: list[WatchItem], progress: Callable[[str], None] | None = None
 ) -> list[ConditionHit]:
     """관심종목만 대상으로 일봉 조건검색. 종목 사이 QUERY_INTERVAL_SEC 대기."""
+    items = _dedupe_items(items)
     hits: list[ConditionHit] = []
     for idx, item in enumerate(items, 1):
         if idx > 1:
@@ -190,8 +273,6 @@ async def filter_watchlist_conditions(
                 hit.error = f"일봉 데이터 부족 ({len(hit.daily)}일)"
             else:
                 hit.signals, hit.misses = evaluate_conditions(hit.daily)
-                from trading.mtf_filter import check_entry_timing
-
                 timing = check_entry_timing(hit.daily)
                 hit.pace = timing.pace
                 if hit.signals and not timing.ok:
@@ -217,23 +298,46 @@ async def _score(
     progress: Callable[[str], None] | None,
 ) -> None:
     for idx, hit in enumerate(targets, 1):
-        await asyncio.sleep(QUERY_INTERVAL_SEC)
-        chart = await asyncio.to_thread(
-            evaluate_stock, host, hit.code, hit.name,
-            strategy=total.strategy, regimes=total.regimes, chart_only=True, daily=hit.daily,
-            with_liquidity=True,
-        )
-        if not chart.scored:
-            total.skipped.append(chart)
-            continue
-        await asyncio.sleep(QUERY_INTERVAL_SEC)
-        data = await asyncio.to_thread(fetch_flow_data, host, hit.code, chart.name)
-        if data.has_any:
-            total.ranked.append(TotalItem(chart, data, calculate_smart_score(data)))
-        else:
-            total.failed.append(data.label)
+        if idx > 1:
+            await asyncio.sleep(QUERY_INTERVAL_SEC)
+        try:
+            chart = await asyncio.to_thread(
+                evaluate_stock, host, hit.code, hit.name,
+                strategy=total.strategy, regimes=total.regimes, chart_only=True, daily=hit.daily,
+                with_liquidity=True,
+            )
+            if not chart.scored:
+                total.skipped.append(chart)
+                continue
+            await asyncio.sleep(QUERY_INTERVAL_SEC)
+            data = await asyncio.to_thread(fetch_flow_data, host, hit.code, chart.name)
+            if data.has_any:
+                total.ranked.append(TotalItem(chart, data, calculate_smart_score(data)))
+            else:
+                total.failed.append(data.label)
+        except Exception as exc:
+            _warn(f"채점 실패 {hit.label}: {exc}")
+            total.failed.append(hit.label)
         if progress and idx % 10 == 0 and idx < len(targets):
             progress(f"[watch] 채점 {idx}/{len(targets)} 종목 완료")
+
+
+async def _screen_async(
+    host: str,
+    items: list[WatchItem],
+    *,
+    include_all: bool,
+    progress: Callable[[str], None] | None,
+    screen: WatchScreen,
+    total: TotalResult,
+) -> None:
+    screen.hits = await filter_watchlist_conditions(host, items, progress)
+    targets = [h for h in screen.hits if not h.error and (include_all or h.passed)]
+    if progress and targets:
+        progress(
+            f"[watch] 조건 통과 {len(screen.passed)}/{len(items)}종목 → {len(targets)}종목 recmtotal 채점 (종목당 약 6초)"
+        )
+    await _score(host, targets, total, progress)
 
 
 def screen_watchlist(
@@ -251,35 +355,52 @@ def screen_watchlist(
     """관심종목 조건검색 → 통과 종목(include_all 이면 전 종목) recmtotal 채점 → 종합 점수순.
     source: 리포트 대상 표기 (로컬 관심종목 / 영웅문 관심그룹 'xx').
     log_source: 복기용 성과 기록(signal_log) 출처 — None 이면 기록하지 않음."""
-    regimes = regimes if regimes is not None else get_market_status(host)
-    try_portfolio(host, refresh=True)  # 보유·추매 판정용 잔고를 채점 전에 갱신
+    if regimes is None:
+        try:
+            regimes = get_market_status(host)
+        except Exception as exc:
+            _warn(f"시황 조회 실패: {exc}")
+            regimes = {}
+    try:
+        try_portfolio(host, refresh=True)  # 보유·추매 판정용 잔고를 채점 전에 갱신
+    except Exception as exc:
+        _warn(f"잔고 갱신 실패: {exc}")
     total = TotalResult("watch", source, len(items), strategy, regimes, news=news)
     screen = WatchScreen(total, include_all=include_all)
-    screen.hits = asyncio.run(filter_watchlist_conditions(host, items, progress))
-    targets = [h for h in screen.hits if not h.error and (include_all or h.passed)]
-    if progress and targets:
-        progress(
-            f"[watch] 조건 통과 {len(screen.passed)}/{len(items)}종목 → {len(targets)}종목 recmtotal 채점 (종목당 약 6초)"
+    asyncio.run(
+        _screen_async(
+            host,
+            items,
+            include_all=include_all,
+            progress=progress,
+            screen=screen,
+            total=total,
         )
-    asyncio.run(_score(host, targets, total, progress))
+    )
     if news and total.ranked:
         if progress:
             progress(f"[watch] AI 뉴스·공시 분석 중 ({len(total.ranked)}종목, 최대 약 2분)")
-        scores = analyze_news([(i.chart.code, i.chart.name) for i in total.ranked])
-        for i in total.ranked:
-            i.news = scores.get(i.chart.code)
+        try:
+            scores = analyze_news([(i.chart.code, i.chart.name) for i in total.ranked])
+            for i in total.ranked:
+                i.news = scores.get(i.chart.code)
+        except Exception as exc:
+            _warn(f"뉴스 분석 실패: {exc}")
     total.ranked.sort(key=lambda i: (i.total, i.sd.total, i.chart.raw_total), reverse=True)
     try:
         from trading.watch_cio import apply_watch_cio
 
         apply_watch_cio(screen, progress=progress)
     except Exception as exc:
-        print(f"[watch] CIO 2차 패스 실패: {exc}", flush=True)
+        _warn(f"CIO 2차 패스 실패: {exc}")
         screen.cio_summary = f"CIO 오류 — {exc}"[:80]
     if log_source:
-        from trading.signal_log import record_total_items
+        try:
+            from trading.signal_log import record_total_items
 
-        record_total_items(log_source, total.ranked)
+            record_total_items(log_source, total.ranked)
+        except Exception as exc:
+            _warn(f"성과 기록 실패: {exc}")
     return screen
 
 
@@ -299,7 +420,7 @@ def signal_text(signals: list[str]) -> str:
 def screen_blocks(screen: WatchScreen, top_n: int = DEFAULT_TOP_N) -> list[str]:
     """watch recm / analyze — [1]스캔 결과 → 종목 상세 (시황은 종목별 환경·재료 > 시황 항목)."""
     total = screen.total
-    min_score = get_watch_settings()["min_score"]
+    min_score = get_watch_settings().get("min_score", 60)
     above = sum(1 for i in total.ranked if i.total >= min_score)
     strategy = STRATEGIES.get(total.strategy, total.strategy)
     when = f"{total.run_at:%m/%d %H:%M}"
@@ -387,3 +508,20 @@ def _tail(screen: WatchScreen) -> list[str]:
         lines.append(fold(excluded))
     lines.append(italic("상세: analyze {종목} · 매수: watch buy {금액} [news] · 매수 판단은 직접 확인 후 진행"))
     return lines
+
+
+def format_watch_screener_bugfix_report() -> str:
+    """관심종목 스크리너 버그수정·속도개선 요약 (이모지 없음)."""
+    from trading.report_format import SEP
+
+    return "\n".join(
+        [
+            SEP,
+            "[1] 관심종목 스크리너 버그수정 및 속도개선 요약",
+            "* 예외/수치 방어: m20/high20 0나누기·NaN 차단, 종목별 예외 격리 적용",
+            "- 루프/조회 개선: asyncio.run 2->1회 통합, 중복 종목코드 TR 호출 제거",
+            "- 대기/탐색 최적화: 첫 종목 불필요 sleep 제거, hits 조회 O(R*H)->O(1) 인덱스화",
+            "> 요약: 스크리닝 중단 장애 예방 및 일봉/수급 조회 지연 단축 완료",
+            SEP,
+        ]
+    )
