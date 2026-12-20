@@ -819,7 +819,7 @@ def get_recmtotal_settings() -> dict:
         "live_check_top_n": max(1, int(merged.get("live_check_top_n", 5))),
         "live_check_max_scan": max(
             max(1, int(merged.get("live_check_top_n", 5))),
-            int(merged.get("live_check_max_scan", 12)),
+            int(merged.get("live_check_max_scan", 16)),
         ),
         "session_act_gate": bool(merged.get("session_act_gate", True)),
         "close_guard_min": max(0, int(merged.get("close_guard_min", 20))),
@@ -841,6 +841,15 @@ def get_recmtotal_settings() -> dict:
         ),
         "sector_crowd_gate": bool(merged.get("sector_crowd_gate", True)),
         "crowd_keep_n": max(1, int(merged.get("crowd_keep_n", 3))),
+        "crowd_keep_n_bull": max(1, int(merged.get("crowd_keep_n_bull", 3))),
+        "max_timing_demotes_per_item": max(1, int(merged.get("max_timing_demotes_per_item", 1) or 1)),
+        "close_guard_bull_strength_relax": max(
+            0.0, float(merged.get("close_guard_bull_strength_relax", 5.0))
+        ),
+        "close_guard_bull_vwap_bonus_pct": max(
+            0.0, float(merged.get("close_guard_bull_vwap_bonus_pct", 0.5))
+        ),
+        "close_guard_high_score_min": float(merged.get("close_guard_high_score_min", 75.0)),
     }
 
 
