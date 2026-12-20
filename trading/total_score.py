@@ -20,10 +20,11 @@ Threshold Guard (본점수 < 65):
   같은 구간에서 양(+) extras(뉴스 호재 등)는 extras_cap_when_weak_core(기본 +10)로 상한.
   음수 악재 감점은 전액 반영.
 
-차트-수급 극단 괴리 가드:
-  min(chart, supply) < divergence_min_component(기본 35)이면 총점을
-  divergence_total_cap(기본 62, 0=비활성) 이하로 제한 — auto_place_above(65) 맹통과 차단.
-  Panic 상한과 동시이면 더 낮은(보수적) 값을 적용.
+차트-수급 괴리 가드:
+  min(chart, supply) < divergence_min_component(기본 35)이면 총점 상한을 적용한다.
+  25~35 구간은 divergence_soft_band 로 62에서 연속 완화하고, 25 이하는 62 고정.
+  우세축이 divergence_strong_pillar_min 이상이면 테이퍼 구간에만 보너스를 더한다.
+  cap 0 이면 비활성. Panic 상한과 동시이면 더 낮은(보수적) 값을 적용.
 
 비중 밖 보정 (가중합 뒤에 더함 — 약한 core 호재 캡 · 괴리/Panic 상한):
   extras : AI 뉴스(−30~+30, 재료 소멸이면 호재분 0) + 추매 판정
@@ -203,6 +204,89 @@ def sector_to_100(score_adj: int | float = 0, kind: str = "") -> int:
     return int(max(0, min(100, round(50.0 + adj / _SECTOR_NEG_SPAN * 50.0))))
 
 
+def _cfg_float(cfg: dict, key: str, default: float) -> float | None:
+    if key not in cfg or cfg.get(key) is None:
+        return float(default)
+    try:
+        return float(cfg.get(key))
+    except (TypeError, ValueError):
+        return None
+
+
+def _divergence_cap_limit(chart_100: float, supply_100: float, cfg: dict) -> float | None:
+    """차트·수급 저점수에 대한 총점 상한. 해당 없으면 None."""
+    cfg = cfg or {}
+    base_min_raw = _cfg_float(cfg, "divergence_min_component", 35.0)
+    base_min = 35.0 if base_min_raw is None else base_min_raw
+    base_cap_raw = _cfg_float(cfg, "divergence_total_cap", 62.0)
+    if base_cap_raw is None:
+        base_cap = 62.0
+    else:
+        base_cap = base_cap_raw
+    if base_cap <= 0:
+        return None
+
+    soft_raw = _cfg_float(cfg, "divergence_soft_band", 10.0)
+    # 누락은 기본 10, 잘못됐거나 음수면 레거시 절벽(0)
+    if "divergence_soft_band" in cfg and soft_raw is None:
+        soft_band = 0.0
+    elif soft_raw is None:
+        soft_band = 10.0
+    else:
+        soft_band = max(0.0, soft_raw)
+
+    bonus_raw = _cfg_float(cfg, "divergence_strong_pillar_bonus", 6.0)
+    bonus_cfg = 6.0 if bonus_raw is None else max(0.0, bonus_raw)
+    pillar_raw = _cfg_float(cfg, "divergence_strong_pillar_min", 85.0)
+    pillar_min = 85.0 if pillar_raw is None else pillar_raw
+
+    low = min(float(chart_100), float(supply_100))
+    high = max(float(chart_100), float(supply_100))
+    if low >= base_min:
+        return None
+
+    bonus = bonus_cfg if high >= pillar_min else 0.0
+    floor = base_min - soft_band
+    if soft_band <= 0.0 or low <= floor:
+        return float(base_cap)
+
+    t = (low - floor) / soft_band
+    cap = base_cap + (t * (10.0 + bonus))
+    return min(100.0, cap)
+
+
+def format_divergence_taper_summary(cfg: dict | None = None) -> str:
+    """종합점수 괴리 가드 연속 테이퍼 요약 (이모지 없음)."""
+    from trading.report_format import SEP
+
+    cfg = cfg or {}
+    pullback = _divergence_cap_limit(32.0, 92.0, cfg or {
+        "divergence_min_component": 35.0,
+        "divergence_total_cap": 62.0,
+        "divergence_soft_band": 10.0,
+        "divergence_strong_pillar_bonus": 6.0,
+        "divergence_strong_pillar_min": 85.0,
+    })
+    weak = _divergence_cap_limit(20.0, 40.0, {
+        "divergence_min_component": 35.0,
+        "divergence_total_cap": 62.0,
+        "divergence_soft_band": 10.0,
+    })
+    pullback_txt = f"{pullback:.1f}" if pullback is not None else "없음"
+    weak_txt = f"{weak:.1f}" if weak is not None else "없음"
+    return "\n".join(
+        [
+            SEP,
+            "[1] 종합점수 괴리 가드 연속 테이퍼 요약",
+            "* 적용 구간: 저점수 25.0 ~ 35.0 (25.0 미만은 기존 62.0 상한 유지)",
+            f"- 눌림목 예시: 수급 92 / 차트 32 -> 상한 62.0 -> {pullback_txt} (우세축 85+ 보정 포함)",
+            f"- 부실 괴리: 수급 40 / 차트 20 -> 상한 {weak_txt} 엄격 유지",
+            "> 요약: 1점 차이 절벽 탈락 해소 및 가중치 합계 1.0 불변성 유지",
+            SEP,
+        ]
+    )
+
+
 def stock_core_score(
     chart_100: int | float, supply_100: int | float, weights: dict[str, float] | None = None
 ) -> float:
@@ -245,8 +329,8 @@ def calculate_total_score(
       1) 시황·섹터는 절대점이 아니라 0~100 환산 후 비율만 반영 → 테마가 본점 60을 70으로 들어올리지 못함.
       2) core(차트·수급) < 65 이면 섹터 가중 절반, 잔여 비중은 차트·수급에 재배분.
       3) core < 65 이고 extras > extras_cap_when_weak_core 이면 양(+) 호재만 캡 (악재는 전액).
-      4) min(chart, supply) < divergence_min_component 이면 총점 ≤ divergence_total_cap (0=비활성).
-         Panic 상한과 동시이면 더 낮은 상한 적용.
+      4) min(chart, supply) < divergence_min_component 이면 연속 테이퍼 상한 (0=비활성).
+         25 이하는 divergence_total_cap 고정. Panic 상한과 동시이면 더 낮은 상한 적용.
       차트·수급 점수는 자르지 않고 그대로 가중합. 섹터·시황·유동성·재료는 0~100 환산.
       5) liquidity·event_catalyst 가 None(미산출)이면 중립 50점 — 가중치 합 1.0 유지.
     가중치는 호출할 때마다 WeightConfigManager 에서 읽는다 (setweight 변경이 재시작 없이 다음 계산부터 반영).
@@ -255,8 +339,15 @@ def calculate_total_score(
 
     cfg = get_total_score_settings()
     extras_cap = int(cfg.get("extras_cap_when_weak_core", 10))
-    div_min = int(cfg.get("divergence_min_component", 35))
-    div_cap = int(cfg.get("divergence_total_cap", 62))
+    div_min = float(cfg.get("divergence_min_component", 35))
+    try:
+        core_guard = float(cfg.get("core_guard", CORE_GUARD))
+    except (TypeError, ValueError):
+        core_guard = float(CORE_GUARD)
+    try:
+        sector_factor = float(cfg.get("sector_guard_factor", SECTOR_GUARD_FACTOR))
+    except (TypeError, ValueError):
+        sector_factor = float(SECTOR_GUARD_FACTOR)
 
     base = current_weights()
     assert math.isclose(sum(base.values()), 1.0, abs_tol=WEIGHT_TOL), base
@@ -268,46 +359,48 @@ def calculate_total_score(
     core = stock_core_score(c100, s100, base)
     wc, ws, wsec, wm, wl, we = (base[k] for k in ("chart", "supply", "sector", "market", "liquidity", "event"))
     denom = base["chart"] + base["supply"]
-    guard = core < CORE_GUARD and wsec > 0 and denom > 0
+    guard = core < core_guard and wsec > 0 and denom > 0
     reasons: list[str] = []
 
     if guard:
         # 섹터 과적합 Cap: 가중치 절반 → 약한 본점수가 테마만으로 BUY_CUTOFF 돌파 방지
-        freed = wsec * (1.0 - SECTOR_GUARD_FACTOR)
-        wsec *= SECTOR_GUARD_FACTOR
+        freed = wsec * (1.0 - sector_factor)
+        wsec *= sector_factor
         wc += freed * (base["chart"] / denom)
         ws += freed * (base["supply"] / denom)
-        reasons.append(f"Threshold Guard: 본점 {core:.0f}<{CORE_GUARD} → 섹터 가중 ×{SECTOR_GUARD_FACTOR:g}")
+        reasons.append(f"Threshold Guard: 본점 {core:.0f}<{core_guard:g} → 섹터 가중 ×{sector_factor:g}")
 
     raw_extras = int(extras)
     used_extras = raw_extras
     extras_cut = 0
-    if core < CORE_GUARD and raw_extras > extras_cap:
+    if core < core_guard and raw_extras > extras_cap:
         used_extras = extras_cap
         extras_cut = raw_extras - extras_cap
         reasons.append(
-            f"호재 상한: extras {raw_extras:+d}→{extras_cap:+d} (본점 {core:.0f}<{CORE_GUARD}, 최대 +{extras_cap})"
+            f"호재 상한: extras {raw_extras:+d}→{extras_cap:+d} (본점 {core:.0f}<{core_guard:g}, 최대 +{extras_cap})"
         )
 
     weighted = c100 * wc + s100 * ws + sec100 * wsec + mkt100 * wm + liq100 * wl + evt100 * we
     total = round(weighted + used_extras)
 
     divergence_guarded = False
-    limits: list[int] = []
-    if div_cap > 0 and min(c100, s100) < div_min:
+    limits: list[float] = []
+    div_limit = _divergence_cap_limit(float(c100), float(s100), cfg)
+    if div_limit is not None:
         divergence_guarded = True
-        limits.append(div_cap)
+        limits.append(float(div_limit))
         reasons.append(
-            f"극단 괴리 가드: 차트 {c100} / 수급 {s100} (min<{div_min}) → 총점 상한 {div_cap}"
+            f"극단 괴리 가드: 차트 {c100} / 수급 {s100} (min<{div_min:g}) → 총점 상한 {div_limit:.1f}"
         )
     if panic:
-        limits.append(_panic_cap())
+        limits.append(float(_panic_cap()))
     if limits:
         lim = min(limits)
         if total > lim:
-            if panic and lim == _panic_cap():
+            if panic and lim == float(_panic_cap()):
                 reasons.append(f"Panic 상한 {_panic_cap()}점")
-            total = lim
+            # 정수 총점이 소수 상한을 넘지 않게 내림
+            total = int(math.floor(lim + 1e-9))
 
     note = extras_note
     if used_extras and not note:
