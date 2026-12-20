@@ -331,7 +331,29 @@ def get_buy_followup_guards() -> dict:
         "followup_check_vi": bool(block.get("followup_check_vi", True)),
         "followup_fail_closed": bool(block.get("followup_fail_closed", True)),
         "reconcile_min_age_sec": _safe_reconcile_age(block, time_block),
+        "followup_snapshot_retry_count": _safe_int(block.get("followup_snapshot_retry_count", 1), 1, 0, 3),
+        "followup_snapshot_cache_ttl_sec": _safe_float(block.get("followup_snapshot_cache_ttl_sec", 45), 45.0, 0.0),
+        "followup_high_score_min": _safe_float(block.get("followup_high_score_min", 75.0), 75.0, 0.0),
+        "followup_bull_chase_bonus_pct": _safe_float(block.get("followup_bull_chase_bonus_pct", 0.4), 0.4, 0.0),
+        "followup_max_chase_hard_cap_pct": _safe_float(block.get("followup_max_chase_hard_cap_pct", 2.0), 2.0, 0.0),
+        "followup_bull_vwap_bonus_pct": _safe_float(block.get("followup_bull_vwap_bonus_pct", 0.5), 0.5, 0.0),
+        "followup_rest_on_max_chase": bool(block.get("followup_rest_on_max_chase", True)),
+        "followup_vwap_optional_on_miss": bool(block.get("followup_vwap_optional_on_miss", True)),
     }
+
+
+def _safe_float(raw, default: float, minimum: float) -> float:
+    try:
+        return max(minimum, float(raw))
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(raw, default: int, minimum: int, maximum: int) -> int:
+    try:
+        return max(minimum, min(maximum, int(raw)))
+    except (TypeError, ValueError):
+        return default
 
 
 def _safe_reconcile_age(block: dict, time_block: dict) -> float:

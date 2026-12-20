@@ -21,6 +21,10 @@ from utils.settings import get_buy_followup_guards, get_buy_time_settings
 _OUTCOME_PATH = Path(__file__).resolve().parent.parent / "logs" / "review" / "buy_followup_outcomes.jsonl"
 _tracked_lock = threading.Lock()
 _tracked_ord: set[str] = set()
+# 종목별 마지막 유효 호가·VWAP. VI 상태는 캐시하지 않는다.
+_LAST_MARKET_SNAPSHOT: dict[str, tuple[float, dict]] = {}
+_snapshot_lock = threading.Lock()
+_SNAPSHOT_RETRY_BACKOFF_SEC = 0.2
 
 
 @dataclass
@@ -79,6 +83,16 @@ class FollowupSessionStats:
     rr_sum: float = 0.0
     rr_n: int = 0
     saved_slippage_krw: float = 0.0
+    snapshot_retries: int = 0
+    cache_fallbacks: int = 0
+    cache_fallback_age_sec: float = 0.0
+    vwap_skips: int = 0
+    adaptive_n: int = 0
+    adaptive_score: float = 0.0
+    adaptive_chase_from: float = 0.0
+    adaptive_chase_to: float = 0.0
+    adaptive_vwap_from: float = 0.0
+    adaptive_vwap_to: float = 0.0
 
     def note_amend(self, chase_pct: float | None, rr: float | None) -> None:
         self.amended += 1
@@ -123,6 +137,79 @@ def get_followup_session_stats() -> FollowupSessionStats:
         return _session_stats
 
 
+def _cfg_float(cfg: dict, key: str, default: float) -> float:
+    try:
+        raw = cfg.get(key, default)
+        if raw is None:
+            return float(default)
+        return float(raw)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _is_bull_regime(regime: str | None) -> bool:
+    label = str(regime or "").strip().upper().replace("_", " ")
+    return label in ("BULL", "STRONG BULL")
+
+
+def _job_entry_score(job) -> float | None:
+    if job is None:
+        return None
+    raw = job.get("entry_score") if isinstance(job, dict) else getattr(job, "entry_score", None)
+    if raw is None:
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _effective_followup_limits(
+    job,
+    cfg: dict | None,
+    *,
+    regime: str | None = None,
+) -> tuple[float, float, float]:
+    """추격·VWAP 상한과 최소 R:R. BULL·고확신만 소폭 완화하고 R:R 하한은 유지."""
+    cfg = cfg or {}
+    base_chase = _cfg_float(
+        cfg, "followup_max_chase_pct", _cfg_float(cfg, "max_chase_pct", 1.2)
+    )
+    base_vwap = _cfg_float(cfg, "followup_vwap_max_premium_pct", 2.5)
+    base_rr = _cfg_float(cfg, "followup_min_rr", 1.3)
+    score = _job_entry_score(job)
+    high = _cfg_float(cfg, "followup_high_score_min", 75.0)
+    is_bull_hi = score is not None and score >= high and _is_bull_regime(regime)
+    if not is_bull_hi:
+        return base_chase, base_vwap, base_rr
+    bonus = _cfg_float(cfg, "followup_bull_chase_bonus_pct", 0.4)
+    hard = _cfg_float(cfg, "followup_max_chase_hard_cap_pct", 2.0)
+    vwap_bonus = _cfg_float(cfg, "followup_bull_vwap_bonus_pct", 0.5)
+    widened = base_chase + bonus
+    eff_chase = min(hard, widened) if hard > 0 else widened
+    return eff_chase, base_vwap + vwap_bonus, base_rr
+
+
+def _followup_regime(host: str, stk_cd: str) -> str | None:
+    """종목 소속 시장 국면. Strong Bull 은 BULL 로 맞춘다."""
+    try:
+        from trading.market_analyzer import get_market_status
+        from utils.stock_lookup import lookup_stock_meta
+
+        meta = lookup_stock_meta(stk_cd, host=host) or {}
+        market = str(meta.get("market") or meta.get("mrkt_tp") or "").strip()
+        status = get_market_status(host) or {}
+        picked = status.get(market) if market else None
+        if picked is None and len(status) == 1:
+            picked = next(iter(status.values()))
+        state = str(getattr(picked, "state", "") or "")
+        if _is_bull_regime(state):
+            return "BULL"
+        return state or None
+    except Exception:
+        return None
+
+
 def evaluate_followup_action(
     *,
     orig_order_price: float,
@@ -137,6 +224,8 @@ def evaluate_followup_action(
     tick_size: float = 0,
     vi_hard_blocked: bool | None = None,
     cfg: dict | None = None,
+    entry_score: float | None = None,
+    regime: str | None = None,
 ) -> FollowupEvalResult:
     """상향 정정 직전 순수 판정 (테스트·실전 공용)."""
     from trading.entry_guard import analyze_rr_levels, net_rr
@@ -151,22 +240,28 @@ def evaluate_followup_action(
         max_age = float(cfg.get("followup_max_age_sec", 300))
     except (TypeError, ValueError):
         max_age = 300.0
-    try:
-        max_chase = float(cfg.get("followup_max_chase_pct", cfg.get("max_chase_pct", 1.2)))
-    except (TypeError, ValueError):
-        max_chase = 1.2
+    job_view = {"entry_score": entry_score}
+    max_chase, max_vwap, min_rr = _effective_followup_limits(job_view, cfg, regime=regime)
     try:
         max_spread = float(cfg.get("followup_max_spread_ticks", cfg.get("max_spread_ticks", 3)))
     except (TypeError, ValueError):
         max_spread = 3.0
-    try:
-        max_vwap = float(cfg.get("followup_vwap_max_premium_pct", 2.5))
-    except (TypeError, ValueError):
-        max_vwap = 2.5
-    try:
-        min_rr = float(cfg.get("followup_min_rr", 1.3))
-    except (TypeError, ValueError):
-        min_rr = 1.3
+    rest_on_chase = bool(cfg.get("followup_rest_on_max_chase", True))
+    vwap_optional = bool(cfg.get("followup_vwap_optional_on_miss", True))
+    if (
+        entry_score is not None
+        and float(entry_score) >= _cfg_float(cfg, "followup_high_score_min", 75.0)
+        and _is_bull_regime(regime)
+    ):
+        with _stats_lock:
+            _session_stats.adaptive_n += 1
+            _session_stats.adaptive_score = float(entry_score)
+            _session_stats.adaptive_chase_from = _cfg_float(
+                cfg, "followup_max_chase_pct", _cfg_float(cfg, "max_chase_pct", 1.2)
+            )
+            _session_stats.adaptive_chase_to = max_chase
+            _session_stats.adaptive_vwap_from = _cfg_float(cfg, "followup_vwap_max_premium_pct", 2.5)
+            _session_stats.adaptive_vwap_to = max_vwap
 
     orig = float(orig_order_price or 0)
     prop = float(proposed_price or 0)
@@ -204,7 +299,8 @@ def evaluate_followup_action(
     # 3) 추격폭
     chase_pct = (prop - orig) / orig * 100.0
     if chase_pct > max_chase:
-        if max_age > 0 and age_sec > max_age * 0.8:
+        # 전체 max_age 초과는 위에서 CANCEL_STALE. 지정가 대기 유지 시 0.8x 조기취소 안 함.
+        if (not rest_on_chase) and max_age > 0 and age_sec > max_age * 0.8:
             return FollowupEvalResult(
                 "CANCEL_STALE",
                 f"추격상한+노후 근접 chase={chase_pct:+.2f}% age={age_sec:.0f}s",
@@ -254,6 +350,14 @@ def evaluate_followup_action(
                 spread_ticks=spread_ticks,
                 vwap_prem_pct=vwap_prem,
             )
+    elif vwap_optional and quote_ok and vi_hard_blocked is not None:
+        print(
+            f"[WARN] followup VWAP 일시 누락 — VWAP 검사만 생략 "
+            f"(호가·VI 유효, chase={chase_pct:+.2f}%)",
+            flush=True,
+        )
+        with _stats_lock:
+            _session_stats.vwap_skips += 1
     elif fail_closed:
         return FollowupEvalResult(
             "HOLD_DATA_MISSING",
@@ -339,6 +443,45 @@ def format_followup_guard_summary(stats: FollowupSessionStats | None = None) -> 
             if cancelled
             else "> 요약: 추격정정 가드 통과·대기 집계"
         ),
+        SEP,
+    ]
+    return "\n".join(lines)
+
+
+def format_followup_adaptive_summary(stats: FollowupSessionStats | None = None) -> str:
+    """미체결 추격정정 적응형 가드 텔레그램 요약 (이모지 없음)."""
+    from trading.report_format import SEP
+
+    s = stats or get_followup_session_stats()
+    cancelled = s.cancelled_stale + s.cancelled_rr + s.cancelled_vwap + s.cancelled_safety
+    rested = s.held_chase
+    if s.adaptive_n:
+        adaptive = (
+            f"- 적응형 완화: BULL+고확신({s.adaptive_score:.0f}점) "
+            f"추격상한 {s.adaptive_chase_from:g}% -> {s.adaptive_chase_to:g}%, "
+            f"VWAP {s.adaptive_vwap_from:g}% -> {s.adaptive_vwap_to:g}%"
+        )
+    else:
+        adaptive = "- 적응형 완화: 해당 없음 (BULL·고확신 외 기본 상한 유지)"
+    cache_age = f"{s.cache_fallback_age_sec:.0f}초" if s.cache_fallbacks else "0초"
+    lines = [
+        SEP,
+        "[1] 미체결 추격정정 적응형 가드 요약",
+        (
+            f"* 전체 추적: {s.tracked}건 "
+            f"(정정체결 {s.amended} / 지정가대기 {rested} / 취소 {cancelled})"
+        ),
+        adaptive,
+        (
+            f"- 일시누락 복구: 재시도 {s.snapshot_retries}건, "
+            f"캐시폴백({cache_age}) {s.cache_fallbacks}건, "
+            f"VWAP단독생략 {s.vwap_skips}건"
+        ),
+        (
+            f"- 대기유지: HOLD_MAX_CHASE {rested}건 "
+            f"(0.8x 조기취소 방지, 눌림목 체결대기)"
+        ),
+        "> 요약: 과보수 취소·일시보류 완화 완료 (VI·R:R 1.3 하한 유지)",
         SEP,
     ]
     return "\n".join(lines)
@@ -785,8 +928,32 @@ def _abort_chase(
     )
 
 
-def _fetch_followup_market(host: str, stk_cd: str) -> dict:
-    """상향 정정 재검증용 호가·VWAP·VI 스냅샷 (실패 시 None 필드)."""
+def _quote_fields_missing(snap: dict) -> bool:
+    try:
+        bid = snap.get("best_bid")
+        ask = snap.get("best_ask")
+        if bid is None or ask is None:
+            return True
+        return not (float(bid) > 0 and float(ask) >= float(bid))
+    except (TypeError, ValueError):
+        return True
+
+
+def _vwap_field_missing(snap: dict) -> bool:
+    try:
+        value = snap.get("vwap_price")
+        return value is None or float(value) <= 0
+    except (TypeError, ValueError):
+        return True
+
+
+def clear_followup_snapshot_cache() -> None:
+    with _snapshot_lock:
+        _LAST_MARKET_SNAPSHOT.clear()
+
+
+def _fetch_followup_market_once(host: str, stk_cd: str) -> dict:
+    """상향 정정 재검증용 호가·VWAP·VI 1회 조회 (실패 시 None 필드)."""
     from datetime import datetime
 
     best_bid: float | None = None
@@ -846,6 +1013,77 @@ def _fetch_followup_market(host: str, stk_cd: str) -> dict:
     }
 
 
+def _fetch_followup_market(host: str, stk_cd: str) -> dict:
+    """일시 누락 시 1회 재조회 후, TTL 안이면 마지막 유효 호가·VWAP만 보정. VI는 캐시하지 않음."""
+    try:
+        cfg = get_buy_followup_guards()
+    except Exception:
+        cfg = {}
+    try:
+        retries = max(0, int(cfg.get("followup_snapshot_retry_count", 1)))
+    except (TypeError, ValueError):
+        retries = 1
+    ttl = _cfg_float(cfg, "followup_snapshot_cache_ttl_sec", 45.0)
+
+    snap = _fetch_followup_market_once(host, stk_cd)
+    retried = False
+    attempt = 0
+    while attempt < retries and (_quote_fields_missing(snap) or _vwap_field_missing(snap)):
+        time.sleep(_SNAPSHOT_RETRY_BACKOFF_SEC)
+        snap = _fetch_followup_market_once(host, stk_cd)
+        attempt += 1
+        retried = True
+    if retried:
+        with _stats_lock:
+            _session_stats.snapshot_retries += 1
+
+    key = _norm_stk(stk_cd)
+    now_mono = time.monotonic()
+    filled_from_cache = False
+    cache_age = 0.0
+    if _quote_fields_missing(snap) or _vwap_field_missing(snap):
+        with _snapshot_lock:
+            cached = _LAST_MARKET_SNAPSHOT.get(key)
+        if cached is not None:
+            cached_ts, data = cached
+            cache_age = now_mono - float(cached_ts)
+            if cache_age <= ttl:
+                if _quote_fields_missing(snap):
+                    if data.get("best_bid"):
+                        snap["best_bid"] = data.get("best_bid")
+                    if data.get("best_ask"):
+                        snap["best_ask"] = data.get("best_ask")
+                    filled_from_cache = filled_from_cache or not _quote_fields_missing(snap)
+                if _vwap_field_missing(snap) and data.get("vwap"):
+                    snap["vwap_price"] = data.get("vwap")
+                    filled_from_cache = True
+                if filled_from_cache:
+                    snap["snapshot_source"] = "SNAPSHOT_CACHE_FALLBACK"
+                    with _stats_lock:
+                        _session_stats.cache_fallbacks += 1
+                        _session_stats.cache_fallback_age_sec = cache_age
+            else:
+                with _snapshot_lock:
+                    _LAST_MARKET_SNAPSHOT.pop(key, None)
+
+    live_ok = (not _quote_fields_missing(snap)) or (not _vwap_field_missing(snap))
+    if live_ok and not filled_from_cache:
+        payload = {
+            "best_bid": snap.get("best_bid"),
+            "best_ask": snap.get("best_ask"),
+            "vwap": None if _vwap_field_missing(snap) else snap.get("vwap_price"),
+        }
+        with _snapshot_lock:
+            prev = _LAST_MARKET_SNAPSHOT.get(key)
+            if prev is not None and _vwap_field_missing(snap):
+                prev_ts, prev_data = prev
+                if now_mono - float(prev_ts) <= ttl and prev_data.get("vwap"):
+                    payload["vwap"] = prev_data.get("vwap")
+            _LAST_MARKET_SNAPSHOT[key] = (now_mono, payload)
+    # VI 는 이번 조회값만 사용. 캐시 보정·덮어쓰기 금지.
+    return snap
+
+
 def _apply_followup_decision(
     job: BuyFollowupJob,
     *,
@@ -880,6 +1118,8 @@ def _apply_followup_decision(
         tick_size=tick,
         vi_hard_blocked=mkt.get("vi_hard_blocked"),
         cfg=guards,
+        entry_score=float(job.entry_score) if job.entry_score else None,
+        regime=_followup_regime(job.host, job.stk_cd),
     )
     blocked_notional = max(0.0, (float(proposed_price) - orig) * float(remain))
     if ev.action == "AMEND_PRICE":
@@ -944,7 +1184,8 @@ def _run_job(job: BuyFollowupJob) -> None:
 
     label = f"{job.stk_nm}({job.stk_cd})"
     max_steps = int(guards.get("max_followup_steps", 10) or 10)
-    max_chase_pct = float(guards.get("max_chase_pct", 1.2) or 0.0)
+    regime = _followup_regime(job.host, job.stk_cd)
+    max_chase_pct, _, _ = _effective_followup_limits(job, guards, regime=regime)
 
     # 최초 주문가 앵커 — 이후 스텝 상향으로 덮어쓰지 않음
     anchor_price = float(job.orig_order_price or 0)
@@ -977,7 +1218,8 @@ def _run_job(job: BuyFollowupJob) -> None:
         guards = get_buy_followup_guards()
         if not bool(guards.get("enabled", True)):
             return
-        max_chase_pct = float(guards.get("max_chase_pct", 1.2) or 0.0)
+        regime = _followup_regime(job.host, job.stk_cd)
+        max_chase_pct, _, _ = _effective_followup_limits(job, guards, regime=regime)
 
         pending, remain, row = _is_still_pending(job.host, job)
         if not pending:
@@ -1031,16 +1273,25 @@ def _run_job(job: BuyFollowupJob) -> None:
             if cap is not None and cur > 0 and cur > cap:
                 age_sec = time.time() - float(job.signal_ts or time.time())
                 max_age = float(guards.get("followup_max_age_sec", 300) or 300)
-                action = (
-                    "CANCEL_STALE"
-                    if max_age > 0 and age_sec > max_age * 0.8
-                    else "HOLD_MAX_CHASE"
-                )
+                rest = bool(guards.get("followup_rest_on_max_chase", True))
+                if max_age > 0 and age_sec > max_age:
+                    action = "CANCEL_STALE"
+                elif rest or not (max_age > 0 and age_sec > max_age * 0.8):
+                    action = "HOLD_MAX_CHASE"
+                else:
+                    action = "CANCEL_STALE"
                 with _stats_lock:
                     _session_stats.note_action(
                         action,
                         blocked_notional=max(0.0, (cur - anchor_price) * remain),
                     )
+                if action == "HOLD_MAX_CHASE" and rest:
+                    print(
+                        f"[time] {label} 추격 상한 초과 — 지정가 대기 유지 "
+                        f"({drift_pct:+.2f}% > +{max_chase_pct:.2f}%)",
+                        flush=True,
+                    )
+                    continue
                 _abort_chase(
                     job,
                     host=job.host,
@@ -1122,6 +1373,17 @@ def _run_job(job: BuyFollowupJob) -> None:
             if cap is not None and next_price > cap:
                 next_price = _clamp_to_max_chase(next_price, cap)
                 if next_price <= int(base):
+                    age_sec = time.time() - float(job.signal_ts or time.time())
+                    max_age = float(guards.get("followup_max_age_sec", 300) or 300)
+                    rest = bool(guards.get("followup_rest_on_max_chase", True))
+                    if rest and not (max_age > 0 and age_sec > max_age):
+                        with _stats_lock:
+                            _session_stats.note_action("HOLD_MAX_CHASE")
+                        print(
+                            f"[time] {label} 추격 상한 도달 — 지정가 대기 유지 (상한 {cap:,.0f}원)",
+                            flush=True,
+                        )
+                        continue
                     _abort_chase(
                         job,
                         host=job.host,
