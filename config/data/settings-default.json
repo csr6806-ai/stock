@@ -313,7 +313,7 @@
     "cross_sector_pct": 50
   },
   "auto_buy": {
-    "cond_seq": "0",
+    "cond_seq": "0,1,2,3,4",
     "min_score": 50,
     "max_stocks": 30,
     "limit_ticks": 2,
@@ -363,7 +363,7 @@
       "12:00", "12:30", "13:00", "13:30", "14:00", "14:30", "15:00"
     ],
     "budget": 0,
-    "cond_seq": "0,1,2",
+    "cond_seq": "0,1,2,3,4",
     "news": false
   },
   "login_renewal": {
@@ -669,6 +669,56 @@
       "단타": 100000,
       "스윙": 100000,
       "역매공파": 100000
+    },
+    "enabled": true,
+    "priority_keywords": ["단타", "역매공파", "스윙"],
+    "seq_priority_override": {},
+    "dedup_by_priority": true,
+    "keep_stricter_hold_on_add": true,
+    "force_exit_hhmm": "15:10",
+    "next_day_force_exit_from": "09:05",
+    "next_day_force_exit_until": "09:25",
+    "allow_profit_runner_past_limit": false,
+    "profiles": {
+      "단타": {
+        "keywords": ["단타"],
+        "max_hold_bdays": 1,
+        "max_hold_cdays": 2,
+        "same_day_exit": true,
+        "force_exit_next_day": true,
+        "entry_cutoff_hhmm": "14:40",
+        "stop_min_pct": 2.0,
+        "stop_max_pct": 3.5,
+        "tp1_min_pct": 2.5,
+        "tp2_atr_mult": 2.0,
+        "stagnant_days": 1
+      },
+      "역매공파": {
+        "keywords": ["역매공파"],
+        "max_hold_bdays": 5,
+        "max_hold_cdays": 7,
+        "same_day_exit": false,
+        "force_exit_next_day": false,
+        "entry_cutoff_hhmm": "15:15",
+        "stop_min_pct": 3.0,
+        "stop_max_pct": 5.0,
+        "tp1_min_pct": 4.0,
+        "tp2_atr_mult": 2.5,
+        "stagnant_days": 3
+      },
+      "스윙": {
+        "keywords": ["스윙"],
+        "max_hold_bdays": 10,
+        "max_hold_cdays": 14,
+        "same_day_exit": false,
+        "force_exit_next_day": false,
+        "entry_cutoff_hhmm": "15:15",
+        "stop_min_pct": 3.5,
+        "stop_max_pct": 6.0,
+        "tp1_min_pct": 5.0,
+        "tp2_atr_mult": 3.0,
+        "stagnant_days": 5
+      }
     }
   },
   "trade_review": {

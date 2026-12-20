@@ -88,7 +88,7 @@ class ScheduleMutationsTest(_IsolatedSchedules):
         cfg = st.get_auto_buy_schedule()
         self.assertTrue(cfg["enabled"])
         self.assertEqual(cfg["budget"], 0)  # 0 = 최대 예수금
-        self.assertEqual(cfg["cond_seq"], "0,1,2")
+        self.assertEqual(cfg["cond_seq"], "0,1,2,3,4")
         self.assertIn("09:00", cfg["schedule"])
         self.assertIn("09:30", cfg["schedule"])
         self.assertIn("15:00", cfg["schedule"])

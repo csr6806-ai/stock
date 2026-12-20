@@ -58,6 +58,9 @@ class TotalItem:
     log_note: str = ""
     scored_at: datetime | None = None
     cond_seqs: list[str] = field(default_factory=list)  # 추출된 조건검색식 번호(들)
+    primary_cond_seq: str = ""
+    strategy_key: str = "default"
+    cond_priority_rank: int = 999
 
     def score_breakdown(self, *, panic: bool | None = None) -> TotalScoreBreakdown:
         """가중 통합 산출 (시황·섹터 0~100 정규화 + Threshold Guard)."""
@@ -231,6 +234,23 @@ def run_total(
     else:
         hits = fetch_condition_hits(seqs)
         cond_name = condition_labels(seqs)
+    try:
+        from trading.condition_strategy import pick_primary_cond_seq, reorder_cond_seqs
+
+        decorated = []
+        for idx, (code, name, src_seqs) in enumerate(hits):
+            ordered = reorder_cond_seqs(list(src_seqs or []))
+            primary, strategy_key, rank = pick_primary_cond_seq(ordered)
+            decorated.append((rank, idx, code, name, ordered, primary, strategy_key))
+        decorated.sort(key=lambda row: (row[0], row[1]))
+        hits = [(code, name, ordered) for _rank, _idx, code, name, ordered, _p, _k in decorated]
+        hit_meta = {
+            code: (primary, strategy_key, rank)
+            for rank, _idx, code, _name, _ordered, primary, strategy_key in decorated
+        }
+    except Exception as exc:
+        print(f"[recm_total] 조건식 우선순위 정렬 생략: {exc}", flush=True)
+        hit_meta = {}
     result = TotalResult(cond_key, cond_name, len(hits), strategy, regimes, news=news)
     result.over = max(0, len(hits) - max_stocks)
     targets = hits[:max_stocks]
@@ -251,6 +271,9 @@ def run_total(
                         calculate_smart_score(data),
                         scored_at=datetime.now(),
                         cond_seqs=list(src_seqs),
+                        primary_cond_seq=str((hit_meta.get(code) or ("", "default", 999))[0]),
+                        strategy_key=str((hit_meta.get(code) or ("", "default", 999))[1] or "default"),
+                        cond_priority_rank=int((hit_meta.get(code) or ("", "default", 999))[2]),
                     )
                 )
             else:
