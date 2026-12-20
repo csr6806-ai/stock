@@ -84,8 +84,11 @@ class DivergenceGuardTest(unittest.TestCase):
                 extras=0,
             )
         self.assertTrue(br.divergence_guarded)
-        self.assertLessEqual(br.total, 62)
-        self.assertEqual(br.total, 62)
+        # 차트 30은 25~35 테이퍼 구간. 수급 90 우세축 보정 상한은 70.0
+        cap = ts._divergence_cap_limit(30, 90, {**_CFG, "divergence_soft_band": 10.0, "divergence_strong_pillar_bonus": 6.0, "divergence_strong_pillar_min": 85.0})
+        self.assertAlmostEqual(cap or 0, 70.0)
+        self.assertLessEqual(br.total, 70)
+        self.assertEqual(br.total, min(round(br.weighted), 70))
         self.assertTrue(any("극단 괴리" in r for r in br.reasons))
 
     def test_divergence_cap_zero_disabled(self) -> None:

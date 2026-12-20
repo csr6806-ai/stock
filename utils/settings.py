@@ -961,10 +961,37 @@ def get_total_score_settings() -> dict:
         div_cap = max(0, int(block.get("divergence_total_cap", 62)))
     except (TypeError, ValueError):
         div_cap = 62
+    try:
+        soft_band = float(block.get("divergence_soft_band", 10.0))
+        if soft_band < 0:
+            soft_band = 0.0
+    except (TypeError, ValueError):
+        soft_band = 0.0
+    try:
+        pillar_bonus = max(0.0, float(block.get("divergence_strong_pillar_bonus", 6.0)))
+    except (TypeError, ValueError):
+        pillar_bonus = 6.0
+    try:
+        pillar_min = float(block.get("divergence_strong_pillar_min", 85.0))
+    except (TypeError, ValueError):
+        pillar_min = 85.0
+    try:
+        core_guard = float(block.get("core_guard", 65.0))
+    except (TypeError, ValueError):
+        core_guard = 65.0
+    try:
+        sector_factor = float(block.get("sector_guard_factor", 0.5))
+    except (TypeError, ValueError):
+        sector_factor = 0.5
     return {
         "extras_cap_when_weak_core": extras_cap,
         "divergence_min_component": div_min,
         "divergence_total_cap": div_cap,
+        "divergence_soft_band": soft_band,
+        "divergence_strong_pillar_bonus": pillar_bonus,
+        "divergence_strong_pillar_min": pillar_min,
+        "core_guard": core_guard,
+        "sector_guard_factor": sector_factor,
     }
 
 

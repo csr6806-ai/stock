@@ -98,7 +98,12 @@
     },
     "extras_cap_when_weak_core": 10,
     "divergence_min_component": 35,
-    "divergence_total_cap": 62
+    "divergence_total_cap": 62,
+    "divergence_soft_band": 10.0,
+    "divergence_strong_pillar_bonus": 6.0,
+    "divergence_strong_pillar_min": 85.0,
+    "core_guard": 65.0,
+    "sector_guard_factor": 0.5
   },
   "safety_guard": {
     "enabled": true,
