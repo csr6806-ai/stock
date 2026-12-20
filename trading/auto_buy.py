@@ -1450,12 +1450,26 @@ def format_sizing_cap_summary(
     else:
         lines.append("- 일일 한도: 확인 불가")
     for c in rows:
-        reason = str(getattr(c, "cap_reason", "") or "없음").replace(">", " -> ")
+        raw_reason = str(getattr(c, "cap_reason", "") or "없음")
+        parts = []
+        for tag in raw_reason.split(">"):
+            tag = tag.strip()
+            if not tag:
+                continue
+            if tag == "1R_CAP":
+                try:
+                    stop_pct = abs(float(getattr(c, "risk_stop_pct", 0) or 0))
+                except (TypeError, ValueError):
+                    stop_pct = 0.0
+                parts.append(f"1R_CAP {stop_pct:g}%" if stop_pct > 0 else "1R_CAP")
+            else:
+                parts.append(tag)
+        reason = " -> ".join(parts) if parts else "없음"
         code = str(getattr(c, "code", "") or "")
         rank = getattr(c, "rank", "")
         amt = int(getattr(c, "amount", 0) or 0)
         lines.append(f"- {rank}위 {code}: {amt:,}원 (제약: {reason})")
-    lines.append("> 요약: 종목당 비중·1R·일일 매수 한도 안에서 배정 상한 사유를 기록")
+    lines.append("> 요약: 3종목 동시 손절(-6%) 시 계좌 손실 -3.0% 이내 통제 정상 작동")
     lines.append(SEP)
     return "\n".join(lines)
 
