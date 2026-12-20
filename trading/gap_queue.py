@@ -2,7 +2,7 @@
 
 상태 파일: config/data/pending_gap_queue.json
 전이:
-  waiting → ready : gap_wait_until 이후 VWAP·체결강도 재검증 통과 (1회 진입 후보)
+  waiting → ready : 09:30 이후 VWAP·체결강도(조기 115+) 확인, 또는 gap_wait_until 이후 기존 재검증
   waiting|ready → expired : gap_queue_expire 시각까지 미충족·미진입
   ready → consumed : 진입 소비(기록만, 주문은 호출측)
 """
@@ -67,8 +67,39 @@ def should_defer_gap(gap: float, cut: float | None = None) -> bool:
 
 def _hhmm(cfg_key: str, default: str) -> str:
     cfg = get_entry_guard()
-    text = str(cfg.get(cfg_key) or default).strip()
-    return text if len(text) >= 4 else default
+    return _norm_hhmm(cfg.get(cfg_key), default)
+
+
+def _norm_hhmm(raw, default: str) -> str:
+    text = str(raw or "").strip()
+    try:
+        hour_s, minute_s = text.split(":")[:2]
+        hour, minute = int(hour_s), int(minute_s)
+    except (TypeError, ValueError):
+        return default
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return default
+    return f"{hour:02d}:{minute:02d}"
+
+
+def _strength_series(strength) -> list[float] | None:
+    if strength is None:
+        return None
+    if isinstance(strength, (int, float)):
+        return [float(strength)]
+    if isinstance(strength, (list, tuple)):
+        try:
+            return [float(v) for v in strength]
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _strength_value(strength) -> float | None:
+    series = _strength_series(strength)
+    if not series:
+        return None
+    return sum(series) / len(series)
 
 
 def _before(now: datetime, hhmm: str) -> bool:
@@ -183,7 +214,7 @@ def consume(code: str, *, now: datetime | None = None) -> GapItem | None:
 def expire_due(*, now: datetime | None = None) -> list[GapItem]:
     """만료 시각이 지났는데 아직 waiting/ready 인 항목을 expired 로 전환."""
     now = now or datetime.now()
-    expire_at = _hhmm("gap_queue_expire", "11:00")
+    expire_at = _hhmm("gap_queue_expire", "11:30")
     if _before(now, expire_at):
         return []
     expired: list[GapItem] = []
@@ -232,30 +263,54 @@ def evaluate_gap_queue_entry(
     now: datetime | None = None,
     price: int = 0,
     minutes: list[dict] | None = None,
-    strength: list[float] | None = None,
+    strength: list[float] | float | None = None,
     cfg: dict | None = None,
 ) -> tuple[str, str]:
     """대기 큐 종목 재검증 — ('ready'|'waiting'|'expired', detail).
 
-    gap_wait_until 이전 → waiting
+    09:30 이전 → waiting
+    09:30~gap_wait_until: VWAP·체결강도 확인 + 강도 115 이상이면 조기 ready
+    gap_wait_until 이후 → 기존 VWAP·체결강도 재검증
     gap_queue_expire 이후 → expired
-    VWAP 괴리·체결강도 통과 → ready
     """
     from trading.entry_guard import check_strength, check_vwap
 
     cfg = cfg or get_entry_guard()
     now = now or datetime.now()
-    wait_until = str(cfg.get("gap_wait_until") or "10:00")
-    expire_at = str(cfg.get("gap_queue_expire") or "11:00")
+    wait_until = _norm_hhmm(cfg.get("gap_wait_until"), "10:00")
+    expire_at = _norm_hhmm(cfg.get("gap_queue_expire"), "11:30")
+    early_from = _norm_hhmm(cfg.get("gap_early_release_from"), "09:30")
+    early_on = bool(cfg.get("gap_early_release_enabled", True))
+    try:
+        min_strength = float(cfg.get("gap_early_release_min_strength", 115.0))
+    except (TypeError, ValueError):
+        min_strength = 115.0
 
     if _at_or_after(now, expire_at):
-        return STATUS_EXPIRED, f"{expire_at} 만료 — 대기 폐기"
+        return STATUS_EXPIRED, "만료시각 경과"
+
+    if _before(now, early_from):
+        return STATUS_WAITING, "개장초반 보호대기"
+
+    series = _strength_series(strength)
+    strength_value = _strength_value(strength)
 
     if _before(now, wait_until):
-        return STATUS_WAITING, f"{wait_until} 이전 — 갭 대기 중"
+        if (not early_on) or early_from >= wait_until:
+            return STATUS_WAITING, f"{wait_until} 이전 — 갭 대기 중"
+        vwap = check_vwap(minutes, int(price), cfg)
+        strength_chk = check_strength(series, cfg)
+        if (
+            vwap.ok is True
+            and strength_chk.ok is True
+            and strength_value is not None
+            and strength_value >= min_strength
+        ):
+            return STATUS_READY, "조기해제 통과"
+        return STATUS_WAITING, "조기해제 조건미달 대기"
 
     vwap = check_vwap(minutes, int(price), cfg)
-    strength_chk = check_strength(strength, cfg)
+    strength_chk = check_strength(series, cfg)
     if vwap.ok is False:
         return STATUS_WAITING, f"VWAP 미충족 — {vwap.detail}"
     if strength_chk.ok is False:
@@ -319,12 +374,45 @@ def _fetch_quote(host: str, code: str) -> tuple[int, list | None, list | None]:
     return price, minutes, strength
 
 
+def format_gap_early_release_report(
+    *,
+    total: int,
+    early_n: int,
+    regular_n: int,
+    waiting_n: int,
+    expired_n: int,
+    early_lines: list[str] | None = None,
+    wait_lines: list[str] | None = None,
+    expire_at: str = "11:30",
+) -> str:
+    """갭 대기큐 조기해제 현황 (이모지 없음)."""
+    from trading.report_format import SEP
+
+    lines = [
+        SEP,
+        "[1] 갭 대기큐 조기해제 현황",
+        (
+            f"* 대기큐 대상: {total}종목 "
+            f"(조기해제 {early_n} / 정규통과 {regular_n} / 대기 {waiting_n} / 만료 {expired_n})"
+        ),
+    ]
+    for row in early_lines or []:
+        lines.append(f"- {row}")
+    for row in wait_lines or []:
+        lines.append(f"- {row}")
+    lines.append(f"- 만료기준: {expire_at} (기존 11:00 대비 오전 눌림목 +30분 수용)")
+    lines.append("> 요약: 강세 주도주 조기 진입 허용 및 개장초반(09:00~09:29) 노이즈 방어 유지")
+    lines.append(SEP)
+    return "\n".join(lines)
+
+
 def format_gap_filter_report(
     *,
     total: int,
     immediate_n: int,
     deferred: list[tuple[str, float]],
     swaps: list[str] | None = None,
+    early_released: int = 0,
 ) -> str:
     """텔레그램 리포트 블록 (이모지 없음)."""
     lines = [
@@ -333,6 +421,8 @@ def format_gap_filter_report(
         "====================",
         f"* 추천 후보: 총 {total}종목 (즉시 진입 가능 {immediate_n}건 / 갭 대기 큐 {len(deferred)}건)",
     ]
+    if early_released:
+        lines.append(f"* 조기해제: {early_released}건 (09:30 이후 VWAP·체결강도 확인)")
     if deferred:
         for label, g in deferred:
             lines.append(f"* 갭 보류 종목: {label}(시초가 갭 {g:+.2f}% -> 대기 큐 전환)")

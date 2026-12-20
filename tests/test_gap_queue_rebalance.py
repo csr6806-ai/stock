@@ -144,7 +144,7 @@ class SettingsDefaultsTest(unittest.TestCase):
         from utils.settings import get_entry_guard, get_portfolio_risk
 
         eg = get_entry_guard()
-        self.assertEqual(str(eg.get("gap_queue_expire", "11:00")), "11:00")
+        self.assertEqual(str(eg.get("gap_queue_expire", "11:30")), "11:30")
         risk = get_portfolio_risk()
         self.assertEqual(int(risk.get("rebalance_min_score_diff", 10)), 10)
 

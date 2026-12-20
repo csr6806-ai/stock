@@ -1016,6 +1016,18 @@ def get_market_analysis_params() -> dict:
     return {k: getattr(ma, k) for k in keys if hasattr(ma, k)}
 
 
+def _norm_hhmm(raw, default: str) -> str:
+    text = str(raw or "").strip()
+    try:
+        hour_s, minute_s = text.split(":")[:2]
+        hour, minute = int(hour_s), int(minute_s)
+    except (TypeError, ValueError):
+        return default
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return default
+    return f"{hour:02d}:{minute:02d}"
+
+
 def get_entry_guard() -> dict:
     """공통 진입 필터 기준 (trading/entry_guard.py). settings.json 의 entry_guard 가 기본값을 덮어쓴다."""
     block = _merged_block("entry_guard")
@@ -1071,6 +1083,14 @@ def get_entry_guard() -> dict:
     except (TypeError, ValueError):
         block["plan_rebuild_atr_mult"] = 3.0
     # 재무·시총·250일 위치 · 신용비율 가드
+    block["gap_early_release_enabled"] = bool(block.get("gap_early_release_enabled", True))
+    block["gap_early_release_from"] = _norm_hhmm(block.get("gap_early_release_from"), "09:30")
+    block["gap_queue_expire"] = _norm_hhmm(block.get("gap_queue_expire"), "11:30")
+    block["gap_wait_until"] = _norm_hhmm(block.get("gap_wait_until"), "10:00")
+    try:
+        block["gap_early_release_min_strength"] = float(block.get("gap_early_release_min_strength", 115.0))
+    except (TypeError, ValueError):
+        block["gap_early_release_min_strength"] = 115.0
     block["fundamental_guard_enabled"] = bool(block.get("fundamental_guard_enabled", True))
     block["credit_guard_enabled"] = bool(block.get("credit_guard_enabled", True))
     for key, default in (
