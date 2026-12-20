@@ -68,7 +68,7 @@ def apply_rule_entry_filters(result) -> None:
         return
     eg = get_entry_guard()
     min_rr = float(cfg.get("min_plan_rr", eg.get("min_rr", 1.5)))
-    chase_gap = float(cfg.get("chase_gap_pct", eg.get("gap_pct", 3.0)))
+    chase_gap = _chase_gap_limit(cfg, eg)
     notes = dict(getattr(result, "rule_notes", None) or {})
     n_chase = n_weak = n_plan = 0
     for i in result.ranked:
@@ -155,16 +155,124 @@ _DEMOTE_WEIGHT = (
 )
 
 
-def _soft_demote(ranked: list, notes: dict[str, str]) -> list:
-    def key(i):
-        note = notes.get(i.chart.code, "")
-        pen = 0
-        for token, weight in _DEMOTE_WEIGHT:
-            if token in note:
-                pen = max(pen, weight)
-        return (pen, -i.total, -i.sd.total, -avg_value20(i))
+def _chase_gap_limit(cfg: dict, eg: dict) -> float:
+    return float(cfg.get("chase_gap_pct", eg.get("gap_pct", 4.0)))
 
-    return sorted(ranked, key=key)
+
+def _normalize_regime(label: str) -> str:
+    text = str(label or "").strip().upper()
+    if not text:
+        return ""
+    if "PANIC" in text:
+        return "PANIC"
+    if "BULL" in text:
+        return "BULL"
+    if "BEAR" in text:
+        return "BEAR"
+    if text in ("SIDEWAYS", "NEUTRAL"):
+        return "SIDEWAYS"
+    return text
+
+
+def _result_regime(result) -> str:
+    raw = None
+    if isinstance(result, dict):
+        raw = result.get("regime")
+        regimes = result.get("regimes") or {}
+    else:
+        getter = getattr(result, "get", None)
+        if callable(getter):
+            try:
+                raw = getter("regime")
+            except Exception:
+                raw = None
+        if not raw:
+            raw = getattr(result, "regime", None)
+        regimes = getattr(result, "regimes", None) or {}
+    if raw:
+        return _normalize_regime(str(raw))
+    states = []
+    for status in (regimes or {}).values():
+        states.append(str(getattr(status, "state", "") or "").upper())
+    joined = " ".join(states)
+    if "PANIC" in joined:
+        return "PANIC"
+    if "BULL" in joined:
+        return "BULL"
+    if "BEAR" in joined:
+        return "BEAR"
+    if states:
+        return "SIDEWAYS"
+    return ""
+
+
+def _timing_demote_cap(cfg: dict) -> int:
+    try:
+        cap = int(cfg.get("max_timing_demotes_per_item", 1))
+    except (TypeError, ValueError):
+        cap = 1
+    return cap if cap > 0 else 1
+
+
+def _close_guard_limits(cfg: dict, *, regime: str, score: float) -> tuple[float, float]:
+    tape_min = float(cfg.get("tape_min_strength", 95))
+    base_str = float(cfg.get("tape_close_min_strength", 105.0))
+    base_vwap = float(cfg.get("close_max_vwap_premium_pct", 1.5))
+    try:
+        high_min = float(cfg.get("close_guard_high_score_min", 75.0))
+    except (TypeError, ValueError):
+        high_min = 75.0
+    bull_hi = (regime or "").upper() == "BULL" and float(score) >= high_min
+    if bull_hi:
+        try:
+            relax = float(cfg.get("close_guard_bull_strength_relax", 5.0))
+        except (TypeError, ValueError):
+            relax = 5.0
+        try:
+            bonus = float(cfg.get("close_guard_bull_vwap_bonus_pct", 0.5))
+        except (TypeError, ValueError):
+            bonus = 0.5
+        return max(tape_min, base_str - relax), base_vwap + bonus
+    return max(tape_min, base_str), base_vwap
+
+
+def _note_penalty(note: str) -> int:
+    pen = 0
+    for token, weight in _DEMOTE_WEIGHT:
+        if token in (note or ""):
+            pen = max(pen, weight)
+    return pen
+
+
+def _soft_demote(ranked: list, notes: dict[str, str], result=None) -> list:
+    frozen = getattr(result, "_timing_frozen_notes", None) if result is not None else None
+    counts = getattr(result, "_timing_demote_count", None) if result is not None else None
+    cap = getattr(result, "_timing_demote_cap", None) if result is not None else None
+    last = getattr(result, "_timing_last_notes", None) if result is not None else None
+    timing = isinstance(frozen, dict) and isinstance(counts, dict) and bool(cap)
+    baseline = last if isinstance(last, dict) else {}
+
+    def key(i):
+        code = i.chart.code
+        note = notes.get(code, "")
+        if timing and code in frozen:
+            note = frozen[code]
+        return (_note_penalty(note), -i.total, -i.sd.total, -avg_value20(i))
+
+    ranked = sorted(ranked, key=key)
+    if timing:
+        for i in ranked:
+            code = i.chart.code
+            note = notes.get(code, "")
+            if code in frozen or note == baseline.get(code, ""):
+                continue
+            if _note_penalty(note) <= 0:
+                continue
+            counts[code] = int(counts.get(code, 0)) + 1
+            if counts[code] >= int(cap):
+                frozen[code] = note
+        result._timing_last_notes = dict(notes)
+    return ranked
 
 
 def _append_note(notes: dict[str, str], code: str, tag: str) -> None:
@@ -206,9 +314,9 @@ def apply_live_entry_check(result, host: str | None = None) -> None:
     eg = get_entry_guard()
     prem_cap = float(eg.get("plan_max_premium_pct", 2.0))
     max_chg = float(eg.get("max_change_pct", 8.0))
-    chase_gap = float(cfg.get("chase_gap_pct", eg.get("gap_pct", 4.0)))
+    chase_gap = _chase_gap_limit(cfg, eg)
     target_pass = max(1, int(cfg.get("live_check_top_n", 5)))
-    max_scan = max(target_pass, int(cfg.get("live_check_max_scan", 12)))
+    max_scan = max(target_pass, int(cfg.get("live_check_max_scan", 16)))
     from utils.settings import get_auto_buy_settings
 
     min_score = get_auto_buy_settings()["min_score"]
@@ -406,7 +514,7 @@ def apply_session_act_gate(result, *, now: datetime | None = None) -> None:
     bit = f"세션:{phase}" + (f" {n}건" if n else "")
     result.rule_summary = f"{prev} · {bit}".strip(" ·") if prev else bit
     if n:
-        result.ranked = _soft_demote(result.ranked, notes)
+        result.ranked = _soft_demote(result.ranked, notes, result)
 
 
 def apply_signal_freshness(result, *, now: datetime | None = None) -> None:
@@ -446,7 +554,7 @@ def apply_signal_freshness(result, *, now: datetime | None = None) -> None:
     result.rule_summary = f"{prev} · {bit}".strip(" ·") if prev else bit
 
 
-def apply_tape_confirm(result, *, market_open: bool | None = None) -> None:
+def apply_tape_confirm(result, *, market_open: bool | None = None, regime: str | None = None) -> None:
     """R13: buy_ok에 유동성 pace·체결강도·스프레드 게이트 (추가 TR 없음).
 
     장중(`market_open`)이고 `tape_fail_closed_intraday`이면 liquidity 미확인 시
@@ -466,9 +574,8 @@ def apply_tape_confirm(result, *, market_open: bool | None = None) -> None:
     min_pace = float(eg.get("min_value_pace", 0.5))
     min_str = float(cfg.get("tape_min_strength", 95))
     phase = session_act_phase()
-    if phase == "close_guard":
-        close_str = float(cfg.get("tape_close_min_strength", 105.0))
-        min_str = max(min_str, close_str)
+    regime_label = _normalize_regime(regime) if regime is not None else _result_regime(result)
+    base_min_str = min_str
     max_spread = int(eg.get("max_spread_ticks", 3))
     min_score = get_auto_buy_settings()["min_score"]
     notes = dict(getattr(result, "rule_notes", None) or {})
@@ -499,6 +606,10 @@ def apply_tape_confirm(result, *, market_open: bool | None = None) -> None:
         pace = getattr(liq, "pace", None)
         strength = getattr(liq, "strength", None)
         spread = getattr(liq, "spread_ticks", None)
+        min_str = base_min_str
+        if phase == "close_guard":
+            close_str, _vwap = _close_guard_limits(cfg, regime=regime_label, score=float(i.total))
+            min_str = max(base_min_str, close_str)
         if pace is not None and float(pace) < min_pace:
             tags.append(f"TAPE_WAIT(pace={float(pace):.2f}<{min_pace:g})")
         if strength is not None and float(strength) < min_str:
@@ -527,7 +638,7 @@ def apply_tape_confirm(result, *, market_open: bool | None = None) -> None:
     result.rule_notes = notes
     result.close_tightened_demotes = int(getattr(result, "close_tightened_demotes", 0) or 0) + n_close_tight
     if n_wait or n_nodata:
-        result.ranked = _soft_demote(result.ranked, notes)
+        result.ranked = _soft_demote(result.ranked, notes, result)
     bits = []
     if n_wait:
         bits.append(f"TAPE대기 {n_wait}")
@@ -538,7 +649,8 @@ def apply_tape_confirm(result, *, market_open: bool | None = None) -> None:
     if n_skip:
         bits.append(f"TAPE스킵 {n_skip}")
     if phase == "close_guard":
-        bits.append(f"마감체결≥{min_str:g}")
+        close_floor, _vwap = _close_guard_limits(cfg, regime="", score=0.0)
+        bits.append(f"마감체결≥{close_floor:g}")
     if bits:
         prev = result.rule_summary or ""
         bit = " · ".join(bits)
@@ -582,7 +694,7 @@ def _vwap_of(item) -> float:
     return 0.0
 
 
-def apply_entry_zone_gate(result, *, market_open: bool | None = None) -> None:
+def apply_entry_zone_gate(result, *, market_open: bool | None = None, regime: str | None = None) -> None:
     """R14: live/close ↔ plan.entry 근접만 buy_ok 유지.
 
     장중이고 `entry_zone_require_live_intraday`이면 live_quotes 없이
@@ -603,6 +715,7 @@ def apply_entry_zone_gate(result, *, market_open: bool | None = None) -> None:
     below = float(cfg.get("entry_zone_below_pct", 3.0))
     above = float(eg.get("plan_max_premium_pct", 2.0))
     phase = session_act_phase()
+    regime_label = _normalize_regime(regime) if regime is not None else _result_regime(result)
     try:
         close_vwap_cap = max(0.0, float(cfg.get("close_max_vwap_premium_pct", 1.5)))
     except (TypeError, ValueError):
@@ -641,6 +754,8 @@ def apply_entry_zone_gate(result, *, market_open: bool | None = None) -> None:
         # 마감 가드: VWAP 대비 추격 제한 (vwap/price≤0 이면 스킵 — ZeroDivision 방지)
         if phase == "close_guard":
             vwap = _vwap_of(i)
+            _eff_str, eff_vwap = _close_guard_limits(cfg, regime=regime_label, score=float(i.total))
+            close_vwap_cap = max(0.0, eff_vwap)
             if vwap > 0 and px > 0:
                 vwap_prem = (px / vwap - 1.0) * 100.0
                 if vwap_prem > close_vwap_cap + 1e-9:
@@ -671,7 +786,7 @@ def apply_entry_zone_gate(result, *, market_open: bool | None = None) -> None:
     if n_vwap:
         result.close_tightened_demotes = int(getattr(result, "close_tightened_demotes", 0) or 0) + n_vwap
     if n_dip or n_high or n_stop or n_nolive or n_vwap:
-        result.ranked = _soft_demote(result.ranked, notes)
+        result.ranked = _soft_demote(result.ranked, notes, result)
     bits = []
     if n_zone:
         bits.append(f"진입밴드 {n_zone}")
@@ -699,7 +814,7 @@ def format_backfill_close_guard_summary(result) -> str:
     passed = int(getattr(result, "live_passed", 0) or 0)
     cfg = get_recmtotal_settings()
     target = int(cfg.get("live_check_top_n", 5))
-    max_scan = int(cfg.get("live_check_max_scan", 12))
+    max_scan = int(cfg.get("live_check_max_scan", 16))
     close_demotes = int(getattr(result, "close_tightened_demotes", 0) or 0)
     notes = getattr(result, "rule_notes", None) or {}
     reason_counts: dict[str, int] = {}
@@ -745,7 +860,7 @@ def _sector_name(item) -> str:
     return str(name).strip() if name else "미분류"
 
 
-def apply_sector_crowd(result) -> None:
+def apply_sector_crowd(result, *, regime: str | None = None) -> None:
     """R15: 섹터당 buy_ok 상한 · 초과분 observe."""
     from utils.settings import get_auto_buy_settings
 
@@ -753,6 +868,13 @@ def apply_sector_crowd(result) -> None:
     if not cfg.get("sector_crowd_gate", True):
         return
     keep_n = max(1, int(cfg.get("crowd_keep_n", 2)))
+    regime_label = _normalize_regime(regime) if regime is not None else _result_regime(result)
+    if regime_label == "BULL":
+        try:
+            keep_bull = int(cfg.get("crowd_keep_n_bull", 3))
+        except (TypeError, ValueError):
+            keep_bull = 3
+        keep_n = max(keep_n, keep_bull)
     min_score = get_auto_buy_settings()["min_score"]
     groups: dict[str, list] = {}
     for i in result.ranked:
@@ -782,7 +904,7 @@ def apply_sector_crowd(result) -> None:
             n += 1
     result.rule_notes = notes
     if n:
-        result.ranked = _soft_demote(result.ranked, notes)
+        result.ranked = _soft_demote(result.ranked, notes, result)
         prev = result.rule_summary or ""
         bit = f"섹터과밀 demote {n}"
         result.rule_summary = f"{prev} · {bit}".strip(" ·") if prev else bit
@@ -802,10 +924,16 @@ def apply_recmtotal_rules(result) -> None:
 
 def apply_recmtotal_timing_rules(result, host: str | None = None, *, now: datetime | None = None) -> None:
     """Gemini enrich 이후 타이밍 패스 (R12→R13→R14→R11→R15→R10)."""
+    cfg = get_recmtotal_settings()
+    result._timing_demote_cap = _timing_demote_cap(cfg)
+    result._timing_demote_count = {}
+    result._timing_frozen_notes = {}
+    result._timing_last_notes = dict(getattr(result, "rule_notes", None) or {})
     try:
         apply_live_entry_check(result, host=host)
     except Exception as exc:
         print(f"{LOG} live: {exc}", flush=True)
+    result._timing_last_notes = dict(getattr(result, "rule_notes", None) or {})
     try:
         apply_tape_confirm(result)
     except Exception as exc:
