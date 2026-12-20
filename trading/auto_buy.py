@@ -149,6 +149,10 @@ class BuyCandidate:
     cap_reason: str = ""  # 배정액을 줄인 상한 체인 (ROOM_20PCT>1R_CAP 등)
     requested_alloc: int = 0  # 상한 적용 전 요청 배정
     daily_cap_trimmed: bool = False  # 일일 매수 한도 잔여로 배정을 줄임
+    cond_strategy_key: str = "default"  # 단타/스윙/역매공파/default
+    cond_max_amount_krw: int | None = None  # 전략별 종목당 누적 상한
+    cond_room_krw: int | None = None  # 보유+예정 차감 후 잔여 한도
+    cond_adv_cap_krw: int | None = None  # 거래대금 대비 유동성 캡
 
     @property
     def ordered(self) -> bool:
@@ -250,6 +254,7 @@ class AutoBuyResult:
     vi_guard_report: str = ""  # 장중 VI 변동성 안전장치 요약
     compound_soften_summary: str = ""  # 복합감액·재배분 요약
     sizing_cap_summary: str = ""  # 배정 상한 사유 요약
+    condition_amount_cap_report: str = ""  # 조건식 전략별 금액 상한 요약
     max_deposit_mode: bool = False  # 예산≈예수금 최대예수금 모드
     budget_fit_note: str = ""  # 예수금 하향 조정 안내
 
@@ -435,6 +440,129 @@ def _note_cap(candidate: BuyCandidate, before_amt: int, after_amt: int, tag: str
         return
     prev = str(getattr(candidate, "cap_reason", "") or "")
     candidate.cap_reason = f"{prev}>{tag}" if prev else tag
+
+
+def _holding_value_krw(portfolio, code: str) -> int:
+    """기존 보유 평가액. holding_value 가 있으면 재사용, 없으면 평가·수량×단가 폴백."""
+    if portfolio is None:
+        return 0
+    getter = getattr(portfolio, "holding_value", None)
+    if callable(getter):
+        try:
+            return max(0, int(getter(code) or 0))
+        except Exception:
+            pass
+    try:
+        pos = portfolio.position(code)
+    except Exception:
+        pos = None
+    return position_notional_krw(pos)
+
+
+def _pending_value_krw(placed: list[tuple[str, int]], code: str) -> int:
+    total = 0
+    for item_code, amount in placed or []:
+        if str(item_code) == str(code):
+            try:
+                total += max(0, int(amount or 0))
+            except (TypeError, ValueError):
+                continue
+    return total
+
+
+def _group_codes(cands: list[BuyCandidate], strategy_key: str) -> set[str]:
+    key = str(strategy_key or "default")
+    return {str(c.code) for c in cands if str(getattr(c, "cond_strategy_key", "") or "") == key}
+
+
+def _group_held_krw(portfolio, cands: list[BuyCandidate], strategy_key: str) -> int:
+    return sum(_holding_value_krw(portfolio, code) for code in _group_codes(cands, strategy_key))
+
+
+def _group_pending_krw(placed: list[tuple[str, int]], cands: list[BuyCandidate], strategy_key: str) -> int:
+    codes = _group_codes(cands, strategy_key)
+    total = 0
+    for item_code, amount in placed or []:
+        if str(item_code) in codes:
+            try:
+                total += max(0, int(amount or 0))
+            except (TypeError, ValueError):
+                continue
+    return total
+
+
+def _bind_condition_amount_caps(
+    c: BuyCandidate,
+    share: int,
+    room: int,
+    *,
+    portfolio,
+    placed: list[tuple[str, int]],
+    cands: list[BuyCandidate],
+    min_order: int,
+    cond_cfg: dict,
+) -> tuple[int, int, str]:
+    """Step 1.5: COND_CAP → ADV_CAP → GROUP_CAP. returns (share, room, skip_reason)."""
+    from trading.condition_strategy import (
+        avg_value_to_krw,
+        calc_remaining_cond_cap,
+        check_group_exposure_cap,
+        format_manwon,
+        resolve_liquidity_cap_krw,
+        resolve_min_order_override_krw,
+    )
+
+    share_i = int(share)
+    room_i = int(room)
+    if room_i < share_i and "ROOM_20PCT" not in str(c.cap_reason or ""):
+        _note_cap(c, share_i, room_i, "ROOM_20PCT")
+    working = min(share_i, room_i)
+    held = _holding_value_krw(portfolio, c.code)
+    pending = _pending_value_krw(placed, c.code)
+    c.holding_krw = c.holding_krw or held
+    override = resolve_min_order_override_krw(c.cond_strategy_key, cond_cfg)
+    floor = int(override) if override is not None else int(min_order)
+    unit = max(1, int(c.unit or 0) or 1)
+
+    cond_room = calc_remaining_cond_cap(c.cond_max_amount_krw, held, pending)
+    c.cond_room_krw = cond_room
+    if cond_room is not None:
+        if cond_room < floor or cond_room < unit:
+            used = held + pending
+            reason = (
+                f"{c.cond_strategy_key} 전략 최대 금액 {format_manwon(c.cond_max_amount_krw)} 도달 "
+                f"(보유+예정 {format_manwon(used)}, 잔여 {format_manwon(cond_room)})"
+            )
+            return working, room, reason
+        if working > cond_room:
+            _note_cap(c, working, cond_room, f"COND_CAP_{c.cond_strategy_key}")
+            working = cond_room
+
+    adv_krw = avg_value_to_krw(getattr(c, "avg_value", None))
+    adv_cap = resolve_liquidity_cap_krw(adv_krw, c.cond_strategy_key, cond_cfg)
+    c.cond_adv_cap_krw = adv_cap
+    if adv_cap is not None and working > adv_cap:
+        _note_cap(c, working, adv_cap, f"ADV_CAP_{c.cond_strategy_key}")
+        working = adv_cap
+
+    group_held = _group_held_krw(portfolio, cands, c.cond_strategy_key)
+    group_pending = _group_pending_krw(placed, cands, c.cond_strategy_key)
+    group_after, group_hit = check_group_exposure_cap(
+        c.cond_strategy_key, working, group_held, group_pending, cond_cfg
+    )
+    if group_hit:
+        if group_after < floor or group_after < unit:
+            reason = (
+                f"{c.cond_strategy_key} 전략군 최대 금액 도달 "
+                f"(전략군 보유+예정 {format_manwon(group_held + group_pending)}, "
+                f"잔여 {format_manwon(group_after)})"
+            )
+            return working, room, reason
+        _note_cap(c, working, group_after, f"GROUP_CAP_{c.cond_strategy_key}")
+        working = group_after
+
+    # share 를 줄여도 room 은 계좌 비중 여력 그대로 두고, 이후 min(share, room) 이 실효 상한이 된다.
+    return working, room, ""
 
 
 def _daily_buy_remaining(portfolio) -> tuple[int | None, float | None]:
@@ -915,6 +1043,36 @@ async def cascade_orders(
     daily_left, _daily_pct = _daily_buy_remaining(portfolio)
     placed: list[tuple[str, int]] = []  # 이번 실행에서 접수했지만 잔고에 아직 없는 주문 (섹터·주식 비중 누적용)
     sent = 0
+    try:
+        from trading.condition_strategy import (
+            load_condition_names_file,
+            load_condition_strategy_cfg,
+            resolve_amount_cap_krw,
+            resolve_first_tranche_ratio,
+            resolve_min_order_override_krw,
+        )
+        from utils.settings import get_condition_strategy_settings
+
+        cond_cfg = load_condition_strategy_cfg(get_condition_strategy_settings())
+        names_map = load_condition_names_file()
+    except Exception:
+        cond_cfg = {}
+        names_map = {}
+        resolve_amount_cap_krw = None  # type: ignore[assignment]
+        resolve_first_tranche_ratio = None  # type: ignore[assignment]
+        resolve_min_order_override_krw = None  # type: ignore[assignment]
+    if resolve_amount_cap_krw is not None:
+        for cand in cands:
+            try:
+                cap_krw, strategy_key, _tag = resolve_amount_cap_krw(
+                    list(getattr(cand, "cond_seqs", None) or []),
+                    names_map=names_map,
+                    cfg=cond_cfg,
+                )
+            except Exception:
+                cap_krw, strategy_key = None, "default"
+            cand.cond_strategy_key = strategy_key or "default"
+            cand.cond_max_amount_krw = cap_krw
     for c in cands:
         if c.skip:
             continue
@@ -950,10 +1108,26 @@ async def cascade_orders(
                 note = f"고확신재배분 {share:,}→{boost_share:,}원"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
                 share = boost_share
+        # Step 1.5: 조건식 누적 상한 · 유동성 캡 · 전략군 총노출 (strict_min, 기존 ROOM 과 함께 min)
+        share, room, cond_skip = _bind_condition_amount_caps(
+            c,
+            share,
+            room,
+            portfolio=portfolio,
+            placed=placed,
+            cands=cands,
+            min_order=min_order,
+            cond_cfg=cond_cfg,
+        )
+        if cond_skip:
+            c.skip = cond_skip
+            c.qty = 0
+            continue
         fresh_cap = min(share, room)
         if c.step == 0 or c.target_budget <= 0:
             c.target_budget = fresh_cap
             if max_dep and c.step == 0:
+                # 최대예수금 모드가 전략별 1차 비율보다 우선 — 예수금 전액 배치 규칙을 유지
                 tranche, md_ratio = max_deposit_first_tranche(c.target_budget, buy_cfg)
                 c.max_deposit_full = md_ratio >= 1.0 - 1e-12
                 if c.max_deposit_full:
@@ -964,9 +1138,30 @@ async def cascade_orders(
                 )
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             else:
-                tranche = tranche_amount(c.target_budget, 0)
-                if tranche < share:
-                    _note_cap(c, share, tranche, "TRANCHE_1_3")
+                strat_ratio = (
+                    resolve_first_tranche_ratio(c.cond_strategy_key, cond_cfg)
+                    if resolve_first_tranche_ratio is not None
+                    else None
+                )
+                if strat_ratio is not None:
+                    tranche = (
+                        int(c.target_budget)
+                        if strat_ratio >= 1.0 - 1e-12
+                        else int(c.target_budget * strat_ratio)
+                    )
+                    if strat_ratio >= 1.0 - 1e-12:
+                        c.buy_to_step = MAX_STEP
+                    note = f"전략1차 {c.cond_strategy_key} {strat_ratio:.0%} {tranche:,}원"
+                    c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+                    default_tranche = tranche_amount(c.target_budget, 0)
+                    if tranche < default_tranche:
+                        _note_cap(c, default_tranche, tranche, "TRANCHE_1_3")
+                    elif tranche < share:
+                        _note_cap(c, share, tranche, "TRANCHE_1_3")
+                else:
+                    tranche = tranche_amount(c.target_budget, 0)
+                    if tranche < share:
+                        _note_cap(c, share, tranche, "TRANCHE_1_3")
         elif c.step >= MAX_STEP:
             # 소액 보유 연장 회차(4~7): 기본 3분할 1회분 금액으로 추가 매수
             unit = (
@@ -996,9 +1191,22 @@ async def cascade_orders(
                     f"(타겟 {new_target:,}원 · 기집행 약 {prev * c.step // MAX_STEP:,}원)"
                 )
                 continue
+            # 전략 1차 비율이 1/3 과 다르면 이후 회차는 실보유 대비 잔여 타겟을 넘지 않게 맞춘다
+            if (
+                resolve_first_tranche_ratio is not None
+                and resolve_first_tranche_ratio(c.cond_strategy_key, cond_cfg) is not None
+            ):
+                held_now = int(c.holding_krw or 0) or _holding_value_krw(portfolio, c.code)
+                remain_tgt = max(0, int(c.target_budget) - held_now)
+                if tranche > remain_tgt:
+                    tranche = remain_tgt
         else:
             tranche = tranche_amount(c.target_budget, c.step)
         alloc = min(tranche, share, room)
+        if c.cond_room_krw is not None:
+            alloc = min(alloc, int(c.cond_room_krw))
+        if c.cond_adv_cap_krw is not None:
+            alloc = min(alloc, int(c.cond_adv_cap_krw))
         c.capped = room < min(tranche, share)
         decision = risk.evaluate_buy(portfolio, c.code, alloc, markets=markets, pending=placed, name=c.name)
         if decision.rejected:
@@ -1173,7 +1381,12 @@ async def cascade_orders(
             c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             alloc = trimmed
         c.qty = max_affordable_qty(alloc, c.unit)
-        if min_order > 0 and alloc < min_order and c.qty < 1:
+        strat_min = min_order
+        if resolve_min_order_override_krw is not None:
+            override_min = resolve_min_order_override_krw(c.cond_strategy_key, cond_cfg)
+            if override_min is not None:
+                strat_min = int(override_min)
+        if strat_min > 0 and alloc < strat_min and c.qty < 1:
             c.skip = "최소주문금액 미달"
             c.qty = 0
             continue
@@ -1410,6 +1623,9 @@ def _buy_from_total(
     result.sizing_cap_summary = format_sizing_cap_summary(
         result.ranked, result.budget, portfolio
     )
+    result.condition_amount_cap_report = format_condition_amount_cap_report(
+        result.ranked, fitted, portfolio, cfg
+    )
     prepare_panic_pending(result, cfg["limit_ticks"], label)
 
 
@@ -1519,7 +1735,103 @@ def format_risk_sizing_report(
             f"배정 {c.risk_alloc_before:,}원에서 {c.risk_alloc_after:,}원으로 축소"
         )
     lines.append("> 요약: 고변동성 종목 1R 상한 제어로 계좌 일일 손실 편중 방지")
+    capped_cond = [c for c in candidates if getattr(c, "cond_max_amount_krw", None)]
+    if capped_cond:
+        sample = capped_cond[0]
+        lines.append(
+            f"* 전략상한 참고: {sample.name}({sample.code}) "
+            f"[{sample.cond_strategy_key}] 설정상한 {int(sample.cond_max_amount_krw):,}원"
+            + (f" / 구속: {sample.cap_reason}" if sample.cap_reason else "")
+        )
     lines.append(SEP)
+    return "\n".join(lines)
+
+
+def format_condition_amount_cap_report(
+    candidates: list[BuyCandidate],
+    budget: int = 0,
+    portfolio=None,
+    cfg: dict | None = None,
+) -> str:
+    """전략별 매수 금액 상한 적용 내역 (이모지 없음)."""
+    from trading.condition_strategy import format_manwon, load_condition_strategy_cfg
+    from trading.report_format import SEP
+    from utils.settings import get_condition_strategy_settings
+
+    try:
+        cond_cfg = load_condition_strategy_cfg(get_condition_strategy_settings())
+    except Exception:
+        cond_cfg = load_condition_strategy_cfg({})
+    if cfg and isinstance(cfg.get("condition_strategy"), dict):
+        cond_cfg = load_condition_strategy_cfg({**cond_cfg, **cfg["condition_strategy"]})
+    if not bool(cond_cfg.get("amount_caps_enabled", True)):
+        return ""
+    rows = [
+        c
+        for c in (candidates or [])
+        if getattr(c, "cond_strategy_key", "default") not in ("", "default")
+        or getattr(c, "cond_max_amount_krw", None)
+        or (getattr(c, "cap_reason", "") or "").find("COND_CAP_") >= 0
+        or (getattr(c, "cap_reason", "") or "").find("ADV_CAP_") >= 0
+        or (getattr(c, "cap_reason", "") or "").find("GROUP_CAP_") >= 0
+        or ("전략 최대 금액" in str(getattr(c, "skip", "") or ""))
+    ]
+    if not rows:
+        return ""
+    caps = cond_cfg.get("amount_caps_krw") if isinstance(cond_cfg.get("amount_caps_krw"), dict) else {}
+    mode = str(cond_cfg.get("amount_cap_mode") or "strict_min")
+    weight_cap = int(getattr(portfolio, "weight_cap", 0) or 0) if portfolio is not None else 0
+    assets = int(getattr(portfolio, "total_assets", 0) or 0) if portfolio is not None else 0
+    lines = [
+        SEP,
+        "[1] 전략별 매수 금액 상한 적용 내역",
+        SEP,
+        f"* 상한 모드: {mode} (기존 비중/1R/일일한도 안전망 유지)",
+        (
+            "* 전략별 기준: "
+            f"단타 {format_manwon(caps.get('단타'))} / "
+            f"스윙 {format_manwon(caps.get('스윙'))} / "
+            f"역매공파 {format_manwon(caps.get('역매공파'))}"
+        ),
+        "* 종목별 배정 요약:",
+    ]
+    if assets > 0 and weight_cap > 0:
+        lines.append(
+            f"* 계좌 비중 실효: 자산 {assets:,}원 기준 비중 {MAX_WEIGHT_PCT}%={format_manwon(weight_cap)}"
+        )
+    for c in rows[:15]:
+        key = getattr(c, "cond_strategy_key", "default") or "default"
+        cap_txt = format_manwon(getattr(c, "cond_max_amount_krw", None))
+        held = int(getattr(c, "holding_krw", 0) or 0)
+        reason = str(getattr(c, "cap_reason", "") or "")
+        effective = None
+        if weight_cap > 0 and getattr(c, "cond_max_amount_krw", None):
+            effective = min(int(c.cond_max_amount_krw), weight_cap)
+        if c.skip and ("전략 최대 금액" in c.skip or "전략군 최대 금액" in c.skip):
+            room = getattr(c, "cond_room_krw", None)
+            used = held
+            lines.append(
+                f"  - {c.name}({c.code}) [{key}]: 스킵 "
+                f"(설정상한 {cap_txt} / 보유+예정 {format_manwon(used)} / "
+                f"잔여 {format_manwon(room)})"
+            )
+            continue
+        amt = int(getattr(c, "amount", 0) or 0) if getattr(c, "ordered", False) else int(
+            getattr(c, "risk_alloc_after", 0) or getattr(c, "requested_alloc", 0) or 0
+        )
+        bits = [f"설정상한 {cap_txt}"]
+        if held > 0:
+            bits.append(f"기존보유 {format_manwon(held)}")
+        if effective is not None and weight_cap > 0 and int(c.cond_max_amount_krw or 0) > weight_cap:
+            bits.append(f"실효상한 {format_manwon(effective)}")
+        if reason:
+            bits.append(f"구속: {reason}")
+        lines.append(
+            f"  - {c.name}({c.code}) [{key}]: 배정 {format_manwon(amt)} ({' / '.join(bits)})"
+        )
+    lines.append("> 요약: 전략별 누적 한도 및 유동성 캡 정상 적용 (잔여 예산 다음 순위 이월)")
+    lines.append(SEP)
+    _ = budget
     return "\n".join(lines)
 
 
@@ -1554,7 +1866,7 @@ def skip_bucket(skip: str) -> str:
         return "패닉"
     if "VI" in s or "ka10054" in s or "안전장치" in s:
         return "안전장치·VI"
-    if "잔액" in s or "배정" in s or "비중" in s or "한도" in s:
+    if "잔액" in s or "배정" in s or "비중" in s or "한도" in s or "전략 최대" in s or "전략군 최대" in s:
         return "예산·비중"
     if "현재가" in s or "조회" in s:
         return "시세"
@@ -1845,6 +2157,26 @@ def _holding_lines(c: BuyCandidate) -> list[str]:
     return lines
 
 
+def _cond_cap_report_line(c: BuyCandidate) -> str:
+    """전략 설정상한 vs 실효 구속 1줄. 해당 없으면 빈 문자열."""
+    from trading.condition_strategy import format_manwon
+
+    cap = getattr(c, "cond_max_amount_krw", None)
+    key = str(getattr(c, "cond_strategy_key", "") or "default")
+    if cap is None and key in ("", "default"):
+        return ""
+    reason = str(getattr(c, "cap_reason", "") or "")
+    room = getattr(c, "cond_room_krw", None)
+    bits = [f"설정상한 {format_manwon(cap)}"]
+    if room is not None:
+        bits.append(f"잔여한도 {format_manwon(room)}")
+    if reason:
+        bits.append(f"구속: {reason}")
+        if "ROOM_20PCT" in reason and cap is not None:
+            bits.append("계좌 비중 한도가 전략 설정상한보다 먼저 구속될 수 있음")
+    return f"* 전략상한[{key}]: {' / '.join(bits)}"
+
+
 def _rank_lines(c: BuyCandidate) -> list[str]:
     from trading.report_format import SEP
 
@@ -1902,6 +2234,9 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
             lines.append(f"* 섹터: {c.sector.line}")
         if c.news:
             lines.append(f"* 뉴스: {news_line(c.news)}")
+        cap_line = _cond_cap_report_line(c)
+        if cap_line:
+            lines.append(cap_line)
         if c.note:
             lines.append(f"* 비고: {c.note}")
         return lines
@@ -1944,6 +2279,9 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
         f"* 점수: {_score_formula(c)}",
         f"* 미주문: {c.skip or '미주문'}",
     ]
+    cap_line = _cond_cap_report_line(c)
+    if cap_line:
+        lines.append(cap_line)
     if c.note and "손익비" in c.note:
         lines.append(c.note)
     return lines
@@ -2044,6 +2382,11 @@ def format_report(result: AutoBuyResult) -> str:
         lines += ["", result.compound_soften_summary]
     if result.sizing_cap_summary:
         lines += ["", result.sizing_cap_summary]
+    cap_report = result.condition_amount_cap_report or format_condition_amount_cap_report(
+        result.ranked, result.budget, result.portfolio
+    )
+    if cap_report:
+        lines += ["", cap_report]
     anti = format_anti_overfilter_summary(result.ranked)
     if anti:
         lines += ["", anti]

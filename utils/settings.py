@@ -593,6 +593,28 @@ def get_auto_buy_settings() -> dict:
     }
 
 
+def _deep_merge_dict(base: dict, overlay: dict) -> dict:
+    """중첩 dict 는 키 단위로 병합하고, 그 외 값은 overlay 가 덮어쓴다."""
+    out = dict(base or {})
+    for key, value in (overlay or {}).items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _deep_merge_dict(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
+def get_condition_strategy_settings() -> dict:
+    """조건식 전략 금액 상한. settings.json 이 없어도 settings-default 기본값으로 폴백."""
+    defaults = load_json(DEFAULT_FILE).get("condition_strategy", {})
+    if not isinstance(defaults, dict):
+        defaults = {}
+    current = load_settings().get("condition_strategy", {})
+    if not isinstance(current, dict):
+        current = {}
+    return _deep_merge_dict(defaults, current)
+
+
 def set_auto_buy_min_score(score: int) -> int:
     """auto buy 종합 점수 매수 하한 (0~100). settings.json 에 저장."""
     value = int(score)
