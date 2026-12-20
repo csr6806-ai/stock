@@ -634,7 +634,11 @@
     "recmtotal_max": 15,
     "enforce_entry_guard": true,
     "enforce_portfolio_risk": true,
-    "guard_fail_closed": true
+    "guard_fail_closed": true,
+    "kis_max_order_drift_pct": 1.5,
+    "kis_risk_sizing_enabled": true,
+    "kis_min_order_amount_krw": 100000,
+    "kis_skip_audit_enabled": true
   },
   "condition_strategy": {
     "amount_caps_enabled": true,
