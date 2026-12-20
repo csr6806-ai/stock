@@ -118,7 +118,8 @@ class EvaluateFollowupActionTest(unittest.TestCase):
         self.assertEqual(r.action, "HOLD_DATA_MISSING")
 
     def test_hold_data_missing_fail_closed_no_vwap(self) -> None:
-        r = _eval(vwap_price=None)
+        cfg = {**_CFG, "followup_vwap_optional_on_miss": False}
+        r = _eval(vwap_price=None, cfg=cfg)
         self.assertEqual(r.action, "HOLD_DATA_MISSING")
 
     def test_fail_open_skips_missing_subchecks(self) -> None:

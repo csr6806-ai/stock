@@ -15,6 +15,8 @@ _GUARDS = {
     "max_spread_ticks": 3,
     "allow_market_fallback": True,
     "max_followup_steps": 10,
+    "followup_rest_on_max_chase": False,
+    "followup_max_age_sec": 300,
 }
 
 
@@ -124,7 +126,9 @@ class RunJobChaseAbortTest(unittest.TestCase):
             bf, "_place_limit"
         ) as lim, mock.patch.object(
             bf, "_notify"
-        ) as notify:
+        ) as notify, mock.patch.object(
+            bf, "_followup_regime", return_value=None
+        ):
             bf._run_job(job)
         cancel.assert_called()
         mkt.assert_not_called()

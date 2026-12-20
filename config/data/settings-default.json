@@ -39,7 +39,15 @@
     "followup_max_spread_ticks": 3,
     "followup_vwap_max_premium_pct": 2.5,
     "followup_check_vi": true,
-    "followup_fail_closed": true
+    "followup_fail_closed": true,
+    "followup_snapshot_retry_count": 1,
+    "followup_snapshot_cache_ttl_sec": 45,
+    "followup_high_score_min": 75.0,
+    "followup_bull_chase_bonus_pct": 0.4,
+    "followup_max_chase_hard_cap_pct": 2.0,
+    "followup_bull_vwap_bonus_pct": 0.5,
+    "followup_rest_on_max_chase": true,
+    "followup_vwap_optional_on_miss": true
   },
   "sell_followup": {
     "enabled": true,
