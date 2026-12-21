@@ -31,7 +31,6 @@ from trading.sector_analyzer import FAKE_PTS, MEGA_PTS, NORMAL_PTS
 from trading.smart_score import NEUTRAL_MIN, POSITIVE_MIN, SmartScore, calculate_smart_score
 from trading.stock_recommender import StockScore, evaluate_stock
 from trading.total_score import (
-    BUY_CUTOFF,
     CORE_GUARD,
     TotalScoreBreakdown,
     calculate_total_score,
@@ -514,7 +513,7 @@ def total_blocks(result: TotalResult, top_n: int = DEFAULT_TOP_N) -> list[str]:
             f"종합 = {weights_text(spaced=True)}"
             f" (시황·섹터 0~100 정규화 · 본점<{CORE_GUARD} 섹터½ Guard"
             f" · Mega{MEGA_PTS:+d}/Normal{NORMAL_PTS:+d}/Fake{FAKE_PTS:+d}"
-            f" · Panic {market_analyzer.PANIC_TOTAL_CAP} · 매수컷 {BUY_CUTOFF}"
+            f" · Panic {market_analyzer.PANIC_TOTAL_CAP} · 매수컷 {min_score}"
             + (f" · AI±{NEWS_MAX_PTS}" if result.news else "")
             + ")"
         )

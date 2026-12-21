@@ -536,7 +536,7 @@ def dispatch_command(text: str) -> str | None:
         # 세션 초기화
         session.clear_session()
         
-        return "모든 설정이 기본값으로 되돌렸습니다. 다시 로그인해 주세요."
+        return "토큰 갱신 시각을 기본값으로 되돌리고 로그인 세션을 초기화했습니다. settings.json 매매 설정은 그대로입니다. 다시 로그인해 주세요."
 
     if lower_command == "help" or lower_command.startswith("help "):
         from telegram.commands.help_cmd import handle_help

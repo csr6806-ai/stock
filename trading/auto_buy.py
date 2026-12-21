@@ -75,7 +75,7 @@ from utils.condition_names import condition_label
 from utils.krx_tick import align_krx_price, price_plus_ticks
 from utils.market_hours import is_market_open
 from utils.sell_cooldown import buy_block_reason
-from utils.settings import get_auto_buy_settings, get_market_hours, get_max_holdings
+from utils.settings import get_auto_buy_settings, get_exit_policy, get_market_hours, get_max_holdings
 from utils.stock_blacklist import trade_block_reason
 
 ORDER_INTERVAL_SEC = 0.3  # 키움 주문 TR 초당 5회 제한
@@ -2509,7 +2509,8 @@ def format_report(result: AutoBuyResult) -> str:
             "[시스템 판정]",
             SEP,
             "* 순위: 총점 -> 수급 -> 20일 평균 거래대금",
-            f"* 자동 청산: {auto_stop.POLL_INTERVAL_SEC}초 주기 · 하한선(-7%) 즉시 · "
+            f"* 자동 청산: {auto_stop.POLL_INTERVAL_SEC}초 주기 · "
+            f"하한선(-{float(get_exit_policy().get('hard_floor_pct', 8)):g}%) 즉시 · "
             "손절 60초 확인 · 1/2차 익절 후 트레일링",
         ]
     return "\n".join(lines)

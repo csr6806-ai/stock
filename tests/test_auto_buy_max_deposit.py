@@ -32,6 +32,7 @@ class AutoBuyMaxDepositCmdTest(unittest.TestCase):
             locked = auto_cmd.start_locked
         self.assertIn("Auto Buy 시작", out)
         self.assertIn("조건 0,1,2,3,4", out)
+        self.assertIn("최대예수금 모드", out)
         self.assertIn("최대 예수금", out)
         self.assertIn("55,000,000", out)
         locked.assert_called_once()

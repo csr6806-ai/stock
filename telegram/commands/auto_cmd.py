@@ -28,9 +28,11 @@ from trading.auto_buy import (
     available_deposit,
     fit_budget_to_deposit,
     format_report,
+    is_max_deposit_mode,
     market_closed_reason,
     run_auto_buy,
 )
+from trading.total_score import weights_text
 from trading.fractional_manager import MAX_STEP, badge, manager as fractional
 from trading.safety_guard import format_warmup_status, warmup_status
 from telegram.commands.sell_cmd import handle_auto_sell
@@ -50,7 +52,7 @@ _MAX_BUDGET_TOKENS = frozenset({"max", "all", "전액", "최대"})
 USAGE = (
     "사용법:\n"
     "  auto / auto buy — D+2 추정예수금 전액 · 조건 0 1 2 3 4\n"
-    "  auto buy {투자금액} [조건식번호] [news] — recmtotal 총점 매수하한↑ 종목을 점수 순위대로 3분할 매수\n"
+    "  auto buy {투자금액} [조건식번호] [news] — recmtotal 총점 매수하한↑ 종목을 점수 순위대로 매수 (최대예수금이면 1차 전액, 아니면 3분할)\n"
     "    (Gemini 게이트 + 지정가 follow-up(buy_time) · 매도 U티어 정렬 · 리밸런스 우량보호)\n"
     "    예: auto · auto buy · auto buy 1000000 · auto buy max · auto buy news\n"
     "  auto score — 종합 점수 매수 하한 조회 · auto score {0~100} — 변경 (예: auto score 50)\n"
@@ -240,14 +242,19 @@ def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = Fa
         else ""
     )
     budget_note = "최대 예수금" if use_max_deposit else f"{budget:,}원"
+    max_dep = use_max_deposit or is_max_deposit_mode(budget, deposit, cfg)
+    split_note = (
+        "최대예수금 모드 — 1차 타겟 전액 집행 후 추가 분할 생략"
+        if max_dep
+        else f"{MAX_STEP}분할 매수 (종목별 타겟 예산의 1/{MAX_STEP}씩, 평가 500만원 이하면 최대 7회)"
+    )
     return (
         f"Auto Buy 시작 — {condition_labels(cond_seqs) if len(cond_seqs) > 1 else condition_label(cond_seqs[0])}"
         f" · 조건 {cond_seq} · 예산 {budget_note} (D+2 추정예수금 {deposit:,}원){warmup_note}{fit_note}\n"
         "시황 게이트(소속 시장 Panic → 일반 매수 차단 · Bear는 계좌 주식비중·종목배정 완화 적용"
         f"{'' if cfg['panic_mode'] == 'block' else ' · Panic 시장은 패닉 추매 검토만 (panic mode ' + cfg['panic_mode'] + ')'}) → "
-        f"recmtotal(수급55+차트25+섹터5+시황5+유동성5+재료5%{' + AI 뉴스' if news else ''}) 최대 {cfg['max_stocks']}종목 채점 → "
-        f"{cfg['min_score']}점 이상 1순위부터 {MAX_STEP}분할 매수 (종목별 타겟 예산의 1/{MAX_STEP}씩, "
-        f"{MAX_STEP}/{MAX_STEP} 완료 종목 차단) → 접수 즉시 손절가 자동 감시 (종목당 약 6초"
+        f"recmtotal({weights_text()}{' + AI 뉴스' if news else ''}) 최대 {cfg['max_stocks']}종목 채점 → "
+        f"{cfg['min_score']}점 이상 1순위부터 {split_note} → 접수 즉시 손절가 자동 감시 (종목당 약 6초"
         + (", 뉴스 분석 최대 약 2분 추가 · 치명적 악재 종목 0점 차단)" if news else ")")
     )
 

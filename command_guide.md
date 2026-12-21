@@ -281,7 +281,7 @@ git pull --ff-only origin main
 | [4] 타사 계좌 추이 | **jsonl 장중 스냅샷 우선**(`external_snapshots.jsonl`) + CSV `real_eval`(일 1회, 이후 수익률) → 계좌별 비중 가중 수익률 추이 · 최대 손실 · 최근 펄스/AI 요약 |
 
 - 기록 파일: 주문 근거 `logs/journal/order_journal.csv` (주문 접수마다 전략·사유 + auto buy·watch buy 는 종합·수급·차트·섹터·시황·유동성·재료 점수 칸) · 추천·판단 성과 `logs/review/signal_log.csv` (같은 날 같은 출처·종목·계좌·판단은 1건)
-- 판단 이력(`signal_log.csv` 의 `action`·`note`): auto buy·watch buy 는 채점한 **전 종목**을 매수 주문 / 매수 스킵(점수 미달 `55점 < 기준 60점` · 비중 한도 등 필터 사유 · 예산 소진 · 치명적 악재) / 매수 실패로, auto sell·watch sell 은 보유 종목마다 매도 대상 / 매도 스킵(점수 미달·누적 목표 달성) / 매도 보류(매매 차단)로 기록 (매도는 `total` = 매도 점수, `pnl_pct` = 당시 수익률). `watch real` 은 `real_eval` 로 계좌(`account`)·수익률·비중 기록
+- 판단 이력(`signal_log.csv` 의 `action`·`note`): auto buy·watch buy 는 채점한 **전 종목**을 매수 주문 / 매수 스킵(점수 미달 `55점 < 기준 점수` · 비중 한도 등 필터 사유 · 예산 소진 · 치명적 악재) / 매수 실패로, auto sell·watch sell 은 보유 종목마다 매도 대상 / 매도 스킵(점수 미달·누적 목표 달성) / 매도 보류(매매 차단)로 기록 (매도는 `total` = 매도 점수, `pnl_pct` = 당시 수익률). `watch real` 은 `real_eval` 로 계좌(`account`)·수익률·비중 기록
 - 체결 CSV `logs/YYYYMMDD_{paper|real}.csv` 맨 끝에 `종목코드` 열. 예전 형식(종목명만)은 같은 이름의 다른 체결·주문 근거에서 코드를 보완하고, 못 찾으면 `Unknown` 으로 두고 종목명끼리 짝지음 (누락 없음, 건수 표시)
 - 수익률은 `복기` 실행 시(로그인 상태)와 평일 `recm_perf_time`(기본 16:10)에 자동 갱신 — 메모리(pandas)에서 계산해 최신 파일에 병합 후 한 번에 저장
 - 진입을 찾으려고 기간보다 180일 앞 체결까지 읽음 · 그보다 오래된 매수의 매도는 제외하고 건수만 표시
@@ -301,7 +301,7 @@ git pull --ff-only origin main
 - 텔레그램 **`드라이브적용`**: 지금 Drive 폴더를 읽어 미적용 파일을 날짜순으로 적용. `list` 목록 · `status` 진행 · `stop` 중지. Drive 인증은 `config/config.py`의 서비스 계정 파일 또는 OAuth refresh.
 - 로컬 미러: `dev_prompts/*.md` · 대기열 `python -m utils.dev_prompt_queue status` · 최초 1회 `baseline` · 알림 `python scripts/notify_dev_prompt_queue.py` (데일리 브리핑 직후에도 실행).
 
-#### `고도화` (`elevate`) — 15분 승인형 AI 개발
+#### `고도화` (`elevate`) — 10분 승인형 AI 개발
 
 **기본 OFF.** `고도화 on` 후 `elevate_cycle.interval_min`(기본 **10**)마다 제안 (:00, :10, :20, …). 기본 **`lane_mode: trading`** — 매매·수익률만, 제안 전 **주식·시장 / 실전 매매 / 리스크** 전문가 검토 3줄 + 수익 엣지 1줄. (`alternate` 면 시스템↔매매 교대). (`telegram/elevate_*.py`)
 
@@ -312,7 +312,7 @@ git pull --ff-only origin main
 | `고도화 now` | 즉시 제안 1건 (승인 대기) |
 | `고도화 cancel` | 대기 제안 취소 |
 | `y` / `yes` / `승인` | 제안 승인 → Gemini 패치·unittest·변경이력 (대기 중일 때만) |
-| `n` / `취소` | 이번 슬롯 건너뜀 → 다음 15분 슬롯 |
+| `n` / `취소` | 이번 슬롯 건너뜀 → 다음 슬롯 |
 
 - 승인 후 개발이 끝나면 **다음 interval 정각**에 자동으로 새 제안 (대기·실행 중이면 제안 보류)
 - **중복 방지:** `daily_briefing.jsonl`(점검 제안) · `elevate_proposals.jsonl`(고도화 제안) · `elevate_implement.jsonl`(개발 시도) · `changelog.jsonl` 를 묶어 AI에 전달하고, 유사 title이면 1회 재시도 후 SKIP
@@ -425,7 +425,7 @@ rank 4 cmd 10 gdcrs add () 100000
 |------|------|
 | `analyze {종목} news` | 종합 점수 = 수급 점수 + news_score (상·하한 없음), 치명적 악재면 **0점 · 매수 금지** |
 | `anal news` (보유 종목) | 보유 판단 점수 + news_score, 치명적 악재는 경고 표시만 |
-| `recmtotal … news` | 가중 통합(차트35%+수급45%+섹터15%+시황5%) + news extras, 치명적 악재면 **종합 0점** |
+| `recmtotal … news` | 가중 통합(수급55%+차트25%+섹터5%+시황5%+유동성5%+재료5%) + news extras, 치명적 악재면 **종합 0점** |
 | `auto buy … news` | recmtotal 과 같은 총점으로 매수 후보 선정 → 치명적 악재 종목은 0점이라 매수 제외, 리포트에 `⛔ 치명적 악재로 매수 제외` 목록 |
 | `auto sell … news` | news_score 가 음수면 **절댓값을 위험 트랙에 그대로 가산** (`📰 [뉴스]` 신호, 비중 가중 뒤에 더함 — 예: −20 → 위험 +20). 치명적 악재는 사유를 요약에 표시 (매도 판정은 트랙 점수 기준) |
 
@@ -502,7 +502,7 @@ rank 4 cmd 10 gdcrs add () 100000
 - **auto buy SKIP 완화:** Gemini REJECT·바스켓 skip·섹터과밀(keep 3)·신호 STALE 은 기본 ½. 바스켓/과밀이 주문을 막지 않음. AI 매수 REJECT 는 매수하한 미달일 때만 SKIP. **복합감액:** 가드 soft(NEAR_MISS_*·preflight)는 `ENTRY_SOFT` **1회**만 배율 적용 · `GEMINI_BORDER`는 플래그 개수·배율 하한에서 제외(배정 곱에는 포함) → AI 경계+가드 soft 공존 가능. `STALE`·섹터과밀 등과 가드 soft가 겹치면 기존처럼 복합감액 SKIP (`max_soften_flags`·`min_combined_scale`).
   - **수동 `buy` 종합 점수:** auto buy 와 같은 recmtotal 종합 점수(수급55·차트25·환경·재료)를 매겨 `auto_buy.min_score`(기본 50, `auto score` 로 변경) 미만이면 경고 → `y` 승인 (종목당 약 6초 추가, `entry_guard.manual_score_check` false 로 끔 · `manual_min_score` 로 기준 따로 지정, 0 = auto buy 기준). 점수는 접수 메시지와 주문 근거(복기 점수 구간 분석)에 함께 남음
 - **정기 매도 진단:** 평일 `auto_sell.schedule` (기본 09:15·10:30·13:30·14:50) 에 `auto sell` 자동 실행 → 실전 confirm 이면 y/n 승인, 모의·auto 면 즉시 매도. 손실 구간(수익률 ≤ −3% · 위험 ≥ 50점) 누적 2/3 · 시간 손절(5영업일 보유·수익률 < +1%·종가 < MA20) 손실이면 2/3, 본전권이면 1/3. 16:10 `recm_log` 5·10·20일 수익률 자동 갱신
-- **거부·취소 조건:** 금액이 숫자가 아니거나 1만 원 미만 · 주말 · `mkhr` 장 시간 외 · **D+2 추정예수금(kt00001 `d2_entra`) < 투자금액** (명령 시점 + 주문 직전 두 번 확인)
+- **거부·취소 조건:** 금액이 숫자가 아니거나 1만 원 미만 · 주말 · `mkhr` 장 시간 외 · **D+2 추정예수금(kt00001 `d2_entra`) < 투자금액** (명령 시점 + 주문 직전 두 번 확인) · 안전장치 **일일 매수 한도** `safety_guard.max_daily_buys` 기본 **20회** · 누적 주문 금액 총자산 `max_daily_buy_pct` 기본 50%. 설정에 예전 기본값 10이 남아 있으면 20으로 올린다
 - **순위:** 총점 → 수급 점수 → 20일 평균 거래대금 (내림차순)
 - **제외:** 분할 매수 한도 완료(기본 3/3 · **평가금액 ≤500만원이면 최대 7회까지 허용**) · 분할 주문 체결 대기 · 블랙리스트 · 매도 쿨다운 · 체결 대기 중(감시 등록·미보유) · `mxhold` 상한(신규 종목만) · 손절가 산출 불가 · 현재가 ≤ 손절가 · 보유 종목의 🚫 추매 차단(물타기 금지·비중 한도)
 - **보유 종목 추매:** 이미 보유한 종목도 추매 판정(아래 *추매·비중 통제*)을 통과하면 매수 — 리포트 `/ 🆕 1차 매수 진입`, `/ 🔄 2차 추가 매수`, `/ 🔄 3차 최종 매수`, `/ 🚫 매수 차단`, `/ 🚫 추매 차단 (비중 한도)` 표시
@@ -588,7 +588,7 @@ Panic 시장에서 무조건 '매수 금지' 대신, 이 패닉이 반등 기회
 | `watch recm [그룹명] [news]` | 조건검색 통과 종목만 recmtotal 채점 → **Gemini CIO 2차**(advisory/rerank) → 상위 상세 + 보유 가정 액션. 총점 `watchlist.min_score`↑ 는 watch buy 후보 |
 | `watch hygiene [그룹명]` | Gemini 관심종목 정리(KEEP/WATCH/PRUNE) → propose 모드에서 y로 PRUNE 삭제 (주문 없음) |
 | `watch analyze [그룹명] [news]` | 조건 미통과 종목까지 전 종목 채점 (종목마다 통과 조건 표시) |
-| `watch buy {투자금액} [그룹명] [news]` | 조건 통과 · 총점 60점↑(`watchlist.min_score`) 종목을 auto buy 와 같은 방식으로 3분할 순차 매수 |
+| `watch buy {투자금액} [그룹명] [news]` | 조건 통과 · 총점 `watchlist.min_score`(기본 60)↑ 종목을 auto buy 와 같은 방식으로 매수. 예산이 예수금의 90% 이상이면 최대예수금 모드로 1차 전액, 아니면 3분할(평가 500만원 이하면 최대 7회) |
 | `watch sell [그룹명] [news]` | 보유 중인 관심종목만 auto sell 듀얼 트랙 진단 → `y`/`n` 승인 후 시장가 매도 (장외면 defer → 장 개시 후 승인) |
 | `kis watch recm` / `analyze` / `buy {금액}` | 같은 `watchlist.json` · **키움 watch 와 동일 4조건 게이트** + `watchlist.min_score` · 점수/주문은 한투 API · **공통 entry_guard·portfolio_risk** (`signal_log` `watch_buy`) |
 | `watch groups` | 영웅문(HTS·MTS) 관심그룹 목록 · 그룹코드 · 그룹별 종목 수와 종목명(그룹당 최대 10개) — 실행할 때마다 키움 서버에서 실시간 조회 (ka01300 + 그룹마다 ka01301, 백그라운드 전송) |
@@ -618,9 +618,9 @@ Panic 시장에서 무조건 '매수 금지' 대신, 이 패닉이 반등 기회
   - 눌림목: MA20 > MA60 · 종가가 MA20 ±3% · 20일 고가 대비 5% 이상 조정
   - 거래량 급증: 당일 거래량 ≥ 직전 20일 평균 × 2 · 양봉
   - RSI 과매도 탈출: 최근 5거래일 안에 RSI14 < 30 → 오늘 30 이상으로 상승
-- **채점:** recmtotal 과 동일 (차트35%+수급45%+섹터15%+시황5%, 본점<65 섹터½ Guard, `news` 면 AI ±30·악재 0점)
+- **채점:** recmtotal 과 동일 (수급55%+차트25%+섹터5%+시황5%+유동성5%+재료5%, 본점<65 섹터½ Guard, `news` 면 AI ±30·악재 0점)
 - **API 간격:** 종목별 연속 조회 사이 `asyncio.sleep(0.25)` (키움 초당 5회 제한)
-- **watch buy 안전장치 (auto buy 함수 재사용):** 시황 게이트(소속 시장 Panic → 일반 매수 차단·패닉 추매 검토 · Bear 50%) · 섹터 나홀로 상승 70% · 3분할(1/3·2/3·3/3, 3/3 완료 차단, 체결 확인 후 단계 기록) · 계좌 최대 비중 20% · 보유 종목 추매 검증 · 블랙리스트·쿨다운·`mxhold` · 접수 즉시 자동 손절 감시. 매매 로그 전략 = `watch_buy`
+- **watch buy 안전장치 (auto buy 함수 재사용):** 시황 게이트(소속 시장 Panic → 일반 매수 차단·패닉 추매 검토 · Bear 배정 90%) · 섹터 나홀로 상승 70% · 예산이 예수금 90% 이상이면 최대예수금 모드 1차 전액, 아니면 3분할(1/3·2/3·3/3, 평가 500만원 이하면 최대 7회, 체결 확인 후 단계 기록) · 계좌 최대 비중 20% · 보유 종목 추매 검증 · 블랙리스트·쿨다운·`mxhold` · 일일 매수 한도 20회 · 접수 즉시 자동 손절 감시. 매매 로그 전략 = `watch_buy`
 - **watch buy 리포트:** `👁️ [관심종목(Watchlist) 자동 매수 실행]` · 대상(등록 N종목 중 조건 통과·채점·기준 이상) · 예산/news 여부 · 순위별 `(점수 / 호재 +n)` · 🔎 통과 조건 · 분할 상태 · 집행 · 🛡️ 손절가 / 기준 미만은 `🚫 매수 스킵 — 관심종목 스크리닝 점수 미달` / 조건 미통과 목록
 - **watch sell:** auto sell 과 같은 판정(🔴 70점↑·절대 손절 3/3 · 🟠 누적 2/3 · 🟡 누적 1/3)과 승인 절차 · 보유 중인 관심종목이 없으면 취소
 - 분석 락 공유: `analyze`·`recm*`·`pick`·`auto` 분석과 동시에 돌지 않음
@@ -646,15 +646,15 @@ Panic 시장에서 무조건 '매수 금지' 대신, 이 패닉이 반등 기회
 - **거래소:** `ND` NASDAQ · `NY` NYSE · `NA` AMEX
 - **조건:** 국내 watch 와 같은 4조건(골든크로스·눌림목·거래량·RSI). 미통과 시 짧은 미달 사유
 - **추천 총점 (국내 watch/recmtotal 과 동일 구조):**
-  - 종합 = 차트×35% + 수급대체×45% + 섹터×15% + 시황×5% (본점<65 섹터½ Guard)
+  - 종합 = 수급대체×55% + 차트×25% + 섹터×5% + 시황×5% + 유동성×5% + 재료×5% (본점<65 섹터½ Guard)
   - 차트: `score_chart_items` (거래량·이평·RSI·스토캐) → 0~100 (+ 목표여력 감점)
   - 수급대체: OBV·시장 대비 상대강도·거래량 패턴·과열·대금 추세 → SmartScore 0~100 (미국 외인·기관 TR 없음)
   - 시황: QQQ(나스닥)·SPY(S&P) → Market Score ±30 · Panic 50점 상한 (국내와 같은 상태 체계)
   - 섹터: 시장 ETF 프록시 + 업종명(usa20100) → 동반 상승 +10 / 나홀로 −5
   - `news`: AI 뉴스 ±30 · 치명적 악재 0점 차단
-  - 리포트: 국내 `_item_block` 재사용 (차트30%·수급70%·시황·섹터·**현재가 보유 가정 액션**)
+  - 리포트: 국내 `_item_block` 재사용 (수급55%·차트25%·섹터·시황·유동성·재료·**현재가 보유 가정 액션**)
   - 액션: 총점≥60 추매 · 45~59 보유 · 30~44 부분매도1/3 · <30·치명적 악재 전량매도 (국내 watch 와 동일)
-  - `us_watchlist.min_score`(기본 70)·`top_n`(기본 3)
+  - `us_watchlist.min_score`(기본 60)·`top_n`(기본 3)
 - **로드맵:** Phase 3 `us buy`/`us sell` (`ust20000`/`ust20001`) · 미국 투자자 수급 TR 확보 시 수급대체 → 실수급 교체
 - 코드: `overseas/` (`screener`·`market`·`flow_score`·`chart_eval`) · `api/usa*` · `telegram/commands/us_cmd.py`
 
@@ -697,7 +697,7 @@ Panic 시장에서 무조건 '매수 금지' 대신, 이 패닉이 반등 기회
 | `trst {고점대비%} {최소발동%}` | 트레일링 스탑 **설정 저장** |
 | `cooldown {시간}` | 매도 후 재매수 금지(시간); `0` 해제 |
 | `mxhold {개수}` | 보유 **종목 종류** 상한; `0` 무제한 |
-| `stts` | `settings.json` 기반 **전체 요약** (mkhr, tpr/slr, trst, gdcrs intv, jggs_stex_tp, time, cooldown, mxhold) |
+| `stts` | `settings.json` 기반 요약 (mkhr, tpr/slr, trst 대체값, gdcrs intv, jggs_stex_tp, time, cooldown, mxhold, exit_policy, entry_guard). auto_buy·safety_guard 수치는 이 요약에 없음 |
 | `stts default` | **토큰 갱신 시각 기본값** + **`session` 초기화** (재로그인 필요). **`settings.json` 전체 초기화 아님** |
 | `weight` | 종합 점수 **가중치** 현재 값 (수급·차트·섹터·시황·유동성·재료) |
 | `setweight flow=55 chart=25 sector=5 market=5 liquidity=5 event=5` | 가중치 **즉시 변경** (재시작 불필요, `settings.json` `total_score.weights` 저장). 일부만 입력 가능(나머지 유지). 키: `flow`(=supply·수급) `chart` `sector` `market` `liquidity` `event`(=catalyst·재료), 값은 %. **합계 100이 아니거나 알 수 없는 키면 거부** (변경 없음) |
@@ -782,13 +782,13 @@ blacklist remove {번호|종목코드|종목명}
 | `recmchart help` | 채점 기준 전체 (수치·예시 포함, `recmsd help`·`recmtotal help` 동일) |
 | `recmchart help {항목}` | `수급` `거래량` `차트` `rsi` `스토캐스틱` `심층` `ai` `전략` `시장` `성과` |
 
-- `recmsd`·`recmtotal` 은 `analyze`·`pick` 과 같은 분석 락을 써서 동시에 하나만 실행. 순위: recmsd = 종합 점수 → 주포 포지션 → 외인·기관, recmtotal = 종합 → 수급 → 차트
+- `recmsd`·`recmtotal` 은 `analyze`·`pick` 과 같은 분석 락을 써서 동시에 하나만 실행. 순위: recmsd = 종합 점수 → 주포 포지션 → 외인·기관, recmtotal = 종합 → 수급 → 20일 평균 거래대금
 - `recmtotal` 은 차트 단계에서 제외(관리·경고·스팩·유동성)된 종목은 수급 분석을 하지 않음
 - `recmtotal` Gemini 고도화(`trading/recm_total_gemini.py`, 설정 `recmtotal.*`): CIO·바스켓·구성비판 + 진입타이밍 OK/WAIT/SCALE · 실보유 북 충돌 · 상위 계획 RR(PASS/WEAK/INVALID). 리포트 태그·블록
 - 코드: `trading/recm_sd.py`(recmsd), `trading/recm_total.py`(recmtotal), `trading/recm_total_gemini.py`, `stock_recommender.py`(`chart_only=True` = recmchart)
 - 아래는 기존 7항목 채점 기준 (recmchart 는 ②~⑤ 거래량·차트·RSI·스토캐스틱만 사용)
 
-- 채점 전 제외: 스팩, 관리종목·거래정지·투자경고·투자위험, 정리매매, 20일 평균 거래대금 10억 미만
+- 채점 전 제외: 스팩, 관리종목·거래정지·투자경고·투자위험, 정리매매, 20일 평균 거래대금 `entry_guard.min_exclude_avg_value_mil` 미만(기본 5억)
 - 항목(각 1~5점):
   - 3달 수급: ka10059 외국인·기관 60일 누적 순매수 **금액** ÷ 60일 평균 거래대금(일치) + 연속 순매수 가산 (쌍끌이 3일↑ +1, 한쪽 5일↑ +1)
   - 3달 거래량: 20일/60일 추세·당일 배수(장중은 마감 기준 환산) + 최근 2주 3배↑ 대량 거래(상승일 +1 / 하락일 -1, 해당일 제외 평균 기준) + 20일 상승일 거래 비중 40% 미만 -1 + **거래량 건조**(눌림목 전략: 최근 5일 일평균 변동폭 < ATR & 5일 상승폭 < ATR & 최근 3일 평균 거래량 < 20일 최대 거래일의 40%) +1 + **OBV 다이버전스**(눌림목 전략: 20일 최고 종가 대비 ATR×1↓ 눌림 중 OBV MA20 우상향·횡보 & OBV ≥ MA20) +1. 눌림목 리포트 라벨 `거래량/수급(OBV)`
@@ -805,14 +805,14 @@ blacklist remove {번호|종목코드|종목명}
   - 상태: 🟢 Strong Bull ≥ +20 · 🟡 Neutral 0~+19 · 🟠 Bear −1~−29 · 🔴 Panic ≤ −30 또는 지수 당일 −3% 이하 급락
   - 종목 소속 시장은 ka10099 marketCode(코스피 0 / 코스닥 10)로 판별
   - recmtotal: 시황·섹터는 0~100 정규화 후 비율 합산(절대 가산 폐기). recmchart 단독은 기존 절대 보정 유지. recmsd 는 브리핑만
-  - auto buy: 소속 시장 Panic → 그 종목 일반 매수 차단 · Bear → 배정액 = 잔액 × 50% · Panic 시장은 `panic_mode` 에 따라 패닉 추매 검토만 (양 시장 Panic 전면 차단·분석 생략 없음)
+  - auto buy: 소속 시장 Panic → 그 종목 일반 매수 차단 · Bear → 배정액 = 잔액 × 90% · Panic 시장은 `panic_mode` 에 따라 패닉 추매 검토만 (양 시장 Panic 전면 차단·분석 생략 없음)
   - auto sell: 소속 시장 Bear·Panic → 위험 트랙 +20 (`[시황]`), Panic 은 위험 최소 50점(🟠 비중 축소)
   - 모든 추천·진단 리포트 최상단에 `🌐 [Market Status / 시황 브리핑]` + 접기 인용(판정 근거), 60초 캐시 공유
 - **섹터 (`trading/sector_analyzer.py`)**: 종목 업종명(ka10099 upName, `config/data/sector_map.json` 의 overrides 로 보정 가능) → 같은 시장 업종 지수 코드
   - 데이터: ka10051 업종별투자자순매수(시장당 1회, 전 업종 당일 등락률·외인·기관 억원) + ka20006 업종일봉(업종당 1회, 5일 등락률·거래대금). **15분 메모리 캐시**
   - 종목 강도: 5일+ · MA20↑ · 당일 대금 ≥ 5일 평균 ×1.5 · 업종 가중수급 Net=외인×1.2+기관 · 섹터 대금 집중도(시장 대비)
   - 추천 Rule Matrix: 🚀 Mega +15(예산120%) · 📈 Normal +5 · 👑 Leader 0~+5(업종↓·개별폭등·페널티면제) · ⚠️ Fake −10(예산50%)
-  - auto buy: Fake 는 배정액 × 50% (시황 Bear 50% 와 곱 가능)
+  - auto buy: Fake 는 배정액 × 50% (시황 Bear 90% 와 곱 가능)
   - auto sell: 💣 개별 악재(업종 당일 ≥ −0.5% 인데 종목 ≤ −4% · 업종 대비 −4%p 이하 + 지지 이탈·수급 이탈·음봉 거래량 중 2개↑) **+30 & 절대 손절(전량)** · 📉 섹터 연동(업종 당일 ≤ −1% 동반 하락) **+10 & 위험 70점↑ 이어도 🟠 비중 축소(2/3)로 상한** (절대 손절(−5%·위험 40↑ 또는 −8% 최후 손절선)·+20% 최종 익절·익절 트리거는 그대로 전량)
   - 리포트: 추천·auto buy·auto sell 종목 정보에 `섹터 동향: [업종] ⬆️/⬇️ … (섹터 지수 금일 ±x% · 5일 ±y% / 외인 대량 매도)` 한 줄
 - **추매·비중 통제 (`trading/portfolio_manager.py` · `recm_scoring.evaluate_additional_buy`)**
@@ -1022,7 +1022,7 @@ rank | rank {1-4} | rank {1-4} cmd [{n}] {템플릿}
 rsv list | rsv once {HH:MM} {명령} | rsv remove {id|all} | rsv {HH:MM} {명령}
 srch {코드}
 buy ... | sell | sell all | sell {코드} [수량]
-auto buy {금액} [seq] [news] | auto score [0~100] | auto sell [코드] [news] | auto list | auto del {코드} | auto purge {코드}      (앞에 / 허용)
+auto | auto buy | auto buy {금액} [seq] [news] | auto score [0~100] | auto sell [코드] [news] | auto list | auto del {코드} | auto purge {코드}      (앞에 / 허용)
 panic | panic mode {block|review|approve} | panic perf | panic bt [seq] [종목수]      (앞에 / 허용)
 watch add|del {종목}[, …] | watch list [그룹] | watch clear | watch hygiene [그룹] | watch recm|analyze [그룹] [news] | watch buy {금액} [그룹] [news] | watch sell [그룹] [news] | watch groups | watch group {그룹} | watch import {그룹} | watch real [계좌] [add|set|qty|del|list|clear …] | watch real anal {계좌}      (앞에 / 허용)
 us watch add|del|list [그룹]|clear|groups|group|import|quote|recm [그룹] [news]|analyze [그룹] [news]      (미국 · 국내 watch recm 동일 총점 공식)

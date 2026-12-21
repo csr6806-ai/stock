@@ -8,7 +8,7 @@
   us watch group {그룹명}          그룹 종목·현재가 (= list {그룹명})
   us watch import {그룹명}         그룹 → 로컬 us_watchlist
   us watch quote [티커|그룹명]     현재가 (생략 시 로컬 전체)
-  us watch recm [그룹명] [news]    조건 통과 → 차트30%+수급대체70%+시황 (국내 watch recm 과 동일 공식)
+  us watch recm [그룹명] [news]    조건 통과 → 국내 watch recm 과 동일 총점 공식
   us watch analyze [그룹명] [news] 전 종목 채점
 
 그룹명을 붙이면 로컬 대신 영웅문 Global 미국 관심그룹을 실시간 조회
@@ -29,6 +29,7 @@ from telegram.commands.news_flag import pop_news_flag
 from telegram.commands.recm_cmd import start_locked
 from telegram.tel_send import send_html_blocks, send_message
 from utils.helpers import login_host as _host
+from trading.total_score import weights_text
 from utils.settings import get_us_watch_settings
 
 _LOCAL_SOURCE = "로컬 미국 관심종목"
@@ -45,7 +46,7 @@ USAGE = (
     "  us watch group {그룹} — 그룹 종목·현재가\n"
     "  us watch import {그룹} — 로컬로 가져오기\n"
     "  us watch quote [티커|그룹] — 현재가\n"
-    "  us watch recm [그룹명] [news] — 조건 통과 · 차트30%+수급대체70%+시황 (국내 watch recm 동일 공식)\n"
+    "  us watch recm [그룹명] [news] — 조건 통과 · 국내 watch recm 과 동일 총점 공식\n"
     "  us watch analyze [그룹명] [news] — 전 종목 채점\n"
     "거래소: ND=NASDAQ · NY=NYSE · NA=AMEX\n"
     "[그룹명] 을 붙이면 로컬 대신 영웅문 미국 관심그룹을 실시간 조회 (예: us watch recm Tech)\n"
@@ -366,7 +367,7 @@ def _handle_screen(group_query: str = "", *, include_all: bool, news: bool = Fal
     what = "전 종목 채점" if include_all else "조건검색 통과 종목 추천"
     return _with_note(
         f"{US_BADGE}\n{source} {len(items)}종목 {what} 시작 — 일봉 4조건 → "
-        f"수급55%+차트25%+섹터5%+시황5%+유동성5%+재료5% (QQQ/SPY)"
+        f"{weights_text()} (QQQ/SPY)"
         + (" + AI 뉴스" if news else "")
         + " (국내 watch recm 과 동일 총점 공식)",
         note,
