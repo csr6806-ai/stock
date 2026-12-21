@@ -23,7 +23,7 @@ class AutoBuyMaxDepositCmdTest(unittest.TestCase):
             auto_cmd.session, "get_token", return_value="tok"
         )
 
-    def test_bare_auto_buy_uses_deposit_and_cond_012(self) -> None:
+    def test_bare_auto_buy_uses_deposit_and_cond_01234(self) -> None:
         from telegram.commands import auto_cmd
 
         p1, p2, p3 = self._patch_buy()
@@ -31,7 +31,7 @@ class AutoBuyMaxDepositCmdTest(unittest.TestCase):
             out = auto_cmd.handle_auto("auto buy")
             locked = auto_cmd.start_locked
         self.assertIn("Auto Buy 시작", out)
-        self.assertIn("조건 0,1,2", out)
+        self.assertIn("조건 0,1,2,3,4", out)
         self.assertIn("최대 예수금", out)
         self.assertIn("55,000,000", out)
         locked.assert_called_once()
@@ -43,7 +43,7 @@ class AutoBuyMaxDepositCmdTest(unittest.TestCase):
             run.return_value = mock.Mock(panic_pending=None)
             job()
         self.assertEqual(run.call_args[0][1], 55_000_000)
-        self.assertEqual(run.call_args[0][2], "0,1,2")
+        self.assertEqual(run.call_args[0][2], "0,1,2,3,4")
 
     def test_auto_alone_and_nbsp_and_autobuy_aliases(self) -> None:
         from telegram.commands import auto_cmd
@@ -82,7 +82,7 @@ class ScheduleMaxDepositTest(unittest.TestCase):
         with mock.patch.object(es, "_logged_in_host", return_value="http://x"), \
                 mock.patch("utils.market_hours.is_market_open", return_value=True), \
                 mock.patch.object(es, "get_auto_buy_schedule", return_value={
-                    "budget": 0, "cond_seq": "0,1,2", "news": False,
+                    "budget": 0, "cond_seq": "0,1,2,3,4", "news": False,
                 }), \
                 mock.patch("trading.auto_buy.available_deposit", return_value=42_000_000), \
                 mock.patch.object(es, "send_message") as send, \
@@ -91,7 +91,7 @@ class ScheduleMaxDepositTest(unittest.TestCase):
         handle.assert_called_once()
         cmd = handle.call_args[0][0]
         self.assertIn("auto buy 42000000", cmd)
-        self.assertIn("0 1 2", cmd)
+        self.assertIn("0 1 2 3 4", cmd)
         self.assertTrue(any("최대 예수금 42,000,000원" in str(c) for c in send.call_args_list))
 
     def test_legacy_30m_migrates_to_zero(self) -> None:
@@ -141,6 +141,30 @@ class ScheduleMaxDepositTest(unittest.TestCase):
                 saved["auto_buy_schedule"]["schedule"],
                 list(st._DEFAULT_AUTO_BUY_SCHEDULE_30M),
             )
+
+    def test_legacy_cond_seq_migrates_to_01234(self) -> None:
+        from utils import settings as st
+        import json
+        import tempfile
+        from pathlib import Path
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = Path(__file__).resolve().parent.parent / "config" / "data" / "settings-default.json"
+            default = root / "settings-default.json"
+            settings = root / "settings.json"
+            shutil.copy(src, default)
+            raw = json.loads(default.read_text(encoding="utf-8"))
+            raw["auto_buy"]["cond_seq"] = "0,1,2"
+            raw["auto_buy_schedule"]["cond_seq"] = "0 1 2"
+            settings.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+            with mock.patch.multiple(st, DEFAULT_FILE=default, SETTINGS_FILE=settings):
+                self.assertEqual(st.get_auto_buy_settings()["cond_seq"], "0,1,2,3,4")
+                self.assertEqual(st.get_auto_buy_schedule()["cond_seq"], "0,1,2,3,4")
+            saved = json.loads(settings.read_text(encoding="utf-8"))
+            self.assertEqual(saved["auto_buy"]["cond_seq"], "0,1,2,3,4")
+            self.assertEqual(saved["auto_buy_schedule"]["cond_seq"], "0,1,2,3,4")
 
     def test_watch_real_skips_hantu_sync_dry_run_tg(self) -> None:
         """정기 한투 점검은 KIS watch real만 — check_drift dry-run TG 없음."""

@@ -263,44 +263,76 @@ def git_changed_tracked_files(root: Path | None = None) -> list[str]:
     return sorted(names)
 
 
-def match_change_notice(
+def _clock_skew_seconds(left: datetime, right: datetime) -> float:
+    """UTC 기록과 KST 기록처럼 시간대만 다른 시각도 가깝게 본다."""
+    raw = abs((left - right).total_seconds())
+    skewed = abs((left - right).total_seconds() - 9 * 3600)
+    skewed_back = abs((left - right).total_seconds() + 9 * 3600)
+    return min(raw, skewed, skewed_back)
+
+
+def _notice_recent(notice: dict, *, now: datetime | None = None, hours: int = 48) -> bool:
+    notice_at = _parse_at(notice.get("at") or "")
+    if notice_at is None:
+        return True
+    return _clock_skew_seconds(now or datetime.now(), notice_at) <= hours * 3600
+
+
+def matching_change_notices(
     changes: list[FileChange],
     *,
     root: Path | None = None,
     base: Path | None = None,
-) -> dict | None:
-    """미적용 동기 알림 중 변경 파일과 겹치는 가장 오래된 건을 고른다.
-
-    파일 목록이 비어 있는 알림은 파일 매칭이 불가능하므로, 겹치는 건이 없을 때
-    PR 번호가 있는 가장 최근 빈 알림으로 폴백한다.
-    """
+) -> list[dict]:
+    """미적용 동기 알림 중 변경 파일과 겹치는 건을 오래된 순으로 반환."""
     if not changes:
-        return None
+        return []
     root, base = root or ROOT, base or BASE_DIR
     applied = _load_applied_notice_ids(base)
     change_paths = {c.path for c in changes}
+    hits: list[dict] = []
     empty_pr_notices: list[dict] = []
-    now = datetime.now()
     for notice in load_change_notices(root):
         nid = str(notice.get("id") or "")
         if not nid or nid in applied:
             continue
-        notice_at = _parse_at(notice.get("at") or "")
-        if notice_at is not None and abs((now - notice_at).total_seconds()) > 7 * 24 * 3600:
+        if not _notice_recent(notice, hours=7 * 24):
             continue
         nfiles = {str(p) for p in (notice.get("files") or []) if p}
         if not nfiles:
             if notice.get("pr"):
                 empty_pr_notices.append(notice)
             continue
-        overlap = nfiles & change_paths
-        if not overlap:
-            continue
-        # 알림 파일의 30% 이상 또는 2개 이상 겹치면 동일 작업으로 본다
-        if len(overlap) >= 2 or (len(overlap) / len(nfiles)) >= 0.3:
-            return notice
-    if empty_pr_notices:
-        return empty_pr_notices[-1]
+        if nfiles & change_paths:
+            hits.append(notice)
+    if hits:
+        return hits
+    return empty_pr_notices[-1:] if empty_pr_notices else []
+
+
+def match_change_notice(
+    changes: list[FileChange],
+    *,
+    root: Path | None = None,
+    base: Path | None = None,
+) -> dict | None:
+    """미적용 동기 알림 중 변경 파일과 겹치는 가장 최근 건을 고른다.
+
+    여러 PR 이 한 번의 재기동에 묶이면 최신 PR 번호를 쓴다.
+    파일 목록이 비어 있으면 PR 번호가 있는 가장 최근 빈 알림으로 폴백한다.
+    """
+    hits = matching_change_notices(changes, root=root, base=base)
+    if hits:
+        return hits[-1]
+    # 배포 직후 파일 목록이 어긋나도, 최근 PR 알림이 있으면 그 번호를 붙인다
+    root, base = root or ROOT, base or BASE_DIR
+    applied = _load_applied_notice_ids(base)
+    recent = [
+        n for n in load_change_notices(root)
+        if str(n.get("id") or "") not in applied and n.get("pr") and _notice_recent(n, hours=36)
+    ]
+    if changes and recent:
+        return recent[-1]
     return None
 
 
@@ -511,8 +543,7 @@ def _notice_near_entry(notice: dict, entry: Entry, hours: int = 7 * 24) -> bool:
     notice_at, entry_at = _parse_at(notice.get("at") or ""), _parse_at(entry.at)
     if notice_at is None or entry_at is None:
         return False
-    delta = abs((entry_at - notice_at).total_seconds())
-    return delta <= hours * 3600
+    return _clock_skew_seconds(entry_at, notice_at) <= hours * 3600
 
 
 def _notice_overlaps_entry(notice: dict, entry: Entry) -> bool:
@@ -520,12 +551,7 @@ def _notice_overlaps_entry(notice: dict, entry: Entry) -> bool:
     if not nfiles or not entry.files:
         return False
     paths = {f.path for f in entry.files}
-    overlap = nfiles & paths
-    if not overlap:
-        return False
-    notice_ok = len(overlap) >= 2 or (len(overlap) / len(nfiles)) >= 0.3
-    entry_ok = (len(overlap) / len(paths)) >= 0.5
-    return notice_ok and entry_ok
+    return bool(nfiles & paths)
 
 
 def _apply_notice_to_entry(entry: Entry, notice: dict) -> None:
@@ -591,9 +617,9 @@ def attach_missing_prs_from_notices(*, root: Path | None = None, base: Path | No
             ]
         else:
             candidates = unapplied_pr[-1:]
-        recent_notices = list(reversed(candidates))
+        recent_notices = list(reversed(candidates or unapplied_pr[-1:]))
         for entry in reversed(entries):
-            if entry.pr or not entry.files:
+            if entry.pr:
                 continue
             matched = None
             for notice in recent_notices:
@@ -607,9 +633,17 @@ def attach_missing_prs_from_notices(*, root: Path | None = None, base: Path | No
                     continue
                 if pr_n in used_prs:
                     continue
-                if not _notice_near_entry(notice, entry):
+                if not _notice_near_entry(notice, entry, hours=48):
                     continue
-                if _notice_overlaps_entry(notice, entry):
+                generic_auto = entry.kind == KIND_AUTO or entry.title in {
+                    "설명 없이 감지된 변경",
+                    "자동 감지 (프로그램 시작 시)",
+                    "수동 감지 (변경이력 scan)",
+                }
+                if entry.files and _notice_overlaps_entry(notice, entry):
+                    matched = notice
+                    break
+                if generic_auto and _notice_recent(notice, hours=36):
                     matched = notice
                     break
             if matched is None:
@@ -662,8 +696,10 @@ def record(
 
         notice_id = ""
         matched: dict | None = None
+        matched_all: list[dict] = []
         if kind == KIND_AUTO and changes:
             matched = match_change_notice(changes, root=root, base=base)
+            matched_all = matching_change_notices(changes, root=root, base=base)
             if matched:
                 title = str(matched.get("title") or title or "배포된 개발 변경")
                 summary = str(matched.get("summary") or summary or "")
@@ -711,6 +747,10 @@ def record(
             _update_snapshot(root, base, current, changes)
         if matched and notice_id:
             _mark_notice_applied(notice_id, base)
+            for extra in matched_all:
+                extra_id = str(extra.get("id") or "")
+                if extra_id and extra_id != notice_id:
+                    _mark_notice_applied(extra_id, base)
     attach_missing_prs_from_notices(root=root, base=base)
     if entry.pr is None:
         refreshed = get_entry(entry.id, base)

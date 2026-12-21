@@ -1,8 +1,8 @@
 """auto 명령 — recmtotal 기준 자동 매수 + 자동 손절.
 
-  auto buy                                 D+2 추정예수금 전액 · 조건 0,1,2
+  auto buy                                 D+2 추정예수금 전액 · 조건 0,1,2,3,4
   auto buy {투자금액} [조건식번호] [news]  recmtotal 총점 min_score↑ 종목을 순위대로 예산 순차 매수, 접수 즉시 손절가 감시 등록
-  auto buy max [조건식번호] [news]         예수금 전액 (조건 생략 시 0,1,2)
+  auto buy max [조건식번호] [news]         예수금 전액 (조건 생략 시 0,1,2,3,4)
   auto score [점수]                        종합 점수 매수 하한 조회·변경 (auto_buy.min_score, 0~100)
   auto trade [confirm|auto]                자동 매수·매도 수동승인/자동집행 (모의는 항상 자동)
   auto review                              보유 auto 포지션 Gemini 장중 리뷰 (주문 없음)
@@ -44,12 +44,12 @@ from utils.settings import (
 )
 
 MIN_BUDGET = 10_000
-DEFAULT_MAX_COND = "0,1,2"
+DEFAULT_MAX_COND = "0,1,2,3,4"
 _MAX_BUDGET_TOKENS = frozenset({"max", "all", "전액", "최대"})
 
 USAGE = (
     "사용법:\n"
-    "  auto / auto buy — D+2 추정예수금 전액 · 조건 0 1 2\n"
+    "  auto / auto buy — D+2 추정예수금 전액 · 조건 0 1 2 3 4\n"
     "  auto buy {투자금액} [조건식번호] [news] — recmtotal 총점 매수하한↑ 종목을 점수 순위대로 3분할 매수\n"
     "    (Gemini 게이트 + 지정가 follow-up(buy_time) · 매도 U티어 정렬 · 리밸런스 우량보호)\n"
     "    예: auto · auto buy · auto buy 1000000 · auto buy max · auto buy news\n"
@@ -172,7 +172,7 @@ def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = Fa
     cfg = get_auto_buy_settings()
     use_max_deposit = False
     if not args:
-        # auto buy / auto buy news → 예수금 전액 · 조건 0,1,2
+        # auto buy / auto buy news → 예수금 전액 · 조건 0,1,2,3,4
         use_max_deposit = True
         cond_raw = DEFAULT_MAX_COND
     elif args[0].lower() in _MAX_BUDGET_TOKENS:
@@ -184,7 +184,7 @@ def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = Fa
             return f"투자금액은 숫자로 입력하세요. (입력: {args[0]})\n{USAGE}"
         if budget < MIN_BUDGET:
             return f"투자금액은 {MIN_BUDGET:,}원 이상으로 입력하세요."
-        # 조건식: 생략 | "0,1,2" | "0" "1" "2" (공백·콤마 모두)
+        # 조건식: 생략 | "0,1,2,3,4" | "0" "1" "2" (공백·콤마 모두)
         cond_raw = " ".join(args[1:]) if len(args) > 1 else cfg["cond_seq"]
 
     try:

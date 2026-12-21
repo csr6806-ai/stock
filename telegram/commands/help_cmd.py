@@ -61,7 +61,7 @@ FULL_HELP_LINES: list[str] = [
     "  buy {종목} max {금액} tick {틱} - 금액으로 수량 계산 후 N틱 지정가",
     "  buy {종목} {수량} max {금액} tick {틱} - 수량+금액 한도+N틱 지정가",
     "  buy {종목1},{종목2} … - 여러 종목 한 번에 매수. 예: buy 삼성전자,카카오 max 1000000",
-    "  auto buy {투자금액} [조건식…] [news] - 3분할 매수. 근접½·WAIT→½·preflight·섹터과밀·신호TTL. 예: auto buy 3000000 0 1 2",
+    "  auto buy {투자금액} [조건식…] [news] - 3분할 매수. 근접½·WAIT→½·preflight·섹터과밀·신호TTL. 예: auto buy 3000000 0 1 2 3 4",
     "  auto score [0~100] - auto buy에 필요한 최소 종합 점수 (조회·변경). 예: auto score 50",
     "  auto review - 보유 auto 종목을 Gemini가 장중 점검 (주문 없음 · 기본 11:00·14:00)",
     "  auto sell [종목] [news] - 팔지 진단 → y 시장가 (freshness·매도예산 상한·Gemini 수량조정)",
