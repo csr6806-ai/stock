@@ -48,6 +48,10 @@ def _bt_cfg() -> dict:
             "stop_loss_pct": -5.0,
             "min_bucket_samples": 5,
             "min_ic_samples": 15,
+            "stop_sweep_candidates_pct": [-3.0, -5.0, -7.0, -8.0, None],
+            "mfe_capture_min_mfe_pct": 1.0,
+            "include_60_band": True,
+            "whipsaw_warn_rate_pct": 35.0,
         }
 
 
@@ -76,6 +80,26 @@ def _net_horizon_return(entry_px: float, exit_px: float, *, cfg: dict) -> float:
     except Exception:
         gross = (exit_px / entry_px - 1.0) * 100.0
         return gross - _COST_FALLBACK_PCT
+
+
+def mfe_capture_pct(ret: float, mfe: float, *, min_mfe: float = 1.0) -> float | None:
+    """실현수익/MFE. MFE가 최소치 미만이면 None, 비율은 [-200, 100]으로 제한."""
+    try:
+        ret_f = float(ret)
+        mfe_f = float(mfe)
+        floor = float(min_mfe)
+    except (TypeError, ValueError):
+        return None
+    if ret_f != ret_f or mfe_f != mfe_f or mfe_f < floor or mfe_f <= 0:
+        return None
+    return round(max(-200.0, min(100.0, (ret_f / mfe_f) * 100.0)), 2)
+
+
+def _min_mfe(cfg: dict) -> float:
+    try:
+        return max(0.0, float(cfg.get("mfe_capture_min_mfe_pct", 1.0)))
+    except (TypeError, ValueError):
+        return 1.0
 
 
 def backtest_stock(
@@ -110,7 +134,13 @@ def backtest_stock(
         if entry_px <= 0:
             continue
         scores = score_all(hist, sup, strategy)
-        row: dict = {"date": as_of, "code": code, "name": name, "close": entry_px}
+        row: dict = {
+            "date": as_of,
+            "code": code,
+            "name": name,
+            "close": entry_px,
+            "entry_px": entry_px,
+        }
         for attr in _RULE_ITEMS:
             row[attr] = scores[attr][0]
         row["total"] = round(sum(row[a] for a in _RULE_ITEMS) * 100 / (5 * len(_RULE_ITEMS)))
@@ -120,6 +150,10 @@ def backtest_stock(
                 row[f"mfe{h}"] = None
                 row[f"mae{h}"] = None
                 row[f"stopped{h}"] = False
+                row[f"unstopped_ret_{h}d"] = None
+                row[f"whipsaw_recover_{h}d"] = False
+                row[f"mfe_capture_{h}d"] = None
+                row[f"mae_{h}d"] = None
                 continue
             window = daily_i.iloc[i + 1 : i + h + 1]
             highs = _series_or_close(window, "high")
@@ -134,10 +168,15 @@ def backtest_stock(
             else:
                 raw_exit = float(close.iloc[i + h])
             net_ret = _net_horizon_return(entry_px, raw_exit, cfg=cfg)
+            unstopped = _net_horizon_return(entry_px, float(close.iloc[i + h]), cfg=cfg)
             row[f"ret{h}"] = round(net_ret, 2)
             row[f"mfe{h}"] = mfe
             row[f"mae{h}"] = mae
+            row[f"mae_{h}d"] = mae
             row[f"stopped{h}"] = stopped
+            row[f"unstopped_ret_{h}d"] = round(unstopped, 2)
+            row[f"whipsaw_recover_{h}d"] = bool(stopped and unstopped > 0.0)
+            row[f"mfe_capture_{h}d"] = mfe_capture_pct(net_ret, mfe, min_mfe=_min_mfe(cfg))
         rows.append(row)
     return rows
 
@@ -184,6 +223,19 @@ def weight_suggestion(df: pd.DataFrame, horizon: int = 10, *, cfg: dict | None =
 
 
 _EXPECTANCY_BANDS = ((70, 80, "70~79점"), (80, 90, "80~89점"), (90, 101, "90+점"))
+_BAND_60 = (60, 70, "60~69점")
+
+
+def _expectancy_bands(cfg: dict) -> tuple:
+    if bool(cfg.get("include_60_band", True)):
+        return (_BAND_60,) + _EXPECTANCY_BANDS
+    return _EXPECTANCY_BANDS
+
+
+def _ratio_or_none(numer: float, denom: float) -> float | None:
+    if denom == 0 or denom != denom or numer != numer:
+        return None
+    return numer / denom
 
 
 def expectancy_by_score(df: pd.DataFrame, horizon: int = 10, *, cfg: dict | None = None) -> str:
@@ -193,18 +245,24 @@ def expectancy_by_score(df: pd.DataFrame, horizon: int = 10, *, cfg: dict | None
         min_n = max(1, int(cfg.get("min_bucket_samples", 5)))
     except (TypeError, ValueError):
         min_n = 5
+    try:
+        warn_rate = float(cfg.get("whipsaw_warn_rate_pct", 35.0))
+    except (TypeError, ValueError):
+        warn_rate = 35.0
     ret_col = f"ret{horizon}"
     mfe_col = f"mfe{horizon}"
     mae_col = f"mae{horizon}"
     stop_col = f"stopped{horizon}"
-    if ret_col not in df.columns or "total" not in df.columns:
+    whip_col = f"whipsaw_recover_{horizon}d"
+    cap_col = f"mfe_capture_{horizon}d"
+    if df is None or ret_col not in getattr(df, "columns", []) or "total" not in df.columns:
         return f"[스코어 구간 기대값] ({horizon}일) — 수익률/총점 열 없음"
     sub = df.dropna(subset=[ret_col, "total"])
     lines = [f"[스코어 구간 기대값] ({horizon}일 세후 수익률 기준)"]
     if sub.empty:
         lines.append("  표본 0 — 기대값 산출 불가 (폴백)")
         return "\n".join(lines)
-    for lo, hi, label in _EXPECTANCY_BANDS:
+    for lo, hi, label in _expectancy_bands(cfg):
         bucket = sub[(sub["total"] >= lo) & (sub["total"] < hi)]
         if bucket.empty:
             lines.append(f"  - {label}: - (표본 0 · 폴백)")
@@ -218,12 +276,26 @@ def expectancy_by_score(df: pd.DataFrame, horizon: int = 10, *, cfg: dict | None
         avg_win = float(wins.mean()) if len(wins) else 0.0
         avg_loss = abs(float(losses.mean())) if len(losses) else 0.0
         exp = win_p * avg_win - loss_p * avg_loss
+        rr = _ratio_or_none(avg_win, avg_loss)
+        loss_sum = abs(float(losses.sum())) if len(losses) else 0.0
+        pf = _ratio_or_none(float(wins.sum()) if len(wins) else 0.0, loss_sum)
         avg_mfe = float(bucket[mfe_col].astype(float).mean()) if mfe_col in bucket.columns else float("nan")
         avg_mae = float(bucket[mae_col].astype(float).mean()) if mae_col in bucket.columns else float("nan")
-        if stop_col in bucket.columns:
-            stop_rate = float(bucket[stop_col].astype(bool).mean() * 100.0)
+        stopped_n = int(bucket[stop_col].astype(bool).sum()) if stop_col in bucket.columns else 0
+        stop_rate = (stopped_n / n * 100.0) if n else 0.0
+        if whip_col in bucket.columns and stopped_n:
+            whip_n = int(bucket.loc[bucket[stop_col].astype(bool), whip_col].astype(bool).sum())
+            whip_rate = whip_n / stopped_n * 100.0
         else:
-            stop_rate = 0.0
+            whip_n = 0
+            whip_rate = 0.0
+        if cap_col in bucket.columns:
+            caps = pd.to_numeric(bucket[cap_col], errors="coerce").dropna()
+            cap_s = f"{float(caps.mean()):.1f}%" if len(caps) else "-"
+        else:
+            cap_s = "-"
+        rr_s = f"{rr:.2f}" if rr is not None else "-"
+        pf_s = f"{pf:.2f}" if pf is not None else "-"
         mfe_s = f"{avg_mfe:.2f}%" if avg_mfe == avg_mfe else "-"
         mae_s = f"{avg_mae:.2f}%" if avg_mae == avg_mae else "-"
         if n < min_n:
@@ -232,10 +304,162 @@ def expectancy_by_score(df: pd.DataFrame, horizon: int = 10, *, cfg: dict | None
             hint = " (세후 기대값 음수 - 진입 하한 상향 권고)"
         else:
             hint = ""
+        whip_hint = ""
+        if stopped_n >= min_n and whip_rate >= warn_rate:
+            whip_hint = " [손절 과민 가능성 - 손절폭 완화 검토]"
         lines.append(
             f"  - {label} (n={n}): 승률 {win_p * 100:.0f}% / 기대값 {exp:+.2f}%"
+            f" / R:R {rr_s} / PF {pf_s} / MFE포획 {cap_s}"
             f" / 평균MFE {mfe_s} / 평균MAE {mae_s} / 손절률 {stop_rate:.0f}%{hint}"
         )
+        lines.append(
+            f"    - 손절 {stopped_n}건 / 휩쏘 회복 {whip_rate:.1f}% ({whip_n}건){whip_hint}"
+        )
+    return "\n".join(lines)
+
+
+def _clean_stop_candidates(raw, cfg: dict) -> list:
+    source = raw if raw is not None else cfg.get("stop_sweep_candidates_pct", [-3.0, -5.0, -7.0, -8.0, None])
+    cleaned: list = []
+    if isinstance(source, (list, tuple)):
+        for item in source:
+            if item is None:
+                cleaned.append(None)
+                continue
+            try:
+                value = float(item)
+            except (TypeError, ValueError):
+                continue
+            if value != value:
+                continue
+            cleaned.append(value)
+    return cleaned or [-3.0, -5.0, -7.0, -8.0, None]
+
+
+def stop_sensitivity_summary(
+    df: pd.DataFrame,
+    horizon: int = 10,
+    *,
+    stop_candidates=None,
+    cfg: dict | None = None,
+) -> list[dict]:
+    """이미 계산된 MAE·무손절 수익률로 손절폭 후보를 비교한다."""
+    cfg = cfg or _bt_cfg()
+    if df is None or getattr(df, "empty", True):
+        return []
+    mae_col = f"mae_{horizon}d" if f"mae_{horizon}d" in df.columns else f"mae{horizon}"
+    unstop_col = f"unstopped_ret_{horizon}d"
+    if mae_col not in df.columns or unstop_col not in df.columns or "entry_px" not in df.columns:
+        return []
+    try:
+        min_n = max(1, int(cfg.get("min_bucket_samples", 5)))
+    except (TypeError, ValueError):
+        min_n = 5
+    work = df.dropna(subset=[mae_col, unstop_col, "entry_px"]).copy()
+    if work.empty:
+        return []
+    rows: list[dict] = []
+    for stop in _clean_stop_candidates(stop_candidates, cfg):
+        rets: list[float] = []
+        stopped_flags: list[bool] = []
+        whip_flags: list[bool] = []
+        for _, rec in work.iterrows():
+            try:
+                entry = float(rec["entry_px"])
+                mae = float(rec[mae_col])
+                unstopped = float(rec[unstop_col])
+            except (TypeError, ValueError):
+                continue
+            if entry <= 0 or mae != mae or unstopped != unstopped:
+                continue
+            no_stop = stop is None or float(stop) >= 0
+            stopped = bool((not no_stop) and mae <= float(stop))
+            if stopped:
+                exit_px = entry * (1.0 + float(stop) / 100.0)
+                ret = _net_horizon_return(entry, exit_px, cfg=cfg)
+            else:
+                ret = unstopped
+            rets.append(float(ret))
+            stopped_flags.append(stopped)
+            whip_flags.append(bool(stopped and unstopped > 0.0))
+        n = len(rets)
+        if n == 0:
+            continue
+        series = pd.Series(rets, dtype=float)
+        wins = series[series > 0]
+        losses = series[series <= 0]
+        win_p = len(wins) / n
+        avg_win = float(wins.mean()) if len(wins) else 0.0
+        avg_loss = abs(float(losses.mean())) if len(losses) else 0.0
+        exp = win_p * avg_win - (1.0 - win_p) * avg_loss
+        stopped_n = sum(1 for flag in stopped_flags if flag)
+        whip_n = sum(1 for flag in whip_flags if flag)
+        pf = _ratio_or_none(float(wins.sum()) if len(wins) else 0.0, abs(float(losses.sum())) if len(losses) else 0.0)
+        rows.append(
+            {
+                "stop_pct": None if stop is None or float(stop) >= 0 else float(stop),
+                "n": n,
+                "win_rate_pct": round(win_p * 100.0, 2),
+                "expectancy_pct": round(exp, 4),
+                "stop_rate_pct": round(stopped_n / n * 100.0, 2),
+                "whipsaw_recover_rate_pct": round((whip_n / stopped_n * 100.0) if stopped_n else 0.0, 2),
+                "profit_factor": None if pf is None else round(pf, 4),
+                "is_best_ev": False,
+            }
+        )
+    eligible = [r for r in rows if r["n"] >= min_n]
+    if eligible:
+        best = max(eligible, key=lambda r: r["expectancy_pct"])
+        best["is_best_ev"] = True
+    return rows
+
+
+def format_stop_sensitivity_block(rows, *, horizon: int = 10, cfg: dict | None = None) -> str:
+    """손절폭 민감도 비교 블록. 이모지 없음."""
+    from trading.report_format import SEP
+
+    lines = [
+        SEP,
+        f"[2] 손절폭 민감도 비교 ({horizon}거래일, 세후·슬리피지 반영)",
+        "====================",
+    ]
+    if not rows:
+        lines.append("* 손절폭 비교 불가 (구버전 CSV 또는 필수 열 없음)")
+        lines.append("> 참고: 현재 조건식 생존 편향 및 과거 구간 과적합 주의 (실거래 복기와 병행 검증)")
+        lines.append(SEP)
+        return "\n".join(lines)
+    for row in rows:
+        stop = row.get("stop_pct")
+        label = "무손절" if stop is None else f"{float(stop):.1f}%"
+        pf = row.get("profit_factor")
+        pf_s = f"{pf:.2f}" if pf is not None else "-"
+        mark = " [EV 최고]" if row.get("is_best_ev") else ""
+        lines.append(
+            f"* {label}: 승률 {row['win_rate_pct']:.1f}% / EV {row['expectancy_pct']:+.2f}%"
+            f" / 손절 {row['stop_rate_pct']:.1f}% / 휩쏘회복 {row['whipsaw_recover_rate_pct']:.1f}%"
+            f" / PF {pf_s}{mark}"
+        )
+    lines.append("> 참고: 현재 조건식 생존 편향 및 과거 구간 과적합 주의 (실거래 복기와 병행 검증)")
+    lines.append(SEP)
+    return "\n".join(lines)
+
+
+def format_score_diagnostics_block(df: pd.DataFrame, horizon: int = 10, *, cfg: dict | None = None) -> str:
+    """점수 구간 진단 블록. 기존 expectancy 문구를 유지한다."""
+    from trading.report_format import SEP
+
+    body = expectancy_by_score(df, horizon, cfg=cfg)
+    lines = [SEP, f"[1] 점수 구간별 기대값 · R:R · MFE 포획률 ({horizon}거래일)", "===================="]
+    for ln in body.splitlines()[1:]:
+        text = ln.strip()
+        if text.startswith("- "):
+            lines.append("* " + text[2:])
+        elif text.startswith("-"):
+            lines.append("  " + text)
+        else:
+            lines.append(text if text.startswith("*") or text.startswith(">") else f"* {text}")
+    lines.append("> 요약: 점수 구간별 기대값·휩쏘 회복률·MFE 포획률")
+    lines.append(SEP)
     return "\n".join(lines)
 
 
@@ -313,10 +537,13 @@ def run_backtest(
     )
     exp = expectancy_by_score(df, horizon, cfg=cfg)
     score_lines = "\n".join(ln for ln in exp.splitlines()[1:] if ln.strip())
+    sweep = stop_sensitivity_summary(df, horizon, cfg=cfg)
     return "\n\n".join(
         [
             header,
             f"* 점수 구간별 성과:\n{score_lines}",
+            format_score_diagnostics_block(df, horizon, cfg=cfg),
+            format_stop_sensitivity_block(sweep, horizon=horizon, cfg=cfg),
             f"> 주의: 현재 조건검색 편입 종목 기준(생존 편향 존재)\n{SEP}",
             summarize(df, "date", title),
             weight_suggestion(df, horizon, cfg=cfg),
