@@ -1190,6 +1190,22 @@ def get_entry_guard() -> dict:
         )
     except (TypeError, ValueError):
         block["soften_bull_regime_bonus_scale"] = 1.15
+    try:
+        block["early_max_entries"] = max(0, int(block.get("early_max_entries", 5)))
+    except (TypeError, ValueError):
+        block["early_max_entries"] = 5
+    # 이전 기본값 3이 settings.json 에 남아 있으면 장 초반 한도 5로 승격
+    raw_eg = (load_settings().get("entry_guard") or {}) if SETTINGS_FILE.exists() else {}
+    try:
+        if "early_max_entries" in raw_eg and int(raw_eg.get("early_max_entries")) == 3:
+            block["early_max_entries"] = 5
+            settings = load_settings()
+            eg = dict(settings.get("entry_guard") or {})
+            eg["early_max_entries"] = 5
+            settings["entry_guard"] = eg
+            save_settings(settings)
+    except (TypeError, ValueError, OSError):
+        block["early_max_entries"] = 5
     return block
 
 

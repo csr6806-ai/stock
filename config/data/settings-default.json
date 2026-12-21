@@ -488,7 +488,7 @@
     "preflight_keys": ["chase", "book", "vwap", "strength"],
     "preflight_soft_scale": 0.5,
     "early_until": "10:30",
-    "early_max_entries": 3,
+    "early_max_entries": 5,
     "upper_limit_pct": 97.0,
     "loss_reentry_days": 2,
     "fundamental_guard_enabled": true,
