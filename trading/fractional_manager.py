@@ -103,6 +103,7 @@ class FractionalState:
     target_budget: int = 0
     sell_base_qty: int = 0
     last_updated: str = ""
+    last_buy_day: str = ""  # 마지막 분할 매수 체결일 YYYY-MM-DD. 같은 날 다음 회차 차단
     pending: list[PendingOrder] = field(default_factory=list)
 
     @property
@@ -238,6 +239,37 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def split_buy_done_today(code: str, state: FractionalState | None = None, *, today: str | None = None) -> bool:
+    """이 종목의 분할 매수가 오늘 이미 체결됐으면 True. 다음 회차는 다음 날."""
+    day = (today or datetime.now().strftime("%Y-%m-%d"))[:10]
+    if state is not None and str(state.last_buy_day or "")[:10] == day:
+        return True
+    return normalize_stk_cd(code) in _today_buy_codes(day)
+
+
+def _today_buy_codes(day: str) -> set[str]:
+    """당일 체결 CSV 의 매수 종목. 재시작·구 상태 파일에도 하루 1회를 맞춘다."""
+    import csv
+
+    from utils.trade_log_paths import existing_logs_for_day
+
+    codes: set[str] = set()
+    stamp = day.replace("-", "")
+    for path in existing_logs_for_day(stamp):
+        try:
+            with path.open(encoding="utf-8-sig", newline="") as fh:
+                for row in csv.DictReader(fh):
+                    side = str(row.get("매수매도") or "")
+                    if "매수" not in side:
+                        continue
+                    code = normalize_stk_cd(str(row.get("종목코드") or ""))
+                    if code:
+                        codes.add(code)
+        except OSError:
+            continue
+    return codes
+
+
 def _notify(text: str) -> None:
     print(text, flush=True)
     try:
@@ -278,6 +310,7 @@ class FractionalOrderManager:
                     target_budget=int(raw.get("target_budget") or 0),
                     sell_base_qty=int(raw.get("sell_base_qty") or 0),
                     last_updated=str(raw.get("last_updated") or ""),
+                    last_buy_day=str(raw.get("last_buy_day") or "")[:10],
                     pending=pending,
                 )
             except (TypeError, ValueError):
@@ -432,6 +465,7 @@ class FractionalOrderManager:
             s.last_updated = _now()
             if order.side == SIDE_BUY:
                 s.buy_step = max(s.buy_step, order.to_step)
+                s.last_buy_day = datetime.now().strftime("%Y-%m-%d")
                 if s.sell_step:
                     s.sell_step, s.sell_base_qty = 0, 0  # 분할 매도 도중 다시 매수했으면 매도 진행률은 새로 센다
                 msg = "\n".join([

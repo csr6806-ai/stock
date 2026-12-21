@@ -166,7 +166,7 @@
     "vi_cooldown_min": 10,
     "vi_max_daily_count": 2,
     "vi_fail_closed_surge_pct": 10.0,
-    "max_daily_buys": 20,
+    "max_daily_buys": 0,
     "max_daily_buy_pct": 50.0
   },
   "event_driven": {

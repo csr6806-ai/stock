@@ -8,7 +8,7 @@
   3) 지수 급락       소속 시장 당일 등락 ≤ index_drop_pct, 또는 코스피·코스닥 중 하나라도 ≤ index_drop_any_pct
   4) 종목 이상       거래정지·정리매매 / 당일 등락 ≥ stock_surge_pct / 현재가 ≥ 상한가 × upper_limit_pct%
                     / VI 발동 중이거나 해제 후 vi_cooldown_min 분 이내 (ka10054)
-  5) 일일 매수 한도  당일 매수 주문 max_daily_buys 회 · 누적 주문 금액 총자산 × max_daily_buy_pct%
+  5) 일일 매수 한도  누적 주문 금액 총자산 × max_daily_buy_pct% (횟수 한도는 쓰지 않음)
   6) 포트폴리오 리스크 (trading/portfolio_risk) — 섹터 Hard 한도 초과·시황 연동 주식 비중 여력 부족이면 차단
                     (Soft 축소는 auto buy 배정·수동 buy 수량 단계에서 먼저 적용)
 
@@ -320,11 +320,9 @@ def check_portfolio_risk(portfolio: Any, code: str, amount: int, markets: dict, 
 
 def check_order_limit(state: dict, amount: int, total_assets: int, cfg: dict) -> SafetyCheck:
     label = "일일 매수 한도"
-    max_buys, pct = int(cfg["max_daily_buys"]), float(cfg["max_daily_buy_pct"])
+    pct = float(cfg["max_daily_buy_pct"])
     count, spent = int(state.get("buys", 0)), int(state.get("buy_amount", 0))
     problems: list[str] = []
-    if max_buys > 0 and count >= max_buys:
-        problems.append(f"당일 매수 {count}/{max_buys}회 소진")
     cap_text = "금액 한도 없음"
     if pct > 0:
         if total_assets <= 0:
@@ -335,8 +333,9 @@ def check_order_limit(state: dict, amount: int, total_assets: int, cfg: dict) ->
             problems.append(f"금액 한도 초과 — {cap_text}")
     if problems:
         return SafetyCheck("order_limit", label, False, " · ".join(problems), scope=SCOPE_ACCOUNT)
-    count_text = f"{count}/{max_buys}회" if max_buys > 0 else f"{count}회 (횟수 한도 없음)"
-    return SafetyCheck("order_limit", label, True, f"당일 매수 {count_text} · {cap_text}", scope=SCOPE_ACCOUNT)
+    return SafetyCheck(
+        "order_limit", label, True, f"당일 매수 {count}회 (횟수 한도 없음) · {cap_text}", scope=SCOPE_ACCOUNT
+    )
 
 
 # ---------------------------------------------------------------------------

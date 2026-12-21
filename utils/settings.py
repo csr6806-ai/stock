@@ -1244,22 +1244,18 @@ def get_safety_guard() -> dict:
         block["vi_fail_closed_surge_pct"] = float(block.get("vi_fail_closed_surge_pct", 10.0))
     except (TypeError, ValueError):
         block["vi_fail_closed_surge_pct"] = 10.0
-    try:
-        block["max_daily_buys"] = max(0, int(block.get("max_daily_buys", 20)))
-    except (TypeError, ValueError):
-        block["max_daily_buys"] = 20
-    # 이전 기본값 10이 settings.json 에 남아 있으면 일일 매수 한도 20으로 승격
+    # 일일 매수 횟수 한도는 폐지. 예전 기본값 10·20은 0(횟수 제한 없음)으로 맞춘다.
+    block["max_daily_buys"] = 0
     raw_sg = (load_settings().get("safety_guard") or {}) if SETTINGS_FILE.exists() else {}
     try:
-        if "max_daily_buys" in raw_sg and int(raw_sg.get("max_daily_buys")) == 10:
-            block["max_daily_buys"] = 20
+        if "max_daily_buys" in raw_sg and int(raw_sg.get("max_daily_buys")) in (10, 20):
             settings = load_settings()
             sg = dict(settings.get("safety_guard") or {})
-            sg["max_daily_buys"] = 20
+            sg["max_daily_buys"] = 0
             settings["safety_guard"] = sg
             save_settings(settings)
     except (TypeError, ValueError, OSError):
-        block["max_daily_buys"] = 20
+        block["max_daily_buys"] = 0
     return block
 
 

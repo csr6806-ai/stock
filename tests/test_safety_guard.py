@@ -77,8 +77,9 @@ class PureCheckTest(unittest.TestCase):
         self.assertFalse(sg.check_vi(None, NOW, CFG).blocking)
 
     def test_order_limit(self) -> None:
-        self.assertFalse(sg.check_order_limit({"buys": 20, "buy_amount": 0}, 1, 10_000_000, CFG).ok)
-        self.assertTrue(sg.check_order_limit({"buys": 19, "buy_amount": 0}, 1, 10_000_000, CFG).ok)
+        over_count = sg.check_order_limit({"buys": 20, "buy_amount": 0}, 1, 10_000_000, CFG)
+        self.assertTrue(over_count.ok)
+        self.assertNotIn("소진", over_count.detail)
         self.assertFalse(sg.check_order_limit({"buys": 1, "buy_amount": 4_900_000}, 200_000, 10_000_000, CFG).ok)
         self.assertTrue(sg.check_order_limit({"buys": 1, "buy_amount": 1_000_000}, 200_000, 10_000_000, CFG).ok)
 
