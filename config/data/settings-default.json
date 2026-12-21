@@ -207,6 +207,23 @@
     "rebalance_protect_return_pct": -3.0,
     "rebalance_cost_score_mult": 10.0,
     "rebalance_block_same_sector_swap": true,
+    "rebalance_max_swaps_per_run": 2,
+    "rebalance_min_hold_bdays": 1,
+    "rebalance_min_hold_bdays_by_strategy": {
+      "단타": 0,
+      "역매공파": 1,
+      "스윙": 2,
+      "default": 1
+    },
+    "rebalance_regime_diff_adj": {
+      "bull": -2.0,
+      "sideways": 0.0,
+      "bear": 4.0,
+      "panic": 999.0
+    },
+    "rebalance_pause_in_panic": true,
+    "rebalance_optimize_net_gain": true,
+    "rebalance_min_net_gain_pts": 0.0,
     "rebalance_sector_excess_enabled": true,
     "include_external_accounts": true,
     "sector_include_external": false,
