@@ -26,6 +26,8 @@ class HeldRow:
     sector_excess_pct: float = 0.0  # 섹터 soft/hard 대비 초과 % (없으면 0)
     sector: str = ""
     return_pct: float | None = None
+    held_bdays: int | None = None
+    strategy_key: str = "default"
 
 
 @dataclass
@@ -45,6 +47,9 @@ class SwapPair:
     buy_name: str
     buy_score: int
     reason: str = ""
+    net_score_gain: float = 0.0
+    cost_hurdle_pts: float = 0.0
+    regime_key: str = "sideways"
 
     @property
     def line(self) -> str:
@@ -60,6 +65,9 @@ class SwapPlan:
     skipped: str = ""
     cost_hurdle_pts: float = 0.0
     effective_min_diff: float = 0.0
+    regime_key: str = "sideways"
+    max_swaps: int = 0
+    capped_count: int = 0
 
     @property
     def lines(self) -> list[str]:
@@ -78,19 +86,40 @@ def _roundtrip_cost_pct() -> float:
     return _COST_FALLBACK_PCT
 
 
-def cost_adjusted_min_diff(cfg: dict | None = None) -> tuple[float, float, float]:
-    """(base_diff, cost_hurdle_pts, effective_min_diff)."""
+def _normalize_regime_key(regime_label: str = "") -> str:
+    text = str(regime_label or "").strip().upper()
+    if "PANIC" in text:
+        return "panic"
+    if "BULL" in text:
+        return "bull"
+    if "BEAR" in text:
+        return "bear"
+    return "sideways"
+
+
+def _safe_float(raw, default: float) -> float:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if value != value:
+        return default
+    return value
+
+
+def cost_adjusted_min_diff(cfg: dict | None = None, *, regime_label: str = "") -> tuple[float, float, float]:
+    """(base_diff, cost_hurdle_pts, effective_min_diff). 기존 3-튜플 반환을 유지한다."""
     cfg = cfg or get_portfolio_risk()
-    try:
-        base = max(0.0, float(cfg.get("rebalance_min_score_diff", 10)))
-    except (TypeError, ValueError):
-        base = 10.0
-    try:
-        mult = float(cfg.get("rebalance_cost_score_mult", 10.0))
-    except (TypeError, ValueError):
-        mult = 10.0
+    base = max(0.0, _safe_float(cfg.get("rebalance_min_score_diff", 10), 10.0))
+    mult = max(0.0, _safe_float(cfg.get("rebalance_cost_score_mult", 10.0), 10.0))
     cost_hurdle = round(_roundtrip_cost_pct() * mult, 1)
-    return base, cost_hurdle, base + cost_hurdle
+    regime_key = _normalize_regime_key(regime_label)
+    adj_map = cfg.get("rebalance_regime_diff_adj") or {}
+    adj = 0.0
+    if isinstance(adj_map, dict):
+        adj = _safe_float(adj_map.get(regime_key, 0.0), 0.0)
+    effective = round(max(cost_hurdle, base + adj + cost_hurdle), 1)
+    return base, cost_hurdle, effective
 
 
 def is_sell_candidate(
@@ -147,6 +176,22 @@ def holdings_from_portfolio(
                 ret_pct = float(bp) / 100.0
             except (TypeError, ValueError):
                 ret_pct = None
+        strategy_key = "default"
+        held_bdays = None
+        try:
+            from datetime import date
+
+            from trading.condition_strategy import count_business_days, load_position_strategy_meta
+
+            meta = load_position_strategy_meta().get(str(p.code))
+            if isinstance(meta, dict):
+                strategy_key = str(meta.get("strategy_key") or "default")
+                bought = meta.get("bought_date")
+                if bought:
+                    held_bdays = count_business_days(bought, date.today())
+        except Exception:
+            strategy_key = "default"
+            held_bdays = None
         rows.append(
             HeldRow(
                 code=p.code,
@@ -156,18 +201,69 @@ def holdings_from_portfolio(
                 sector_excess_pct=excess,
                 sector=sector,
                 return_pct=ret_pct,
+                held_bdays=held_bdays,
+                strategy_key=strategy_key,
             )
         )
     return rows
 
 
-def _is_protected(held: HeldRow, *, thr: int, min_excess: float, protect_score: int) -> bool:
-    """우량 보유 보호 — TRIGGER·섹터초과 트리밍은 보호하지 않음."""
+def _required_hold_bdays(held: HeldRow, cfg: dict) -> int:
+    default_hold = int(_safe_float(cfg.get("rebalance_min_hold_bdays", 1), 1))
+    raw = cfg.get("rebalance_min_hold_bdays_by_strategy")
+    if not isinstance(raw, dict):
+        return max(0, default_hold)
+    key = str(getattr(held, "strategy_key", "") or "default")
+    if key in raw:
+        return max(0, int(_safe_float(raw.get(key), default_hold)))
+    return max(0, int(_safe_float(raw.get("default", default_hold), default_hold)))
+
+
+def _is_protected(
+    held: HeldRow,
+    *,
+    thr: int,
+    min_excess: float,
+    protect_score: int,
+    min_hold_bdays: int = 0,
+    cfg: dict | None = None,
+) -> bool:
+    """우량 보유·신규 유예 보호. TRIGGER·섹터초과는 보호 예외."""
+    protected, _reason = _protect_reason(
+        held,
+        thr=thr,
+        min_excess=min_excess,
+        protect_score=protect_score,
+        min_hold_bdays=min_hold_bdays,
+        cfg=cfg,
+    )
+    return protected
+
+
+def _protect_reason(
+    held: HeldRow,
+    *,
+    thr: int,
+    min_excess: float,
+    protect_score: int,
+    min_hold_bdays: int = 0,
+    cfg: dict | None = None,
+) -> tuple[bool, str]:
     if int(held.sell_score) >= thr:
-        return False
+        return False, ""
     if float(held.sector_excess_pct) >= min_excess > 0:
-        return False
-    return int(held.held_score) >= protect_score
+        return False, ""
+    if int(held.held_score) >= protect_score:
+        return True, "우량 보유 보호"
+    cfg = cfg or {}
+    held_bdays = getattr(held, "held_bdays", None)
+    if held_bdays is None:
+        return False, ""
+    req = _required_hold_bdays(held, cfg) if cfg else max(0, int(min_hold_bdays or 0))
+    if int(held_bdays) < req:
+        key = str(getattr(held, "strategy_key", "") or "default")
+        return True, f"신규 보유 유예 ({key} {int(held_bdays)}영업일 / 기준 {req}영업일)"
+    return False, ""
 
 
 def _buy_blocked_for_held(
@@ -196,43 +292,60 @@ def propose_rebalance_swaps(
     *,
     cfg: dict | None = None,
     sell_threshold: int | None = None,
+    regime_label: str = "",
 ) -> SwapPlan:
     """교체 매매 후보 산출 (1매도:1매수, 비용 보정 점수차 · 동일/초과 섹터 차단)."""
     cfg = cfg or get_portfolio_risk()
-    base_diff, cost_hurdle, effective_min_diff = cost_adjusted_min_diff(cfg)
+    regime_key = _normalize_regime_key(regime_label)
+    base_diff, cost_hurdle, effective_min_diff = cost_adjusted_min_diff(cfg, regime_label=regime_label)
+    try:
+        max_swaps = int(_safe_float(cfg.get("rebalance_max_swaps_per_run", 2), 2))
+    except (TypeError, ValueError):
+        max_swaps = 2
     plan = SwapPlan(
         enabled=bool(cfg.get("rebalance_enabled", True)),
         cost_hurdle_pts=cost_hurdle,
         effective_min_diff=effective_min_diff,
+        regime_key=regime_key,
+        max_swaps=max_swaps,
     )
     if not plan.enabled:
         plan.skipped = "rebalance_enabled=false"
         return plan
+    if regime_key == "panic" and bool(cfg.get("rebalance_pause_in_panic", True)):
+        plan.skipped = "PANIC 국면: 교체 매매 일시 중단"
+        return plan
 
     thr = int(TRIGGER if sell_threshold is None else sell_threshold)
-    try:
-        min_excess = float(cfg.get("rebalance_min_excess_pct", 2.0))
-    except (TypeError, ValueError):
-        min_excess = 2.0
+    min_excess = _safe_float(cfg.get("rebalance_min_excess_pct", 2.0), 2.0)
     try:
         protect_score = int(cfg.get("rebalance_protect_score", 60))
     except (TypeError, ValueError):
         protect_score = 60
     block_same = bool(cfg.get("rebalance_block_same_sector_swap", True))
+    min_net = _safe_float(cfg.get("rebalance_min_net_gain_pts", 0.0), 0.0)
+    optimize = bool(cfg.get("rebalance_optimize_net_gain", True))
 
     held_codes = {h.code for h in holdings}
-    sell_pool = [
-        h
-        for h in holdings
-        if is_sell_candidate(
+    protect_notes: list[str] = []
+    sell_pool = []
+    for h in holdings:
+        if not is_sell_candidate(
             sell_score=h.sell_score,
             sector_excess_pct=h.sector_excess_pct,
             sell_threshold=thr,
             min_excess_pct=min_excess,
             cfg=cfg,
+        ):
+            continue
+        protected, reason = _protect_reason(
+            h, thr=thr, min_excess=min_excess, protect_score=protect_score, cfg=cfg
         )
-        and not _is_protected(h, thr=thr, min_excess=min_excess, protect_score=protect_score)
-    ]
+        if protected:
+            if reason:
+                protect_notes.append(f"{h.name or h.code}({h.code}): {reason}")
+            continue
+        sell_pool.append(h)
     buy_pool = sorted(
         [b for b in buys if b.code not in held_codes],
         key=lambda b: b.buy_score,
@@ -240,6 +353,8 @@ def propose_rebalance_swaps(
     )
     if not sell_pool or not buy_pool:
         plan.skipped = "매도 또는 매수 후보 없음"
+        if protect_notes:
+            plan.skipped = " · ".join(protect_notes)
         return plan
 
     blocked_sectors = {
@@ -248,38 +363,64 @@ def propose_rebalance_swaps(
         if (h.sector or "").strip() and float(h.sector_excess_pct) >= min_excess > 0
     }
 
-    used_buys: set[str] = set()
+    candidates: list[tuple[float, HeldRow, BuyRow, str]] = []
     sector_skip = 0
-    score_skip = 0
-    sell_pool_sorted = sorted(
-        sell_pool,
-        key=lambda h: (-int(h.sell_score), -float(h.sector_excess_pct), int(h.held_score)),
-    )
-    for held in sell_pool_sorted:
-        best: BuyRow | None = None
-        saw_eligible_score = False
+    for held in sell_pool:
         for b in buy_pool:
-            if b.code in used_buys:
-                continue
             if _buy_blocked_for_held(
                 held, b, blocked_sectors=blocked_sectors, block_same=block_same
             ):
                 sector_skip += 1
                 continue
-            if b.buy_score >= held.held_score + effective_min_diff:
-                best = b
-                saw_eligible_score = True
-                break
-        if best is None:
-            if not saw_eligible_score:
-                score_skip += 1
-            continue
-        used_buys.add(best.code)
-        why = (
-            f"매도점수 {held.sell_score}≥{thr}"
-            if held.sell_score >= thr
-            else f"섹터초과 {held.sector_excess_pct:.1f}%"
+            raw_diff = b.buy_score - held.held_score
+            if raw_diff < effective_min_diff:
+                continue
+            net_gain = round(raw_diff - cost_hurdle, 2)
+            if net_gain < min_net:
+                continue
+            why = (
+                f"매도점수 {held.sell_score}≥{thr}"
+                if held.sell_score >= thr
+                else f"섹터초과 {held.sector_excess_pct:.1f}%"
+            )
+            candidates.append((net_gain, held, b, why))
+
+    if optimize:
+        candidates.sort(
+            key=lambda row: (
+                -row[0],
+                -int(row[1].sell_score),
+                -float(row[1].sector_excess_pct),
+                int(row[1].held_score),
+            )
         )
+    else:
+        sell_order = {
+            h.code: i
+            for i, h in enumerate(
+                sorted(
+                    sell_pool,
+                    key=lambda h: (-int(h.sell_score), -float(h.sector_excess_pct), int(h.held_score)),
+                )
+            )
+        }
+        buy_order = {b.code: i for i, b in enumerate(buy_pool)}
+        candidates.sort(key=lambda row: (sell_order.get(row[1].code, 999), buy_order.get(row[2].code, 999)))
+
+    used_sells: set[str] = set()
+    used_buys: set[str] = set()
+    matched = 0
+    for net_gain, held, best, why in candidates:
+        if held.code in used_sells or best.code in used_buys:
+            continue
+        if max_swaps > 0 and matched >= max_swaps:
+            plan.capped_count += 1
+            used_sells.add(held.code)
+            used_buys.add(best.code)
+            continue
+        used_sells.add(held.code)
+        used_buys.add(best.code)
+        matched += 1
         plan.pairs.append(
             SwapPair(
                 sell_code=held.code,
@@ -291,18 +432,31 @@ def propose_rebalance_swaps(
                 reason=(
                     f"{why} · 점수차 {best.buy_score - held.held_score}"
                     f" (≥{effective_min_diff:.1f}=기본{base_diff:g}+비용{cost_hurdle:.1f})"
+                    f" · 순 점수차 {net_gain:+.1f}pt"
                 ),
+                net_score_gain=net_gain,
+                cost_hurdle_pts=cost_hurdle,
+                regime_key=regime_key,
             )
+        )
+    skip_bits = list(protect_notes)
+    if plan.capped_count:
+        skip_bits.append(
+            f"1회 최대 교체 건수 상한({max_swaps}건) 도달로 {plan.capped_count}건 보류"
         )
     if not plan.pairs:
         bits = [f"점수차 {effective_min_diff:.1f}점 미달"]
         if sector_skip:
             bits.append("동일/초과 섹터 교체 차단")
         plan.skipped = " · ".join(bits) + " — 보유 유지"
-        if sector_skip and score_skip:
+        if sector_skip:
             plan.skipped = (
                 f"동일/초과 섹터 교체 차단 및 점수차 {effective_min_diff:.1f}점 미달"
             )
+        if protect_notes and not sector_skip:
+            plan.skipped = " · ".join(protect_notes)
+    elif skip_bits:
+        plan.skipped = " · ".join(skip_bits)
     return plan
 
 
@@ -317,19 +471,26 @@ def format_swap_plan_report(plan: SwapPlan, *, summary: str = "") -> str:
         base = 10.0
     cost = float(plan.cost_hurdle_pts or 0.0)
     eff = float(plan.effective_min_diff or (base + cost))
+    regime = getattr(plan, "regime_key", "") or "sideways"
+    cap = int(getattr(plan, "max_swaps", 0) or 0)
     lines = [
         SEP,
         "[1] 포트폴리오 리밸런싱 점검",
+        f"* 시장 국면: {regime} (비용허들 {cost:.1f}pt / 실효 최소 점수차 {eff:.1f}pt / 상한 {cap}건)",
         f"* 교체 기준: 최소 점수차 {eff:.1f}점 (기본 {base:g} + 비용보정 {cost:.1f})",
     ]
     if plan.pairs:
+        lines.append(f"* 제안 교체 ({len(plan.pairs)}건):")
         for p in plan.pairs[:8]:
             lines.append(
                 f"* 매도 제안: {p.sell_name}({p.sell_code}) -> 매수 후보: {p.buy_name}({p.buy_code})"
             )
             if p.reason:
                 lines.append(f"  - 사유: {p.reason}")
-        status = summary or f"교체 후보 {len(plan.pairs)}건 산출"
+        if plan.skipped:
+            lines.append("* 제외/보류:")
+            lines.append(f"  - {plan.skipped}")
+        status = summary or "순 점수차 최적화 기준 교체 제안 완료 (자동 주문 미실행)"
     else:
         lines.append(f"* 매도 제안: 없음 ({plan.skipped or '후보 없음'})")
         status = summary or "교체 없이 보유 유지"
