@@ -435,7 +435,7 @@ def execute_pending(host: str, pending: PanicPending) -> list[PanicExecution]:
         fit_budget_to_deposit,
         market_closed_reason,
     )
-    from trading.fractional_manager import manager as fractional, position_notional_krw
+    from trading.fractional_manager import manager as fractional, position_notional_krw, split_buy_done_today
     from trading.market_analyzer import get_market_status
     from trading.portfolio_manager import MAX_WEIGHT_PCT, get_portfolio, sync_portfolio_deposit
     from trading.recm_scoring import ScaleIn
@@ -481,6 +481,11 @@ def execute_pending(host: str, pending: PanicPending) -> list[PanicExecution]:
                 else ""
             )
             or ("분할 주문 체결 대기 중" if st and st.pending else "")
+            or (
+                "당일 분할 매수 완료 — 다음 회차는 다음 거래일"
+                if split_buy_done_today(o.code, st)
+                else ""
+            )
             or trade_block_reason(o.code)
             or buy_block_reason(o.code)
             or ("이미 매수 주문 접수됨 (체결 대기 중)" if held is None and o.code in watched else "")

@@ -9,7 +9,7 @@
   1) run_total(조건식) 로 수급55%+차트25%+섹터5%+시황5%+유동성5%+재료5% 가중 통합 점수 → 총점 ≥ min_score 만 후보
      news 옵션: AI 뉴스·공시 점수(±30) 가감, 치명적 악재 종목은 0점으로 차단 (리포트에 차단 사유 표시)
   2) 순위: 총점 → 수급 점수 → 20일 평균 거래대금 (모두 내림차순)
-  3) 매수 불가 종목 제외: 분할 매수 한도 완료(기본 3/3, 평가≤500만원이면 최대 7회)·분할 주문 체결 대기·블랙리스트·매도 쿨다운·체결 대기 중·손절가 없음
+  3) 매수 불가 종목 제외: 분할 매수 한도 완료(기본 3/3, 평가≤500만원이면 최대 7회)·같은 종목 당일 분할 매수 1회·분할 주문 체결 대기·블랙리스트·매도 쿨다운·체결 대기 중·손절가 없음
      보유 종목은 추매 판정(recm_scoring.evaluate_additional_buy) 통과 시에만 추매 — 물타기 차단·비중 한도는 제외
   4) D+2 추정예수금 ≥ 예산 확인 후 1순위부터 순서대로
        현재가 조회 → 현재가 ≤ 손절가면 건너뜀
@@ -59,6 +59,7 @@ from trading.fractional_manager import (
     buy_cap_for_holding,
     clamp_followup_target,
     is_buy_maxed,
+    split_buy_done_today,
     manager as fractional,
     position_notional_krw,
     tranche_amount,
@@ -938,6 +939,11 @@ def apply_filters(cands: list[BuyCandidate], portfolio: Portfolio) -> None:
                 else ""
             )
             or ("분할 주문 체결 대기 중 (체결 확인 후 다음 회차 진행)" if st and st.pending else "")
+            or (
+                "당일 분할 매수 완료 — 다음 회차는 다음 거래일"
+                if split_buy_done_today(c.code, st)
+                else ""
+            )
             or (_panic_skip(m.state_name, review_panic) if m is not None and m.panic else "")
             or trade_block_reason(c.code)
             or buy_block_reason(c.code)
@@ -1962,6 +1968,8 @@ def skip_bucket(skip: str) -> str:
         return "패닉"
     if "VI" in s or "ka10054" in s or "안전장치" in s:
         return "안전장치·VI"
+    if "당일 분할" in s or "분할 매수" in s or "분할 주문" in s:
+        return "분할매수"
     if "잔액" in s or "배정" in s or "비중" in s or "한도" in s or "전략 최대" in s or "전략군 최대" in s:
         return "예산·비중"
     if "현재가" in s or "조회" in s:
