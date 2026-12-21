@@ -3,7 +3,7 @@
   auto_sell.schedule(기본 09:15·10:30·13:30·14:50) : auto sell 진단 자동 실행 → 실전 confirm 이면 y/n 승인, 모의·auto 면 즉시 매도
                                                    event_driven.exit_on_sell_news 면 재료 일정 점검 포함
                                                    (재료 소멸 보유 종목 → 최소 1/3 비중 축소 승인 대기)
-  auto_buy_schedule(기본 09:00~15:00 30분 간격)  : auto buy 최대예수금(budget=0) · cond 0,1,2,3,4 정기 실행 (평일·로그인·장중)
+  auto_buy_schedule(기본 09:10~15:00 30분 간격)  : auto buy 최대예수금(budget=0) · cond 0,1,2,3,4 정기 실행 (평일·로그인·장중). 진입 허용 전이면 허용 시각까지 대기
   recm_perf_time(기본 16:10)                      : recm_log.csv · review/signal_log.csv 의 5·10·20거래일 수익률(ret5/10/20) 채우기
   daily_briefing.time(기본 10:45)                 : AI 시스템 점검 브리핑·오류 시 auto_fix (telegram/daily_reviewer.py)
   watch_real_schedule.accounts                    : 타사 계좌 정기 점검 — mode=eval|anal (account_modes)
@@ -64,6 +64,25 @@ def _run_sell_diagnosis(hhmm: str) -> None:
         send_message(reply)
 
 
+def _wait_until_entry_start(hhmm: str) -> None:
+    """진입 필터 시작(기본 09:10) 전에 돈 정기 매수는 허용 시각까지 기다린다."""
+    try:
+        from utils.settings import get_entry_guard
+
+        start = str((get_entry_guard() or {}).get("start") or "09:10")
+        hour_s, minute_s = start.split(":", 1)
+        now = datetime.now()
+        target = now.replace(hour=int(hour_s), minute=int(minute_s), second=0, microsecond=0)
+    except Exception as exc:
+        print(f"[exit_scheduler] {hhmm} 진입 시작 시각 확인 실패: {exc}", flush=True)
+        return
+    wait = (target - now).total_seconds()
+    if wait <= 0 or wait > 20 * 60:
+        return
+    print(f"[exit_scheduler] {hhmm} 정기 auto buy — 진입 허용 {start} 까지 {int(wait)}초 대기", flush=True)
+    _stop_event.wait(wait)
+
+
 def _run_auto_buy(hhmm: str) -> None:
     """정기 auto buy — settings auto_buy_schedule (budget·cond_seq·news).
 
@@ -75,6 +94,9 @@ def _run_auto_buy(hhmm: str) -> None:
     host = _logged_in_host()
     if not host or not is_market_open():
         print(f"[exit_scheduler] {hhmm} 정기 auto buy 건너뜀 (로그인·장 시간 아님)", flush=True)
+        return
+    _wait_until_entry_start(hhmm)
+    if _stop_event.is_set():
         return
     cfg = get_auto_buy_schedule()
     budget = int(cfg.get("budget") or 0)

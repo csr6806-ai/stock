@@ -1839,12 +1839,17 @@ def del_auto_sell_time(time_str: str) -> tuple[list[str], bool]:
     return set_auto_sell_schedule([t for t in current if t != normalized]), True
 
 
-# 레거시 기본: 08:15~15:15 매시 :15 → 09:00~15:00 30분 간격으로 승격
+# 레거시 기본: 08:15~15:15 매시 :15 → 09:10~15:00 30분 간격으로 승격
+# 09:00 회차는 진입 허용(09:10) 전이라 후보가 전부 미주문된다.
 _LEGACY_AUTO_BUY_SCHEDULE = [
     "08:15", "09:15", "10:15", "11:15", "12:15", "13:15", "14:15", "15:15",
 ]
-_DEFAULT_AUTO_BUY_SCHEDULE_30M = [
+_PREV_DEFAULT_AUTO_BUY_SCHEDULE_30M = [
     "09:00", "09:30", "10:00", "10:30", "11:00", "11:30",
+    "12:00", "12:30", "13:00", "13:30", "14:00", "14:30", "15:00",
+]
+_DEFAULT_AUTO_BUY_SCHEDULE_30M = [
+    "09:10", "09:30", "10:00", "10:30", "11:00", "11:30",
     "12:00", "12:30", "13:00", "13:30", "14:00", "14:30", "15:00",
 ]
 
@@ -1854,7 +1859,7 @@ def get_auto_buy_schedule() -> dict:
 
     budget=0 이면 실행 시 D+2 추정예수금 전액(최대 예수금)을 쓴다.
     레거시 기본 3천만(30_000_000)은 0으로 승격한다.
-    레거시 매시 :15 스케줄은 09:00~15:00 30분 간격으로 승격한다.
+    레거시 매시 :15 스케줄과 진입 전 09:00 기본 회차는 09:10 시작 30분 간격으로 승격한다.
     """
     defaults = load_json(DEFAULT_FILE).get("auto_buy_schedule", {})
     merged = {**defaults, **load_settings().get("auto_buy_schedule", {})}
@@ -1874,7 +1879,7 @@ def get_auto_buy_schedule() -> dict:
     # 사용자가 손대지 않은 구 기본(:15 매시)만 새 기본(30분)으로 승격
     if isinstance(schedule, list):
         sorted_sched = _sort_unique_times(schedule)
-        if sorted_sched == _LEGACY_AUTO_BUY_SCHEDULE:
+        if sorted_sched in (_LEGACY_AUTO_BUY_SCHEDULE, _PREV_DEFAULT_AUTO_BUY_SCHEDULE_30M):
             schedule = list(_DEFAULT_AUTO_BUY_SCHEDULE_30M)
             persist = {**(persist or {}), "schedule": list(schedule)}
     if persist:
