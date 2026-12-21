@@ -28,7 +28,8 @@ from telegram.commands.recm_cmd import start_locked
 from telegram.commands.sell_cmd import _on_expire, format_diagnosis
 from telegram.tel_send import send_html_blocks, send_message
 from trading import auto_sell
-from trading.auto_buy import AutoBuyError, fit_budget_to_deposit, market_closed_reason
+from trading.auto_buy import AutoBuyError, fit_budget_to_deposit, is_max_deposit_mode, market_closed_reason
+from trading.total_score import weights_text
 from trading.auto_sell import AutoSellError
 from trading.fractional_manager import MAX_STEP
 from trading.portfolio_manager import try_portfolio
@@ -57,7 +58,7 @@ USAGE = (
     "  watch clear — 전체 초기화\n"
     "  watch recm [그룹명] [news] — 조건검색 통과 종목 recmtotal 추천\n"
     "  watch analyze [그룹명] [news] — 전 종목 채점 (조건 통과 여부 표시)\n"
-    "  watch buy {투자금액} [그룹명] [news] — 3분할 순차 매수 + 자동 손절 (예: watch buy 1000000 news)\n"
+    "  watch buy {투자금액} [그룹명] [news] — 순차 매수 + 자동 손절 (최대예수금이면 1차 전액, 아니면 3분할 · 예: watch buy 1000000 news)\n"
     "  watch sell [그룹명] [news] — 보유 중인 관심종목 매도 진단 → y/n 승인 후 시장가 매도\n"
     "  watch groups — 영웅문 관심그룹 목록 + 그룹별 종목 (실시간 조회)\n"
     "  watch group {그룹명} — 그 그룹 종목 리스트·현재가 (예: watch group 관심종목)\n"
@@ -348,7 +349,7 @@ def _handle_screen(group_query: str = "", *, include_all: bool, news: bool) -> s
     what = "전 종목 채점" if include_all else "조건검색 통과 종목 추천"
     return _with_note(
         f"{WATCH_BADGE}\n{source} {len(items)}종목 {what} 시작 — 일봉 조건검색(골든크로스·눌림목·거래량 급증·RSI 과매도 탈출) → "
-        f"recmtotal(수급55+차트25+섹터5+시황5+유동성5+재료5%{' + AI 뉴스' if news else ''}) 채점 (종목당 약 6초)",
+        f"recmtotal({weights_text()}{' + AI 뉴스' if news else ''}) 채점 (종목당 약 6초)",
         note,
     )
 
@@ -402,11 +403,16 @@ def _handle_buy(raw: str, group_query: str, news: bool) -> str:
     if busy:
         return busy
     min_score = get_watch_settings()["min_score"]
+    split_note = (
+        "최대예수금 모드 — 1차 타겟 전액 집행"
+        if is_max_deposit_mode(budget, deposit)
+        else f"{MAX_STEP}분할 순차 매수 (평가 500만원 이하면 최대 7회)"
+    )
     return _with_note(
         f"{WATCH_BADGE}\n[Watch Buy] 시작 — {source} {count}종목 · 예산 {budget:,}원 (D+2 추정예수금 {deposit:,}원)"
         + fit_note
         + (" · news 옵션 적용 (+AI 뉴스 분석)" if news else "")
-        + f"\n조건검색 통과 → recmtotal 채점 → {min_score}점 이상 1순위부터 {MAX_STEP}분할 순차 매수 "
+        + f"\n조건검색 통과 → recmtotal 채점 → {min_score}점 이상 1순위부터 {split_note} "
         "(시황 게이트·비중 20% 한도·추매 검증·접수 즉시 자동 손절 감시)",
         note,
     )

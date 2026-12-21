@@ -146,6 +146,29 @@ class GetSafetyGuardDefaultsTest(unittest.TestCase):
             cfg = get_safety_guard()
         self.assertEqual(cfg["vi_max_daily_count"], 2)
         self.assertEqual(cfg["vi_fail_closed_surge_pct"], 10.0)
+        self.assertEqual(cfg["max_daily_buys"], 20)
+
+    def test_legacy_max_daily_buys_migrates_to_20(self) -> None:
+        import json
+        import tempfile
+        from pathlib import Path
+        import shutil
+        from utils import settings as st
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = Path(__file__).resolve().parent.parent / "config" / "data" / "settings-default.json"
+            default = root / "settings-default.json"
+            settings = root / "settings.json"
+            shutil.copy(src, default)
+            raw = json.loads(default.read_text(encoding="utf-8"))
+            raw["safety_guard"]["max_daily_buys"] = 10
+            settings.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+            with mock.patch.multiple(st, DEFAULT_FILE=default, SETTINGS_FILE=settings):
+                cfg = st.get_safety_guard()
+            self.assertEqual(cfg["max_daily_buys"], 20)
+            saved = json.loads(settings.read_text(encoding="utf-8"))
+            self.assertEqual(saved["safety_guard"]["max_daily_buys"], 20)
 
 
 if __name__ == "__main__":

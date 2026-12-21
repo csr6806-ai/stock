@@ -1244,6 +1244,22 @@ def get_safety_guard() -> dict:
         block["vi_fail_closed_surge_pct"] = float(block.get("vi_fail_closed_surge_pct", 10.0))
     except (TypeError, ValueError):
         block["vi_fail_closed_surge_pct"] = 10.0
+    try:
+        block["max_daily_buys"] = max(0, int(block.get("max_daily_buys", 20)))
+    except (TypeError, ValueError):
+        block["max_daily_buys"] = 20
+    # 이전 기본값 10이 settings.json 에 남아 있으면 일일 매수 한도 20으로 승격
+    raw_sg = (load_settings().get("safety_guard") or {}) if SETTINGS_FILE.exists() else {}
+    try:
+        if "max_daily_buys" in raw_sg and int(raw_sg.get("max_daily_buys")) == 10:
+            block["max_daily_buys"] = 20
+            settings = load_settings()
+            sg = dict(settings.get("safety_guard") or {})
+            sg["max_daily_buys"] = 20
+            settings["safety_guard"] = sg
+            save_settings(settings)
+    except (TypeError, ValueError, OSError):
+        block["max_daily_buys"] = 20
     return block
 
 
@@ -2222,7 +2238,9 @@ def _exit_policy_lines() -> list[str]:
         f" · 호가 잔량 ≥ 주문×{eg.get('book_depth_mult')} · 체결강도 ≥{eg.get('min_strength')}"
         f" · VWAP +{eg.get('vwap_max_premium_pct')}% 이내 · 손익비 ≥{eg.get('min_rr')}"
         f" · 손실 매도 후 {eg.get('loss_reentry_days')}영업일 재진입 금지",
-        "  · 자동 매수는 차단, 텔레그램 수동 buy 는 경고 후 y/n",
+        "  · 유동성·당일 페이스는 참고만 하고 매수를 막지 않음"
+        " · 자동 매수는 시간·Panic·스프레드 등 hard 사유만 차단하고, soft 미달은 ½배정 통과"
+        " · 텔레그램 수동 buy 는 경고 후 y/n",
     ]
 
 

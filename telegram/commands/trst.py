@@ -20,7 +20,7 @@ def handle_trst(drawdown_raw: str, min_profit_raw: str) -> str:
 
     drawdown, min_profit = result
     return (
-        "트레일링 스탑 설정을 저장했습니다.\n"
+        "트레일링 스탑 대체값을 저장했습니다. 실제 감시는 ATR 기준이고, ATR을 못 구할 때만 아래 값을 씁니다.\n"
         f"고점대비 하락률: {format_rate(drawdown)}%\n"
         f"최소 발동 수익률: {format_rate(min_profit)}%"
     )

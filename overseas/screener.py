@@ -172,7 +172,9 @@ def screen_us_watchlist(
     total.run_at = datetime.now()
     screen = UsScreen(total, include_all=include_all)
     if progress:
-        progress(f"[us watch] {len(items)}종목 조건검색 → 차트30%+수급대체70%+시황 (국내 수급 TR 없음)")
+        from trading.total_score import weights_text
+
+        progress(f"[us watch] {len(items)}종목 조건검색 → {weights_text()} (국내 수급 TR 없음)")
     screen.hits = asyncio.run(_filter_conditions(host, items, progress))
     targets = [h for h in screen.hits if not h.error and (include_all or h.passed)]
     if progress and targets:

@@ -17,6 +17,7 @@ from telegram.tel_send import send_html_blocks, send_message
 # recm/auto/sell 경로만 로드돼도 handoff 알림이 나가도록 연결
 set_notify(send_message)
 from trading import recm_sd, recm_total
+from trading.total_score import weights_text
 from trading.recm_backtest import run_backtest
 from trading.recm_guide import get_guide_sections
 from trading.recm_log import performance_report
@@ -253,6 +254,6 @@ def handle_recmtotal(args: list[str]) -> str:
     return (
         f"[recmtotal] {condition_labels(cond_seqs) if len(cond_seqs) > 1 else condition_label(cond_seqs[0])}"
         f" (조건 {cond_seq}) 종합 추천을 시작합니다. ({STRATEGIES[strategy]} 전략 · 최대 {max_stocks}종목, "
-        "종목당 약 6초 — 수급55%+차트25%+섹터5%+시황5%+유동성5%+재료5%"
+        f"종목당 약 6초 — {weights_text()}"
         + (" + AI 뉴스·공시, 치명적 악재 0점 차단)" if news else ")")
     )

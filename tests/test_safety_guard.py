@@ -22,7 +22,7 @@ CFG = {
     "stock_surge_pct": 15.0,
     "upper_limit_pct": 97.0,
     "vi_cooldown_min": 10,
-    "max_daily_buys": 10,
+    "max_daily_buys": 20,
     "max_daily_buy_pct": 50.0,
 }
 NOW = datetime(2026, 10, 19, 10, 30, 0)
@@ -77,7 +77,8 @@ class PureCheckTest(unittest.TestCase):
         self.assertFalse(sg.check_vi(None, NOW, CFG).blocking)
 
     def test_order_limit(self) -> None:
-        self.assertFalse(sg.check_order_limit({"buys": 10, "buy_amount": 0}, 1, 10_000_000, CFG).ok)
+        self.assertFalse(sg.check_order_limit({"buys": 20, "buy_amount": 0}, 1, 10_000_000, CFG).ok)
+        self.assertTrue(sg.check_order_limit({"buys": 19, "buy_amount": 0}, 1, 10_000_000, CFG).ok)
         self.assertFalse(sg.check_order_limit({"buys": 1, "buy_amount": 4_900_000}, 200_000, 10_000_000, CFG).ok)
         self.assertTrue(sg.check_order_limit({"buys": 1, "buy_amount": 1_000_000}, 200_000, 10_000_000, CFG).ok)
 

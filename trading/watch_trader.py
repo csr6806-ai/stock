@@ -2,7 +2,7 @@
 
   관심종목 조건검색(watch_screener) 통과 종목을 recmtotal 기준 채점 → 총점 ≥ watchlist.min_score 만 후보
   이후는 auto buy 와 동일한 안전장치를 그대로 쓴다 (trading/auto_buy 함수 재사용):
-    시황 게이트(소속 시장 Panic → 일반 매수 차단·패닉 추매 검토 · Bear 50%) · 섹터 나홀로 상승 70%
+    시황 게이트(소속 시장 Panic → 일반 매수 차단·패닉 추매 검토 · Bear 배정 90%) · 섹터 나홀로 상승 70%
     3분할 매수(fractional_manager, 3/3 완료 차단·체결 확인 후 단계 기록) · 계좌 최대 비중 20%(portfolio_manager)
     보유 종목 추매 타당성 검증(물타기 차단) · 블랙리스트·쿨다운·보유 종목 상한 · 진입 필터(entry_guard)
     · 접수 즉시 자동 청산(손절·익절·트레일링) 감시 등록
@@ -154,10 +154,15 @@ def format_watch_buy_report(out: WatchBuyResult) -> str:
     if result.blocked_all:
         lines.append(f"> 전면 차단: {result.blocked_all}")
         return "\n".join(lines + panic_report_lines(result, "보유 종목"))
-    lines.append(
-        f"* {MAX_STEP}분할 매수: 종목별 타겟 예산의 1/{MAX_STEP}씩 · 체결 확인 후 단계 기록 · "
-        f"{MAX_STEP}/{MAX_STEP} 완료 종목 차단 · 접수 즉시 자동 손절 감시"
-    )
+    if result.max_deposit_mode:
+        lines.append(
+            "* 분할 매수: 최대예수금 모드 — 1차 타겟 전액 집행 후 추가 분할 생략 · 접수 즉시 자동 손절 감시"
+        )
+    else:
+        lines.append(
+            f"* {MAX_STEP}분할 매수: 종목별 타겟 예산의 1/{MAX_STEP}씩 · 체결 확인 후 단계 기록 · "
+            f"{MAX_STEP}/{MAX_STEP} 완료 후 평가 500만원 이하면 최대 7회 · 접수 즉시 자동 손절 감시"
+        )
     if result.news_blocked:
         lines.append(
             f"* 치명적 악재로 매수 제외 {len(result.news_blocked)}종목: {' / '.join(result.news_blocked)}"
