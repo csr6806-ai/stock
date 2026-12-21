@@ -198,6 +198,15 @@ def _scope_match(scope: list[str], label: str) -> bool:
 
 
 def _resolve_host() -> str:
+    """키움 시세 호스트. config.HOST 는 없고, 로그인 세션의 get_host_url 이 정본이다."""
+    try:
+        from utils.session import get_host_url
+
+        host = str(get_host_url() or "").strip()
+        if host:
+            return host
+    except Exception:
+        pass
     try:
         from config import config as cfg
 
@@ -206,39 +215,54 @@ def _resolve_host() -> str:
         return ""
 
 
-def _positions_from_hantu(sector_of: Callable[[str], str], host: str) -> list[ExternalPosition]:
+def _positions_from_ledger(
+    account_name: str,
+    source: str,
+    sector_of: Callable[[str], str],
+    host: str,
+) -> list[ExternalPosition]:
+    """타사 보유를 현재가(ka10001)로 평가한다. 시세가 없는 종목만 장부원가."""
     from trading.external_account import calculate_external_portfolio, manager
 
-    account = manager.find("한투") or "한투"
-    out: list[ExternalPosition] = []
+    account = manager.find(account_name) or account_name
+    holdings = list(manager.holdings(account) or [])
+    if not holdings:
+        return []
+    priced: dict[str, float] = {}
     if host:
         try:
             pf = calculate_external_portfolio(account, host)
-            for p in pf.evaluated:
-                code = p.holding.code
-                out.append(
-                    ExternalPosition(
-                        code=code,
-                        name=p.holding.name or code,
-                        sector=_norm_sector(sector_of(code)),
-                        eval_amount=_safe_amt(p.value),
-                        source="한투",
-                    )
-                )
-            return out
+            for p in pf.positions:
+                if p.ok and _safe_amt(p.value) > 0:
+                    priced[str(p.holding.code)] = _safe_amt(p.value)
         except Exception as exc:
-            _emit(logging.WARNING, f"한투 실시간 평가 실패 — 장부원가 사용: {exc}")
-    for h in manager.holdings(account):
+            _emit(logging.WARNING, f"{source} 실시간 평가 실패 — 장부원가 사용: {exc}")
+    out: list[ExternalPosition] = []
+    cost_n = 0
+    for h in holdings:
+        amount = priced.get(str(h.code))
+        if amount is None or amount <= 0:
+            amount = _safe_amt(h.cost)
+            cost_n += 1
         out.append(
             ExternalPosition(
                 code=h.code,
                 name=h.name or h.code,
                 sector=_norm_sector(sector_of(h.code)),
-                eval_amount=_safe_amt(h.cost),
-                source="한투",
+                eval_amount=amount,
+                source=source,
             )
         )
+    if cost_n:
+        _emit(
+            logging.INFO,
+            f"{source} 평가 {len(out) - cost_n}종 시세 · {cost_n}종 장부원가",
+        )
     return out
+
+
+def _positions_from_hantu(sector_of: Callable[[str], str], host: str) -> list[ExternalPosition]:
+    return _positions_from_ledger("한투", "한투", sector_of, host)
 
 
 def _latest_samsung_xlsx() -> Path | None:
@@ -252,9 +276,24 @@ def _latest_samsung_xlsx() -> Path | None:
     return max(candidates, key=lambda p: p.stat().st_mtime)
 
 
-def _positions_from_samsung(sector_of: Callable[[str], str]) -> list[ExternalPosition]:
+def _positions_from_samsung(
+    sector_of: Callable[[str], str], host: str = ""
+) -> list[ExternalPosition]:
     from trading.samsung_balance import parse_samsung_balance
     from utils.stock_lookup import find_code_in_index
+
+    if host:
+        live = _positions_from_ledger("삼증", "삼증", sector_of, host)
+        if live:
+            from trading.external_account import manager
+
+            account = manager.find("삼증")
+            costs = (
+                {h.code: _safe_amt(h.cost) for h in manager.holdings(account)} if account else {}
+            )
+            marked = any(abs(p.eval_amount - costs.get(p.code, -1.0)) >= 1.0 for p in live)
+            if marked:
+                return live
 
     path = _latest_samsung_xlsx()
     if path is None:
@@ -335,7 +374,7 @@ def _collect_external_positions(
                 status = STATUS_FALLBACK
         if any(_scope_match(scope, label) for label in ("삼증", "삼성증권", "삼성")):
             try:
-                positions.extend(_positions_from_samsung(sector_fn))
+                positions.extend(_positions_from_samsung(sector_fn, host_s))
             except Exception as exc:
                 _emit(logging.WARNING, f"삼증 익스포저 수집 실패: {exc}")
                 status = STATUS_FALLBACK
