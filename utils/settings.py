@@ -1711,6 +1711,32 @@ def get_recm_backtest_settings() -> dict:
         block["min_ic_samples"] = max(1, int(block.get("min_ic_samples", 15)))
     except (TypeError, ValueError):
         block["min_ic_samples"] = 15
+    try:
+        block["mfe_capture_min_mfe_pct"] = max(0.0, float(block.get("mfe_capture_min_mfe_pct", 1.0)))
+    except (TypeError, ValueError):
+        block["mfe_capture_min_mfe_pct"] = 1.0
+    block["include_60_band"] = bool(block.get("include_60_band", True))
+    try:
+        block["whipsaw_warn_rate_pct"] = max(0.0, float(block.get("whipsaw_warn_rate_pct", 35.0)))
+    except (TypeError, ValueError):
+        block["whipsaw_warn_rate_pct"] = 35.0
+    raw_sweep = block.get("stop_sweep_candidates_pct", [-3.0, -5.0, -7.0, -8.0, None])
+    cleaned: list = []
+    if isinstance(raw_sweep, (list, tuple)):
+        for item in raw_sweep:
+            if item is None:
+                cleaned.append(None)
+                continue
+            try:
+                value = float(item)
+            except (TypeError, ValueError):
+                continue
+            if value != value:
+                continue
+            cleaned.append(value)
+    if not cleaned:
+        cleaned = [-3.0, -5.0, -7.0, -8.0, None]
+    block["stop_sweep_candidates_pct"] = cleaned
     return block
 
 

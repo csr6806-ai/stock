@@ -68,7 +68,11 @@
     "include_slippage": true,
     "stop_loss_pct": -5.0,
     "min_bucket_samples": 5,
-    "min_ic_samples": 15
+    "min_ic_samples": 15,
+    "stop_sweep_candidates_pct": [-3.0, -5.0, -7.0, -8.0, null],
+    "mfe_capture_min_mfe_pct": 1.0,
+    "include_60_band": true,
+    "whipsaw_warn_rate_pct": 35.0
   },
   "max_holdings": 0,
   "nextday_pick": {
