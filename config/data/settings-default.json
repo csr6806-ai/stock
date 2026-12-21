@@ -92,7 +92,13 @@
     "cond_seq": "0",
     "top_n": 3,
     "morning_enabled": true,
-    "morning_time": "09:30"
+    "morning_time": "09:30",
+    "use_composite_rank_key": true,
+    "leader_bonus_per_pt": 1.0,
+    "leader_bonus_cap": 8.0,
+    "min_avg_value_krw": 0,
+    "stock_event_warn_penalty": 0,
+    "pick_history_log_enabled": true
   },
   "pick_filter": {
     "exclude_held_in_pick": true,
