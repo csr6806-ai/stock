@@ -16,7 +16,7 @@
   계획 정합    수동: 현재가 ≤ 추천 진입가 × 1.02 · 목표가 > 현재가 · 손익비 ≥ min_rr
                 자동: 계획 진입가·RR 필터는 **차단하지 않음** — 표시·½ soft만 (SKIP 삭제)
   (업종 분산은 trading/portfolio_risk 가 맡는다 — 섹터 Hard 기각 · Soft 배정액 축소)
-  장 초반      10:30 전 당일 신규 진입 3종목까지
+  장 초반      10:30 전 당일 신규 진입 5종목까지
   재진입       손실 매도 후 2영업일 동안 재매수 금지
   상한가       현재가 ≥ 상한가 × 97% 금지
   재무/시총    ka10001 PER·PBR·ROE·시총(억원)·250일 고저 위치 (total_score 가중치와 독립)
@@ -1039,7 +1039,11 @@ def check_plan(
 
 def check_early(today_codes: list[str], code: str, now: datetime, cfg: dict) -> GuardCheck:
     used = [c for c in today_codes if c != code]
-    limit = int(cfg["early_max_entries"])
+    try:
+        limit = int(cfg.get("early_max_entries", 5))
+    except (TypeError, ValueError):
+        limit = 5
+    limit = max(0, limit)
     if not _before(now, cfg["early_until"]):
         return GuardCheck("early", "장 초반", True, f"{cfg['early_until']} 이후 (당일 진입 {len(used)}종목)")
     ok = len(used) < limit
