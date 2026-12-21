@@ -541,6 +541,15 @@ class FractionalOrderManager:
     @staticmethod
     def _filled_today(host: str, code: str, order: PendingOrder) -> int:
         """ka10076 당일 체결 내역에서 주문번호의 체결 수량 합. 조회 실패면 -1."""
+        filled, _open_qty = FractionalOrderManager._fill_progress(host, code, order)
+        return filled
+
+    @staticmethod
+    def _fill_progress(host: str, code: str, order: PendingOrder) -> tuple[int, int]:
+        """(체결 수량, 미체결 수량). 조회 실패면 (-1, 0).
+
+        미체결 수량이 응답에 없으면 주문 수량 − 체결 수량으로 본다.
+        """
         from api.ka10076 import fn_ka10076
         from utils.order_session import is_mock
 
@@ -549,10 +558,18 @@ class FractionalOrderManager:
         )
         if result.get("return_code") not in (0, "0", None):
             print(f"[fractional] {code} 체결 조회 실패: {result.get('return_msg')}", flush=True)
-            return -1
+            return -1, 0
         target = order.ord_no.lstrip("0")
         rows = [r for r in result.get("cntr") or [] if str(r.get("ord_no", "")).lstrip("0") == target]
-        return sum(abs_int(r.get("cntr_qty")) for r in rows)
+        filled = sum(abs_int(r.get("cntr_qty")) for r in rows)
+        open_vals = [abs_int(r.get("oso_qty")) for r in rows if str(r.get("oso_qty") or "").strip() != ""]
+        if open_vals:
+            open_qty = max(open_vals)
+        elif filled <= 0:
+            open_qty = max(0, int(order.qty or 0))
+        else:
+            open_qty = max(0, int(order.qty or 0) - filled)
+        return filled, open_qty
 
     @staticmethod
     def _held_qty(host: str, code: str) -> int | None:
@@ -580,7 +597,12 @@ class FractionalOrderManager:
                 else:
                     self._drop_order(code, order.ord_no)
                 continue
-            filled = self._filled_today(host, code, order)
+            filled, open_qty = self._fill_progress(host, code, order)
+            if filled < 0:
+                continue
+            # 매수는 잔량이 남아 있으면 일부 체결만으로 단계를 올리지 않는다.
+            if order.side == SIDE_BUY and filled < int(order.qty or 0) and open_qty > 0:
+                continue
             if filled > 0:
                 self._apply_fill(code, order.ord_no, filled, "체결 확인")
 

@@ -1135,6 +1135,39 @@ def _apply_followup_decision(
         )
         return "hold", ev
 
+    # 추격가만 손익비·VWAP 미달이면 원래 지정가는 유지한다.
+    # 한 틱 상향 때문에 잔량을 취소하면 일부만 체결된 소액 보유가 남는다.
+    if ev.action in ("CANCEL_LOW_RR", "CANCEL_VWAP"):
+        resting = float(job.ord_uv or 0) or orig
+        if row is not None:
+            row_px = float(_parse_price(row.get("ord_pric", "")) or 0)
+            if row_px > 0:
+                resting = row_px
+        if resting > 0 and float(proposed_price) > resting + 1e-9:
+            rest_ev = evaluate_followup_action(
+                orig_order_price=orig,
+                proposed_price=resting,
+                signal_ts=signal_ts,
+                now_ts=now_ts,
+                stop_price=float(job.stop_price or 0),
+                target_price=float(job.target_price or 0),
+                vwap_price=mkt.get("vwap_price"),
+                best_bid=mkt.get("best_bid"),
+                best_ask=mkt.get("best_ask"),
+                tick_size=float(krx_tick_size(int(resting))) if resting > 0 else tick,
+                vi_hard_blocked=mkt.get("vi_hard_blocked"),
+                cfg=guards,
+                entry_score=float(job.entry_score) if job.entry_score else None,
+                regime=_followup_regime(job.host, job.stk_cd),
+            )
+            if not str(rest_ev.action).startswith("CANCEL_"):
+                print(
+                    f"[time] {label} 추격가 미달({ev.action}: {ev.detail}) — "
+                    f"지정가 {resting:,.0f}원 주문 유지",
+                    flush=True,
+                )
+                return "hold", rest_ev
+
     # CANCEL_*
     status = {
         "CANCEL_STALE": "cancelled_stale",
@@ -1268,6 +1301,15 @@ def _run_job(job: BuyFollowupJob) -> None:
                 (cur / anchor_price - 1.0) * 100.0 if anchor_price > 0 and cur > 0 else None
             )
             cap = _max_chase_price(anchor_price, max_chase_pct)
+
+            # 현재가가 아직 지정가 이하이면 주문이 체결될 수 있다. 호가를 올리지 않고 기다린다.
+            resting_px = int(base) if base and base > 0 else 0
+            if resting_px > 0 and cur > 0 and cur <= resting_px:
+                print(
+                    f"[time] {label} 현재가 {cur:,}원 ≤ 지정가 {resting_px:,}원 — 미체결 잔량 대기",
+                    flush=True,
+                )
+                continue
 
             # 현재가가 이미 추격 상한 초과 → 취소 후 중단 (시장가 전환 금지)
             if cap is not None and cur > 0 and cur > cap:
