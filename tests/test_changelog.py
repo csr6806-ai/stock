@@ -306,6 +306,76 @@ class CommandTest(_Project):
         self.assertEqual(attached, 0)
         self.assertIsNone(cl.get_entry(auto.id, self.base).pr)
 
+    def test_newest_overlapping_notice_wins(self) -> None:
+        self.record()
+        cl.publish_change_notice(
+            title="예전 요건",
+            summary="예전 요약",
+            details=["예전"],
+            files=["trading/a.py", "command_guide.md"],
+            pr=121,
+            root=self.root,
+        )
+        cl.publish_change_notice(
+            title="장 초반 진입 한도",
+            summary="진입 한도를 5로 올림",
+            details=["10:30 전 5종목"],
+            files=["trading/a.py"],
+            pr=125,
+            root=self.root,
+        )
+        (self.root / "trading" / "a.py").write_text("A = 21\n", encoding="utf-8")
+        entry = self.record(title="자동 감지 (프로그램 시작 시)", kind=cl.KIND_AUTO)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.pr, 125)
+        self.assertEqual(entry.title, "장 초반 진입 한도")
+        notice = cl.detect_notice_text(entry, base=self.base)
+        self.assertTrue(notice.startswith("#125 "), msg=notice)
+        self.assertIn("> 상세: 변경이력 125", notice)
+
+    def test_single_file_overlap_matches_notice(self) -> None:
+        self.record()
+        cl.publish_change_notice(
+            title="한 파일만 겹침",
+            summary="한 파일 변경도 PR 로 붙인다",
+            details=["단일 파일"],
+            files=["trading/a.py", "trading/missing.py", "main.py", "utils/none.py", "api/none.py"],
+            pr=126,
+            root=self.root,
+        )
+        (self.root / "trading" / "a.py").write_text("A = 22\n", encoding="utf-8")
+        entry = self.record(title="자동 감지 (프로그램 시작 시)", kind=cl.KIND_AUTO)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.pr, 126)
+
+    def test_backfill_utc_notice_matches_kst_entry(self) -> None:
+        self.record()
+        (self.root / "trading" / "a.py").write_text("A = 23\n", encoding="utf-8")
+        auto = self.record(title="자동 감지 (프로그램 시작 시)", kind=cl.KIND_AUTO)
+        self.assertIsNotNone(auto)
+        self.assertIsNone(auto.pr)
+        cl.publish_change_notice(
+            title="시간대만 다른 배포",
+            summary="UTC 알림과 KST 재기동을 맞춘다",
+            details=["9시간 차이"],
+            files=["trading/other.py"],
+            pr=127,
+            root=self.root,
+        )
+        entries = cl.load_entries(self.base)
+        entries[-1].at = "2026-12-21T09:45:00"
+        cl._rewrite_entries(entries, self.base)
+        notices = cl.load_change_notices(self.root)
+        notices[-1]["at"] = "2026-12-21T00:44:24"
+        cl.notices_path(self.root).write_text(
+            json.dumps(notices[-1], ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        attached = cl.attach_missing_prs_from_notices(root=self.root, base=self.base)
+        self.assertEqual(attached, 1)
+        filled = cl.get_entry(auto.id, self.base)
+        self.assertEqual(filled.pr, 127)
+        self.assertTrue(cl.summary_line(filled).startswith("#127 "))
+
     def test_empty_notice_files_still_match_on_deploy(self) -> None:
         self.record()
         cl.publish_change_notice(

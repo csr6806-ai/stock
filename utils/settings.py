@@ -465,6 +465,19 @@ def get_nextday_pick() -> dict:
     }
 
 
+_DEFAULT_AUTO_BUY_COND_SEQ = "0,1,2,3,4"
+_LEGACY_AUTO_BUY_COND_SEQS = {"0,1,2", "0 1 2"}
+
+
+def _canonical_cond_seq(value: object) -> str:
+    return ",".join(part for part in str(value or "").replace(",", " ").split() if part)
+
+
+def _is_legacy_auto_buy_cond_seq(value: object) -> bool:
+    raw = str(value or "").strip()
+    return raw in _LEGACY_AUTO_BUY_COND_SEQS or _canonical_cond_seq(raw) == "0,1,2"
+
+
 def get_auto_buy_settings() -> dict:
     """auto buy 설정 {cond_seq, min_score, max_stocks, limit_ticks, gemini_gate…}."""
     defaults = load_json(DEFAULT_FILE).get("auto_buy", {})
@@ -499,6 +512,9 @@ def get_auto_buy_settings() -> dict:
             migrated_ab["min_combined_scale"] = 0.30
     except (TypeError, ValueError):
         pass
+    if _is_legacy_auto_buy_cond_seq(raw_ab.get("cond_seq")):
+        merged["cond_seq"] = _DEFAULT_AUTO_BUY_COND_SEQ
+        migrated_ab["cond_seq"] = _DEFAULT_AUTO_BUY_COND_SEQ
     if migrated_ab:
         try:
             settings = load_settings()
@@ -519,7 +535,7 @@ def get_auto_buy_settings() -> dict:
     if place_above <= band_max:
         place_above = band_max + 1
     return {
-        "cond_seq": str(merged.get("cond_seq", "0")),
+        "cond_seq": str(merged.get("cond_seq", _DEFAULT_AUTO_BUY_COND_SEQ) or _DEFAULT_AUTO_BUY_COND_SEQ),
         "min_score": min_score,
         "max_stocks": max(1, int(merged.get("max_stocks", 30))),
         "limit_ticks": max(0, int(merged.get("limit_ticks", 2))),
@@ -1835,6 +1851,10 @@ def get_auto_buy_schedule() -> dict:
     if budget == 30_000_000:
         budget = 0
         persist = {"budget": 0}
+    raw_sched = (load_settings().get("auto_buy_schedule") or {}) if SETTINGS_FILE.exists() else {}
+    if _is_legacy_auto_buy_cond_seq(raw_sched.get("cond_seq")):
+        merged["cond_seq"] = _DEFAULT_AUTO_BUY_COND_SEQ
+        persist = {**(persist or {}), "cond_seq": _DEFAULT_AUTO_BUY_COND_SEQ}
     # 사용자가 손대지 않은 구 기본(:15 매시)만 새 기본(30분)으로 승격
     if isinstance(schedule, list):
         sorted_sched = _sort_unique_times(schedule)
@@ -1855,7 +1875,7 @@ def get_auto_buy_schedule() -> dict:
         "schedule": _sort_unique_times(schedule) if isinstance(schedule, list) else [],
         # 0 = 최대 예수금 · 양수면 고정 예산(최소 1만원)
         "budget": 0 if budget <= 0 else max(10_000, budget),
-        "cond_seq": str(merged.get("cond_seq", "0,1,2") or "0,1,2").strip(),
+        "cond_seq": str(merged.get("cond_seq", _DEFAULT_AUTO_BUY_COND_SEQ) or _DEFAULT_AUTO_BUY_COND_SEQ).strip(),
         "news": bool(merged.get("news", False)),
     }
 

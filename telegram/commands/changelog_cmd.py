@@ -91,13 +91,25 @@ def record_on_startup() -> None:
 
     def _job() -> None:
         try:
+            before = changelog.load_entries()
+            before_pr = before[-1].pr if before else None
+            before_id = before[-1].id if before else None
             changelog.attach_missing_prs_from_notices()
             entry = changelog.record(title="자동 감지 (프로그램 시작 시)")
         except Exception as exc:
             print(f"[changelog] 시작 시 변경 감지 실패: {exc}", flush=True)
             return
         if entry is None:
-            return
+            latest = changelog.load_entries()
+            if (
+                latest
+                and before_id == latest[-1].id
+                and before_pr is None
+                and latest[-1].pr
+            ):
+                entry = latest[-1]
+            else:
+                return
         print(f"[changelog] {changelog.summary_line(entry)}", flush=True)
         # 동기 알림 매칭(수정)이든 순수 자동 감지든, 재기동 후 바뀐 내용은 사용자에게 알림
         head = "[변경이력] 배포·재기동 후 적용된 변경" if entry.pr or entry.notice_id else "[변경이력] 지난 실행 이후 소스 변경 감지"

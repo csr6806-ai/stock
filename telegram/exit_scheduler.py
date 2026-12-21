@@ -3,7 +3,7 @@
   auto_sell.schedule(기본 09:15·10:30·13:30·14:50) : auto sell 진단 자동 실행 → 실전 confirm 이면 y/n 승인, 모의·auto 면 즉시 매도
                                                    event_driven.exit_on_sell_news 면 재료 일정 점검 포함
                                                    (재료 소멸 보유 종목 → 최소 1/3 비중 축소 승인 대기)
-  auto_buy_schedule(기본 09:00~15:00 30분 간격)  : auto buy 최대예수금(budget=0) · cond 0,1,2 정기 실행 (평일·로그인·장중)
+  auto_buy_schedule(기본 09:00~15:00 30분 간격)  : auto buy 최대예수금(budget=0) · cond 0,1,2,3,4 정기 실행 (평일·로그인·장중)
   recm_perf_time(기본 16:10)                      : recm_log.csv · review/signal_log.csv 의 5·10·20거래일 수익률(ret5/10/20) 채우기
   daily_briefing.time(기본 10:45)                 : AI 시스템 점검 브리핑·오류 시 auto_fix (telegram/daily_reviewer.py)
   watch_real_schedule.accounts                    : 타사 계좌 정기 점검 — mode=eval|anal (account_modes)
@@ -78,7 +78,7 @@ def _run_auto_buy(hhmm: str) -> None:
         return
     cfg = get_auto_buy_schedule()
     budget = int(cfg.get("budget") or 0)
-    cond = str(cfg.get("cond_seq") or "0,1,2").replace(",", " ")
+    cond = str(cfg.get("cond_seq") or "0,1,2,3,4").replace(",", " ")
     news = " news" if cfg.get("news") else ""
     budget_label = f"{budget:,}원"
     if budget <= 0:
