@@ -451,6 +451,12 @@ def execute_pending(host: str, pending: PanicPending) -> list[PanicExecution]:
         raise AutoBuyError(closed)
     portfolio = get_portfolio(host, refresh=True)
     fitted, _deposit = fit_budget_to_deposit(host, pending.budget)
+    try:
+        from trading.portfolio_manager import remember_d2_deposit
+
+        remember_d2_deposit(host, _deposit)
+    except Exception as exc:
+        print(f"[panic] D+2 기억 생략: {exc}", flush=True)
     sync_portfolio_deposit(portfolio, _deposit)
     markets = get_market_status(host)
     states = fractional.snapshot()
@@ -508,6 +514,17 @@ def execute_pending(host: str, pending: PanicPending) -> list[PanicExecution]:
                 f"계좌 최대 비중 {MAX_WEIGHT_PCT}% 여력 부족 ({room:,}원)" if room < c.unit
                 else f"배정 {alloc:,}원 < 1주 {c.unit:,}원"
             )
+            continue
+        try:
+            from utils.settings import get_auto_buy_settings
+
+            min_order = max(0, int(get_auto_buy_settings().get("min_order_amount_krw", 100000)))
+        except (TypeError, ValueError):
+            min_order = 100000
+        notional = int(c.qty) * int(c.unit or 0)
+        if min_order > 0 and (alloc < min_order or notional < min_order):
+            ex.skip = f"최소주문금액 미달 (배정 {alloc:,}원 · 주문 {notional:,}원 < {min_order:,}원)"
+            c.qty = 0
             continue
         if sent:
             time.sleep(ORDER_INTERVAL_SEC)

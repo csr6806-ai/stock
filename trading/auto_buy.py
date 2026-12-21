@@ -544,6 +544,10 @@ def _bind_condition_amount_caps(
     adv_krw = avg_value_to_krw(getattr(c, "avg_value", None))
     adv_cap = resolve_liquidity_cap_krw(adv_krw, c.cond_strategy_key, cond_cfg)
     c.cond_adv_cap_krw = adv_cap
+    if adv_cap is not None and adv_cap < floor:
+        return working, room, (
+            f"최소주문금액 미달 (유동성 캡 {adv_cap:,}원 < {floor:,}원)"
+        )
     if adv_cap is not None and working > adv_cap:
         _note_cap(c, working, adv_cap, f"ADV_CAP_{c.cond_strategy_key}")
         working = adv_cap
@@ -785,6 +789,26 @@ def _avg_value20(item: TotalItem) -> float:
     return sum(values) / len(values) if values else 0.0
 
 
+def _candidate_avg_value(item: TotalItem) -> float:
+    """매수 유동성 캡에 쓸 20일 평균 거래대금(백만원).
+
+    수급 행 평균이 비거나 차트 유동성 평균보다 크게 작으면 차트 값을 쓴다.
+    과소 거래대금은 단타 1% 캡을 만원 단위로 줄여 소액 매수를 만든다.
+    """
+    investor = _avg_value20(item)
+    chart = 0.0
+    liq = getattr(getattr(item, "chart", None), "liquidity", None)
+    try:
+        chart = float(getattr(liq, "avg_value_mil", 0) or 0)
+    except (TypeError, ValueError):
+        chart = 0.0
+    if investor <= 0:
+        return chart if chart > 0 else 0.0
+    if chart > 0 and investor < chart * 0.2:
+        return chart
+    return investor
+
+
 def _safe_metric_float(raw, default: float = 0.0) -> float:
     """차트 지표 float 변환 — pandas.NA / NaN 이 와도 Auto Buy 전체가 죽지 않게."""
     from utils.formatters import to_float
@@ -801,7 +825,7 @@ def rank_candidates(items: list[TotalItem], markets: dict[str, MarketStatus] | N
     cands: list[BuyCandidate] = []
     for i in items:
         c = BuyCandidate(
-            0, i.chart.code, i.chart.name, i.total, i.sd.total, _avg_value20(i), int(i.chart.plan.get("stop") or 0),
+            0, i.chart.code, i.chart.name, i.total, i.sd.total, _candidate_avg_value(i), int(i.chart.plan.get("stop") or 0),
             (markets or {}).get(i.chart.market), i.chart.sector_fit, i.chart.scale_in, i.news,
             panic=i.chart.panic_buy, uncapped=i.uncapped_total,
             plan=dict(i.chart.plan), target=int(i.chart.plan.get("target") or 0),
@@ -1412,6 +1436,15 @@ async def cascade_orders(
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
                 _note_cap(c, alloc, scaled, "COMBINED_SCALE")
                 alloc = scaled
+        strat_min = min_order
+        if resolve_min_order_override_krw is not None:
+            override_min = resolve_min_order_override_krw(c.cond_strategy_key, cond_cfg)
+            if override_min is not None:
+                strat_min = int(override_min)
+        if daily_left is not None and int(daily_left) < max(strat_min, 1):
+            c.skip = f"최소주문금액 미달 (일일 한도 잔여 {int(daily_left):,}원 < {strat_min:,}원)"
+            c.qty = 0
+            continue
         if daily_left is not None and alloc > daily_left:
             trimmed = max(0, int(daily_left))
             _note_cap(c, alloc, trimmed, "DAILY_BUY_CAP")
@@ -1420,13 +1453,12 @@ async def cascade_orders(
             c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             alloc = trimmed
         c.qty = max_affordable_qty(alloc, c.unit)
-        strat_min = min_order
-        if resolve_min_order_override_krw is not None:
-            override_min = resolve_min_order_override_krw(c.cond_strategy_key, cond_cfg)
-            if override_min is not None:
-                strat_min = int(override_min)
-        if strat_min > 0 and alloc < strat_min and c.qty < 1:
-            c.skip = "최소주문금액 미달"
+        notional = int(c.qty) * int(c.unit or 0)
+        # 1주 이상 살 수 있어도 배정·주문금액이 최소주문 미만이면 소액 체결을 막는다.
+        if strat_min > 0 and (alloc < strat_min or (c.qty >= 1 and notional < strat_min)):
+            c.skip = (
+                f"최소주문금액 미달 (배정 {alloc:,}원 · 주문 {notional:,}원 < {strat_min:,}원)"
+            )
             c.qty = 0
             continue
         if c.qty < 1:
@@ -1641,6 +1673,12 @@ def _buy_from_total(
     except Exception as exc:
         print(f"[{label}] signal TTL: {exc}", flush=True)
     fitted, deposit = fit_budget_to_deposit(host, budget)
+    try:
+        from trading.portfolio_manager import remember_d2_deposit
+
+        remember_d2_deposit(host, deposit)
+    except Exception as exc:
+        print(f"[{label}] D+2 기억 생략: {exc}", flush=True)
     if fitted < budget:
         note = f"요청 예산 {budget:,}원 → D+2 예수금 {deposit:,}원으로 하향 조정"
         result.budget_fit_note = note

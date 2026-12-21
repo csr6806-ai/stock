@@ -48,7 +48,10 @@ class FitBudgetToDepositTest(unittest.TestCase):
     def test_buy_from_total_fits_budget(self) -> None:
         from trading import auto_buy as ab
 
+        from trading.portfolio_manager import Portfolio
+
         result = ab.AutoBuyResult(91_297_060, "0", 60)
+        portfolio = Portfolio(deposit=80_000_000, total_purchase=0)
         # all skip → early return before deposit; force path through fit by one non-skip cand
         cand = mock.Mock(spec=ab.BuyCandidate)
         cand.skip = ""
@@ -68,6 +71,10 @@ class FitBudgetToDepositTest(unittest.TestCase):
             ab, "format_risk_sizing_report", return_value=""
         ), mock.patch.object(ab, "format_vi_guard_report", return_value=""), mock.patch.object(
             ab, "format_compound_soften_summary", return_value=""
+        ), mock.patch.object(
+            ab, "format_sizing_cap_summary", return_value=""
+        ), mock.patch.object(
+            ab, "format_condition_amount_cap_report", return_value=""
         ), mock.patch.object(ab, "prepare_panic_pending"):
             ab._buy_from_total(
                 "http://x",
@@ -76,7 +83,7 @@ class FitBudgetToDepositTest(unittest.TestCase):
                 result,
                 [mock.Mock()],
                 [],
-                mock.Mock(),
+                portfolio,
                 "auto_buy",
             )
         fit.assert_called_once_with("http://x", 91_297_060)

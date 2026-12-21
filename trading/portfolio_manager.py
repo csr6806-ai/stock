@@ -15,12 +15,16 @@ kt00004 는 계좌 단위 조회라 자주 부르면 조회 제한에 걸린다.
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from utils.formatters import abs_int
 from utils.stock_blacklist import normalize_stk_cd
+
+_D2_CACHE_SEC = 15.0
+_d2_cache: dict[str, tuple[float, int]] = {}
 
 MAX_WEIGHT_PCT = 20  # 종목당 최대 비중 (%)
 HEAVY_WEIGHT_PCT = 10  # auto sell 위험 가중 시작 비중 (%)
@@ -163,10 +167,37 @@ def stock_market_code(code: str) -> str:
     return str(lookup_stock_meta(code).get("market", "")).strip()
 
 
+def remember_d2_deposit(host: str, deposit: int) -> None:
+    """auto buy 가 조회한 kt00001 D+2 를 짧게 기억해 이후 잔고 조회의 비중 한도에 쓴다."""
+    dep = max(0, int(deposit or 0))
+    if dep <= 0 or not host:
+        return
+    _d2_cache[str(host)] = (time.monotonic(), dep)
+
+
+def _cached_d2_deposit(host: str) -> int:
+    """kt00001 D+2. 실패하면 0 — 잔고 조회 자체는 계속한다."""
+    key = str(host or "")
+    hit = _d2_cache.get(key)
+    now = time.monotonic()
+    if hit and now - hit[0] < _D2_CACHE_SEC and hit[1] > 0:
+        return hit[1]
+    try:
+        from api.kt00001 import fetch_d2_deposit
+
+        dep = max(0, int(fetch_d2_deposit(host) or 0))
+    except Exception as exc:
+        print(f"[portfolio] D+2 예수금 보정 조회 생략: {exc}", flush=True)
+        return hit[1] if hit and hit[1] > 0 else 0
+    if dep > 0:
+        _d2_cache[key] = (now, dep)
+    return dep
+
+
 def _fetch(host: str) -> Portfolio:
     from api.kt00004 import fn_kt00004
     from utils.account import get_api_account_number
-    from utils.kt00004_fields import holdings_rows
+    from utils.kt00004_fields import holdings_rows, pick_field
 
     body = fn_kt00004(host, get_api_account_number())
     if body.get("return_code") not in (0, "0", None):
@@ -188,15 +219,21 @@ def _fetch(host: str) -> Portfolio:
             abs_int(row.get("pur_amt")) or avg * qty,
             abs_int(row.get("evlt_amt")) or price * qty,
         )
-    deposit = abs_int(body.get("d2_entra")) or abs_int(body.get("entr"))
-    total_purchase = abs_int(body.get("tot_pur_amt")) or sum(p.purchase for p in positions.values())
+    deposit = abs_int(pick_field(body, "d2_entra", "d2entra")) or abs_int(pick_field(body, "entr"))
+    # 헤더 총매입이 비거나 종목 매입 합보다 작으면 종목 합을 쓴다. 과소 총매입은 비중 한도를 만원대로 줄인다.
+    header_purchase = abs_int(pick_field(body, "tot_pur_amt", "tot_buy_amt"))
+    position_purchase = sum(p.purchase for p in positions.values())
+    total_purchase = max(header_purchase, position_purchase)
     # kt00004 d2_entra/entr 가 비거나 과소(샘플·잘림)여도 추정예탁으로 예수금을 보정한다.
     # (auto buy 예산은 kt00001 D+2 를 쓰는데 비중 한도만 매입액 기준으로 수십만원에 묶이던 문제 방지)
     deposit = _reconcile_deposit_with_assets(
         deposit,
-        equity=sum(p.evaluation for p in positions.values()) or abs_int(body.get("tot_est_amt")),
-        estimated_assets=abs_int(body.get("prsm_dpst_aset_amt")) or abs_int(body.get("aset_evlt_amt")),
+        equity=sum(p.evaluation for p in positions.values()) or abs_int(pick_field(body, "tot_est_amt", "evlt_amt")),
+        estimated_assets=abs_int(pick_field(body, "prsm_dpst_aset_amt", "aset_evlt_amt", "tot_evlt_amt")),
     )
+    d2 = _cached_d2_deposit(host)
+    if d2 > deposit:
+        deposit = d2
     return Portfolio(
         deposit,
         total_purchase,

@@ -176,8 +176,9 @@ class MinOrderAndReallocTest(unittest.TestCase):
         rem = 5_000_000
         min_order = 100_000
         alloc = 50_000  # combined 감액 후
-        qty = 0  # 1주 미달
-        if min_order > 0 and alloc < min_order and qty < 1:
+        qty = 1  # 1주는 살 수 있어도 최소주문 미만이면 스킵
+        notional = 50_000
+        if min_order > 0 and (alloc < min_order or (qty >= 1 and notional < min_order)):
             skip = "최소주문금액 미달"
             # rem 차감 없음
         else:
