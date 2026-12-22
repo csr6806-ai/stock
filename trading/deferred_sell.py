@@ -8,6 +8,7 @@ open_guard_until 중에는 하한선 긴급건만 즉시 처리하고 나머지�
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import uuid
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from utils.settings import get_auto_sell_settings
+from utils.settings import get_auto_sell_settings, load_settings
 
 _FILE = Path(__file__).resolve().parent.parent / "config" / "data" / "deferred_sells.json"
 _lock = threading.RLock()
@@ -427,25 +428,326 @@ def record_defer_outcome(
         print(f"[deferred_sell] outcome log: {exc}", flush=True)
 
 
-def load_defer_outcomes(*, days: int = 7, max_items: int = 200) -> list[dict]:
-    if not _OUTCOME_PATH.is_file():
+_REVIEW_DEFAULTS = {
+    "summary_days": 14,
+    "min_samples_for_hint": 5,
+    "escalate_ratio_warn_pct": 45.0,
+    "invalidate_ratio_warn_pct": 40.0,
+    "stale_ratio_warn_pct": 35.0,
+}
+
+_STATUS_TO_ACTION = {
+    "executed": "EXECUTE_SELL",
+    "escalated_sell": "ESCALATE_SELL",
+    "escalated_drop": "ESCALATE_SELL",
+    "invalidated_rebound": "INVALIDATE_REBOUND",
+    "hold_cancel": "HOLD_CANCEL",
+    "recheck": "RECHECK_REQUIRED",
+    "recheck_required": "RECHECK_REQUIRED",
+    "deferred_expired": "deferred_expired",
+    "deferred_invalidated": "deferred_invalidated",
+}
+
+_ACTION_ORDER = (
+    "ESCALATE_SELL",
+    "EXECUTE_SELL",
+    "INVALIDATE_REBOUND",
+    "HOLD_CANCEL",
+    "RECHECK_REQUIRED",
+    "deferred_expired",
+    "deferred_invalidated",
+)
+
+
+def _review_cfg(cfg: dict | None = None) -> dict:
+    merged = dict(_REVIEW_DEFAULTS)
+    if isinstance(cfg, dict):
+        merged.update(cfg)
+        return merged
+    try:
+        block = load_settings().get("deferred_sell_review") or {}
+    except Exception:
+        block = {}
+    if isinstance(block, dict):
+        merged.update(block)
+    return merged
+
+
+def _finite_float(raw) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val):
+        return None
+    return val
+
+
+def _row_date(row: dict) -> str:
+    date = str(row.get("date") or "").strip()
+    if len(date) >= 10 and date[4] == "-" and date[7] == "-":
+        return date[:10]
+    at = str(row.get("at") or "").strip()
+    if len(at) >= 10 and at[4] == "-" and at[7] == "-":
+        return at[:10]
+    return ""
+
+
+def load_defer_outcomes(
+    *,
+    days: int | None = 7,
+    max_items: int = 200,
+    path: Path | None = None,
+) -> list[dict]:
+    """유예 매도 결과 JSONL 로드. 손상 줄·비-dict·잘못된 날짜는 건너뛴다.
+
+    무인자 호출은 기존과 같이 최근 7일·최대 200건을 유지한다.
+    days=None 이면 기간 필터 없이 유효 행을 반환한다.
+    """
+    target = Path(path) if path is not None else _OUTCOME_PATH
+    if not target.is_file():
         return []
-    since = (datetime.now() - timedelta(days=max(1, days))).strftime("%Y-%m-%d")
+    since = ""
+    if days is not None:
+        try:
+            window = max(1, int(days))
+        except (TypeError, ValueError):
+            window = 7
+        since = (datetime.now() - timedelta(days=window)).strftime("%Y-%m-%d")
     out: list[dict] = []
     try:
-        for line in _OUTCOME_PATH.read_text(encoding="utf-8").splitlines():
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(row, dict):
-                continue
-            if str(row.get("date") or "") < since:
-                continue
-            out.append(row)
+        lines = target.read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
-    return out[-max_items:]
+    for line in lines:
+        text = str(line or "").strip()
+        if not text:
+            continue
+        try:
+            row = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        row_date = _row_date(row)
+        if since:
+            if not row_date or row_date < since:
+                continue
+        out.append(row)
+    if max_items is None:
+        return out
+    try:
+        cap = int(max_items)
+    except (TypeError, ValueError):
+        cap = 200
+    if cap <= 0:
+        return out
+    return out[-cap:]
+
+
+def _action_of(row: dict) -> str:
+    raw = str(row.get("action") or "").strip()
+    if raw:
+        return raw
+    status = str(row.get("status") or "").strip()
+    return _STATUS_TO_ACTION.get(status, status or "unknown")
+
+
+def _drift_of(row: dict) -> float | None:
+    for key in ("drift_pct", "close_vs_plan_pct"):
+        val = _finite_float(row.get(key))
+        if val is not None:
+            return val
+    return None
+
+
+def _age_of(row: dict) -> float | None:
+    return _finite_float(row.get("age_sec"))
+
+
+def _is_stale(row: dict, freshness_sec: float) -> bool:
+    if "stale" in row:
+        return bool(row.get("stale"))
+    age = _age_of(row)
+    if age is None:
+        detail = str(row.get("detail") or "")
+        return "신선도" in detail
+    return age > freshness_sec
+
+
+def summarize_defer_outcomes(
+    records: list[dict] | None = None,
+    *,
+    days: int = 14,
+    cfg: dict | None = None,
+) -> dict:
+    """행동별·사유별 유예 매도 사후 집계. 빈 입력은 예외 없이 빈 요약을 반환."""
+    review = _review_cfg(cfg)
+    try:
+        window = int(days if days is not None else review.get("summary_days", 14))
+    except (TypeError, ValueError):
+        window = 14
+    window = max(1, window)
+    if records is None:
+        rows = load_defer_outcomes(days=window, max_items=10_000)
+    else:
+        rows = [r for r in records if isinstance(r, dict)]
+
+    try:
+        freshness = float(get_auto_sell_settings().get("execute_freshness_sec", 180))
+    except Exception:
+        freshness = 180.0
+    if not math.isfinite(freshness) or freshness < 0:
+        freshness = 180.0
+
+    total = len(rows)
+    by_action: dict[str, dict] = {}
+    by_reason: dict[str, dict] = {}
+    stale_n = 0
+    action_acc: dict[str, dict] = {}
+    reason_acc: dict[str, int] = {}
+
+    for row in rows:
+        action = _action_of(row)
+        reason = str(row.get("reason") or "").strip() or "unknown"
+        bucket = action_acc.setdefault(action, {"count": 0, "drifts": [], "ages": [], "stale": 0})
+        bucket["count"] += 1
+        drift = _drift_of(row)
+        if drift is not None:
+            bucket["drifts"].append(drift)
+        age = _age_of(row)
+        if age is not None:
+            bucket["ages"].append(age)
+        if _is_stale(row, freshness):
+            bucket["stale"] += 1
+            stale_n += 1
+        reason_acc[reason] = reason_acc.get(reason, 0) + 1
+
+    def _avg(vals: list[float]) -> float | None:
+        if not vals:
+            return None
+        return round(sum(vals) / len(vals), 2)
+
+    for action, bucket in action_acc.items():
+        count = int(bucket["count"])
+        by_action[action] = {
+            "count": count,
+            "ratio_pct": round(count / total * 100.0, 1) if total else 0.0,
+            "avg_drift_pct": _avg(bucket["drifts"]),
+            "avg_age_sec": _avg(bucket["ages"]),
+            "stale_ratio_pct": round(bucket["stale"] / count * 100.0, 1) if count else 0.0,
+        }
+    for reason, count in reason_acc.items():
+        by_reason[reason] = {
+            "count": count,
+            "ratio_pct": round(count / total * 100.0, 1) if total else 0.0,
+        }
+
+    hints: list[str] = []
+    try:
+        min_samples = int(review.get("min_samples_for_hint", 5))
+    except (TypeError, ValueError):
+        min_samples = 5
+    if total >= max(1, min_samples):
+        def _ratio(action: str) -> float:
+            info = by_action.get(action) or {}
+            try:
+                return float(info.get("ratio_pct") or 0.0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        try:
+            esc_warn = float(review.get("escalate_ratio_warn_pct", 45.0))
+        except (TypeError, ValueError):
+            esc_warn = 45.0
+        try:
+            inv_warn = float(review.get("invalidate_ratio_warn_pct", 40.0))
+        except (TypeError, ValueError):
+            inv_warn = 40.0
+        try:
+            stale_warn = float(review.get("stale_ratio_warn_pct", 35.0))
+        except (TypeError, ValueError):
+            stale_warn = 35.0
+        if _ratio("ESCALATE_SELL") >= esc_warn:
+            hints.append("에스컬레이션 비율 높음 - defer_invalidate_down_pct(-2.0%) 과민 여부 점검")
+        if _ratio("INVALIDATE_REBOUND") >= inv_warn:
+            hints.append("반등 무효화 비율 높음 - defer_invalidate_up_pct(2.5%) 및 유예 사유 정합성 점검")
+        stale_ratio = (stale_n / total * 100.0) if total else 0.0
+        if stale_ratio >= stale_warn:
+            hints.append("신선도 만료 비율 높음 - execute_freshness_sec(180초) 및 재진단 주기 점검")
+        if not hints:
+            hints.append("유예 매도 임계치 균형 양호")
+
+    return {
+        "days": window,
+        "total": total,
+        "corrupt_skipped": 0,
+        "stale_count": stale_n,
+        "stale_ratio_pct": round(stale_n / total * 100.0, 1) if total else 0.0,
+        "by_action": by_action,
+        "by_reason": by_reason,
+        "hints": hints,
+    }
+
+
+def format_defer_outcomes_report(summary: dict) -> str:
+    """유예 매도 사후 복기 텔레그램 요약. 이모지 없음."""
+    summary = summary if isinstance(summary, dict) else {}
+    days = summary.get("days") or 14
+    total = int(summary.get("total") or 0)
+    stale_n = int(summary.get("stale_count") or 0)
+    stale_pct = summary.get("stale_ratio_pct")
+    try:
+        stale_pct_f = float(stale_pct or 0.0)
+    except (TypeError, ValueError):
+        stale_pct_f = 0.0
+    lines = [
+        f"[1] 유예 매도 사후 복기 요약 (최근 {days}일)",
+        "====================",
+        f"* 전체 집계: {total}건 (신선도 만료 {stale_n}건 / {stale_pct_f:.1f}%)",
+        "* 행동별 분포:",
+    ]
+    by_action = summary.get("by_action") if isinstance(summary.get("by_action"), dict) else {}
+    shown = set()
+    ordered = [a for a in _ACTION_ORDER if a in by_action] + [
+        a for a in by_action.keys() if a not in _ACTION_ORDER
+    ]
+    if not ordered:
+        lines.append("  - 없음")
+    for action in ordered:
+        info = by_action.get(action) or {}
+        count = int(info.get("count") or 0)
+        ratio = info.get("ratio_pct")
+        try:
+            ratio_f = float(ratio or 0.0)
+        except (TypeError, ValueError):
+            ratio_f = 0.0
+        drift = info.get("avg_drift_pct")
+        age = info.get("avg_age_sec")
+        drift_txt = "n/a" if drift is None else f"{float(drift):+.2f}%"
+        age_txt = "n/a" if age is None else f"{float(age):.0f}s"
+        lines.append(
+            f"  - {action}: {count}건 ({ratio_f:.1f}%) / 평균 드리프트 {drift_txt} / 평균 대기 {age_txt}"
+        )
+        shown.add(action)
+    by_reason = summary.get("by_reason") if isinstance(summary.get("by_reason"), dict) else {}
+    if by_reason:
+        parts = [
+            f"{reason} {int((info or {}).get('count') or 0)}건"
+            for reason, info in by_reason.items()
+        ]
+        lines.append("* 사유별 분포: " + " / ".join(parts))
+    else:
+        lines.append("* 사유별 분포: 없음")
+    hints = summary.get("hints") if isinstance(summary.get("hints"), list) else []
+    if hints:
+        for hint in hints:
+            lines.append(f"> 진단: {hint}")
+    else:
+        lines.append("> 진단: 표본 부족" if total else "> 진단: 집계 대상 없음")
+    return "\n".join(lines)
 
 
 def _classify_defer_drift(order, live_price: int, cfg: dict | None = None) -> tuple[str, str]:
@@ -704,7 +1006,20 @@ def activate_deferred_sells(host: str) -> int:
             _restore_candidates(candidates)
             print(f"[deferred_sell] 재진단 실패 — 유예 유지: {exc}", flush=True)
             try:
-                send_message(f"유예 매도 재진단 실패 — 유예 유지: {exc}")
+                send_message(f"유예 매도 재진단 실패(복원 완료): {exc}")
+            except Exception:
+                pass
+            return 0
+        except Exception as exc:
+            _restore_candidates(candidates)
+            print(
+                f"[deferred_sell] 재진단 예기치 않은 오류 — 유예 유지: {type(exc).__name__}: {exc}",
+                flush=True,
+            )
+            try:
+                send_message(
+                    f"유예 매도 재진단 예기치 않은 오류(복원 완료): {type(exc).__name__}: {exc}"
+                )
             except Exception:
                 pass
             return 0
@@ -772,12 +1087,49 @@ def _stub(code: str):
     return PendingSell(code, code, 0, 0, 0, 0, "")
 
 
+def _order_codes(item: dict) -> set[str]:
+    codes: set[str] = set()
+    for order in item.get("orders") or []:
+        if isinstance(order, dict) and order.get("code"):
+            codes.add(str(order.get("code")))
+    return codes
+
+
 def _restore_candidates(candidates: list[tuple[dict, list]]) -> None:
-    with _lock:
-        data = _load()
-        for item, _ in candidates:
-            data["items"].append(item)
-        _save(data)
+    """재진단 실패 시 유예 후보를 현재 파일과 병합 복원. 실패해도 예외를 올리지 않는다."""
+    codes: list[str] = []
+    try:
+        with _lock:
+            data = _load()
+            items = [i for i in (data.get("items") or []) if isinstance(i, dict)]
+            existing_ids = {str(i.get("id") or "") for i in items if i.get("id")}
+            existing_codes: set[str] = set()
+            for item in items:
+                existing_codes.update(_order_codes(item))
+            for item, orders in candidates:
+                if not isinstance(item, dict):
+                    continue
+                codes.extend(sorted(_order_codes(item)))
+                item_id = str(item.get("id") or "")
+                if item_id and item_id in existing_ids:
+                    continue
+                order_codes = _order_codes(item)
+                if order_codes and order_codes.issubset(existing_codes):
+                    continue
+                restored = dict(item)
+                if orders and not restored.get("orders"):
+                    restored["orders"] = [_pending_to_dict(p) for p in orders]
+                items.append(restored)
+                if item_id:
+                    existing_ids.add(item_id)
+                existing_codes.update(order_codes)
+            data["items"] = items
+            _save(data)
+    except Exception as exc:
+        print(
+            f"[deferred_sell] CRITICAL 유예 복원 실패 codes={codes}: {type(exc).__name__}: {exc}",
+            flush=True,
+        )
 
 
 def format_activate_report(
