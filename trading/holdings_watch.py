@@ -7,7 +7,6 @@ import time
 
 from utils.account import get_api_account_number
 from telegram.tel_send import send_message
-from telegram.commands.report import fetch_account_report_text
 from trading.trade_log import HoldingFill, finalize_day_and_report, record_fill_from_holdings
 from utils.formatters import normalize_stk_cd, parse_qty
 from utils.kt00004_fields import holdings_rows
@@ -181,16 +180,6 @@ def _notify(lines: list[str]) -> None:
         print(f"[holdings] 텔레그램 전송 실패: {exc}", flush=True)
 
 
-def _notify_balance_after_fill() -> None:
-    report = fetch_account_report_text()
-    if not report:
-        return
-    try:
-        send_message(report)
-    except Exception as exc:
-        print(f"[holdings] 체결 후 잔고 텔레그램 전송 실패: {exc}", flush=True)
-
-
 def _on_market_closed() -> None:
     report = finalize_day_and_report()
     if not report:
@@ -233,7 +222,6 @@ def _tick() -> float:
                     except Exception as exc:
                         print(f"[trade_log] 기록 실패: {exc}", flush=True)
                 _notify(_diff_messages(fills))
-                _notify_balance_after_fill()
         _prev = dict(snap)
     return POLL_INTERVAL_SEC
 
