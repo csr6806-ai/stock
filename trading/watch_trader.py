@@ -12,6 +12,8 @@ watch sell 은 auto_sell.run_diagnosis(codes=관심종목) 를 그대로 쓴다 
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -42,6 +44,7 @@ from trading.watchlist_manager import WatchItem, manager as watchlist
 from utils.settings import get_auto_buy_settings, get_watch_settings
 
 STRATEGY_TAG = "watch_buy"
+_run_lock = threading.Lock()
 
 
 @dataclass
@@ -51,6 +54,10 @@ class WatchBuyResult:
     screen: WatchScreen | None = None
     below: list[TotalItem] = field(default_factory=list)  # 조건 통과·채점됐지만 min_score 미만
     source: str = "등록된 관심종목"
+    timing_held: list[tuple[str, str, str]] = field(default_factory=list)
+    post_errors: list[str] = field(default_factory=list)
+    screen_sec: float = 0.0
+    buy_sec: float = 0.0
 
 
 def run_watch_buy(
@@ -66,26 +73,59 @@ def run_watch_buy(
     items = watchlist.items() if items is None else items
     if not items:
         raise AutoBuyError("대상 관심종목이 없습니다. watch add {종목} 또는 watch import {영웅문 그룹명} 으로 등록해 주세요.")
+    acquired = _run_lock.acquire(blocking=False)
+    if not acquired:
+        raise AutoBuyError("이미 관심종목 매수 실행이 진행 중입니다.")
+    try:
+        return _run_watch_buy_locked(
+            host, budget, progress, news=news, items=items, source=source
+        )
+    finally:
+        _run_lock.release()
+
+
+def _run_watch_buy_locked(
+    host: str,
+    budget: int,
+    progress: Callable[[str], None] | None,
+    *,
+    news: bool,
+    items: list[WatchItem],
+    source: str,
+) -> WatchBuyResult:
     min_score = get_watch_settings()["min_score"]
     cfg = get_auto_buy_settings()
     result = AutoBuyResult(budget, "watch", min_score, news=news, panic_mode=cfg["panic_mode"])
     out = WatchBuyResult(result, registered=len(items), source=source or "등록된 관심종목")
 
-    result.markets = get_market_status(host)
+    try:
+        result.markets = get_market_status(host)
+    except Exception as exc:
+        result.markets = {}
+        out.post_errors.append(f"시황 조회 실패(기본 진행): {exc}")
     try:
         portfolio = get_portfolio(host, refresh=True)
     except Exception as exc:
         raise AutoBuyError(f"잔고 조회 실패로 종목 비중을 확인할 수 없어 실행을 취소합니다: {exc}") from exc
     result.portfolio = portfolio
-    fractional.reconcile(set(portfolio.positions))
+    try:
+        fractional.reconcile(set(portfolio.positions))
+    except Exception as exc:
+        out.post_errors.append(f"분할 상태 동기화 실패: {exc}")
 
+    t0 = time.monotonic()
     screen = screen_watchlist(
         host, items, news=news, regimes=result.markets, progress=progress, source=source or "관심종목", log_source=None
     )
+    out.screen_sec = round(time.monotonic() - t0, 2)
     out.screen = screen
     total = screen.total
-    # MTF/페이스 보류 종목은 매수 후보에서 제외 (screen 단계에서 timing_hold)
-    hold_codes = {h.code for h in screen.hits if h.timing_hold}
+    # MTF/페이스 보류 종목은 매수 후보에서 제외하되 사유는 리포트에 남긴다
+    hold_hits = [h for h in screen.hits if h.timing_hold]
+    hold_codes = {h.code for h in hold_hits}
+    for hit in hold_hits:
+        reason = str(getattr(hit, "timing_hold", "") or getattr(hit, "reason", "") or "MTF/페이스 보류")
+        out.timing_held.append((str(hit.code), str(hit.name or ""), reason))
     if hold_codes:
         total.ranked = [i for i in total.ranked if i.chart.code not in hold_codes]
         if progress:
@@ -93,8 +133,13 @@ def run_watch_buy(
     out.below = [
         i for i in total.ranked if not passes_min_score(i, min_score, result.panic_mode) and not i.news_blocked
     ]
+    t1 = time.monotonic()
     _buy_from_total(host, budget, cfg, result, total.ranked, total.news_blocked, portfolio, STRATEGY_TAG)
-    record_buy_decisions("watch_buy", total.ranked, result.ranked, min_score)
+    out.buy_sec = round(time.monotonic() - t1, 2)
+    try:
+        record_buy_decisions("watch_buy", total.ranked, result.ranked, min_score)
+    except Exception as exc:
+        out.post_errors.append(f"매수 결정 로그 기록 실패: {exc}")
     return out
 
 
@@ -141,6 +186,20 @@ def format_watch_buy_report(out: WatchBuyResult) -> str:
         )
     else:
         lines.append(f"* 대상: {out.source} 총 {out.registered}종목")
+    lines.append(f"* 처리 소요: 스크리닝 {out.screen_sec:.2f}s / 매수집행 {out.buy_sec:.2f}s")
+    if out.timing_held:
+        lines.append(f"* 타이밍 보류(timing_hold): {len(out.timing_held)}건")
+        for code, name, reason in out.timing_held[:10]:
+            label = f"{name}({code})" if name else code
+            lines.append(f"  - {label}: {reason}")
+        if len(out.timing_held) > 10:
+            lines.append(f"  - 외 {len(out.timing_held) - 10}건")
+    if out.below:
+        lines.append(f"* 점수 미달 스킵: {len(out.below)}건")
+    if out.post_errors:
+        lines.append("* 비치명 경고: " + " / ".join(out.post_errors))
+    else:
+        lines.append("* 비치명 경고: 없음")
     lines += [
         f"* 예산: {result.budget:,}원 / {news}",
         f"* 계좌: {get_trading_mode_label()} · {result.run_at:%m/%d %H:%M} · "
