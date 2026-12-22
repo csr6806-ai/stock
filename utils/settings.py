@@ -1255,6 +1255,23 @@ def get_safety_guard() -> dict:
     # 일일 매수 횟수 한도는 폐지. 예전 기본값 10·20은 0(횟수 제한 없음)으로 맞춘다.
     block["max_daily_buys"] = 0
     raw_sg = (load_settings().get("safety_guard") or {}) if SETTINGS_FILE.exists() else {}
+    # 예전 기본값(소속 -2% · 전체 -3%)은 완화된 기본값(-3% · -4%)으로 옮긴다. 직접 바꾼 값은 유지.
+    try:
+        migrated_sg: dict = {}
+        if "index_drop_pct" in raw_sg and abs(float(raw_sg.get("index_drop_pct")) - (-2.0)) < 1e-9:
+            block["index_drop_pct"] = -3.0
+            migrated_sg["index_drop_pct"] = -3.0
+        if "index_drop_any_pct" in raw_sg and abs(float(raw_sg.get("index_drop_any_pct")) - (-3.0)) < 1e-9:
+            block["index_drop_any_pct"] = -4.0
+            migrated_sg["index_drop_any_pct"] = -4.0
+        if migrated_sg:
+            settings = load_settings()
+            sg = dict(settings.get("safety_guard") or {})
+            sg.update(migrated_sg)
+            settings["safety_guard"] = sg
+            save_settings(settings)
+    except (TypeError, ValueError, OSError):
+        pass
     try:
         if "max_daily_buys" in raw_sg and int(raw_sg.get("max_daily_buys")) in (10, 20):
             settings = load_settings()

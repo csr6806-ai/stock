@@ -151,6 +151,7 @@ class BuyCandidate:
     cap_reason: str = ""  # 배정액을 줄인 상한 체인 (ROOM_20PCT>1R_CAP 등)
     requested_alloc: int = 0  # 상한 적용 전 요청 배정
     daily_cap_trimmed: bool = False  # 일일 매수 한도 잔여로 배정을 줄임
+    sizing_steps: list[dict] = field(default_factory=list)  # 최종 매수 금액이 정해진 단계
     cond_strategy_key: str = "default"  # 단타/스윙/역매공파/default
     primary_cond_seq: str = ""
     strategy_key: str = "default"
@@ -432,6 +433,75 @@ def record_buy_skip_event(
 
 
 DEFAULT_MIN_COMBINED_SCALE = 0.30  # settings-default.json auto_buy.min_combined_scale
+
+
+_CAP_PLAIN = {
+    "ROOM_20PCT": "계좌 20% 한도",
+    "1R_CAP": "1회 손절 한도",
+    "PORTFOLIO_RISK": "포트폴리오 리스크",
+    "COMBINED_SCALE": "복합감액",
+    "WARMUP_SCALE": "연패 워밍업",
+    "DAILY_BUY_CAP": "일일 매수 한도",
+    "TRANCHE_1_3": "분할 매수 1회분",
+}
+
+
+def _plain_cap_tag(tag: str) -> str:
+    raw = str(tag or "").strip()
+    if raw in _CAP_PLAIN:
+        return _CAP_PLAIN[raw]
+    if raw.startswith("COND_CAP_"):
+        return f"{raw[len('COND_CAP_'):]} 전략 누적 한도"
+    if raw.startswith("ADV_CAP_"):
+        return f"{raw[len('ADV_CAP_'):]} 거래대금 한도"
+    if raw.startswith("GROUP_CAP_"):
+        return f"{raw[len('GROUP_CAP_'):]} 전략군 한도"
+    return raw
+
+
+def _size_step(candidate: BuyCandidate, title: str, amount: int, detail: str = "") -> None:
+    """최종 매수 금액 산정 단계를 순서대로 남긴다."""
+    steps = list(getattr(candidate, "sizing_steps", None) or [])
+    try:
+        amt = max(0, int(amount or 0))
+    except (TypeError, ValueError):
+        amt = 0
+    steps.append({"title": str(title or "").strip(), "amount": amt, "detail": str(detail or "").strip()})
+    candidate.sizing_steps = steps
+
+
+def format_buy_amount_reason(candidate: BuyCandidate) -> list[str]:
+    """종목별 최종 매수 금액이 정해진 과정을 쉬운 문장으로 돌려준다."""
+    steps = list(getattr(candidate, "sizing_steps", None) or [])
+    if not steps:
+        return []
+    lines = ["* 최종 매수 금액 선정"]
+    prev = None
+    for idx, step in enumerate(steps, 1):
+        title = str(step.get("title") or "단계")
+        detail = str(step.get("detail") or "")
+        try:
+            amt = int(step.get("amount") or 0)
+        except (TypeError, ValueError):
+            amt = 0
+        change = ""
+        if prev is not None and amt < prev:
+            change = f" · {prev:,}원에서 축소"
+        elif prev is not None and amt > prev:
+            change = f" · {prev:,}원에서 확대"
+        bit = f"  {idx}. {title} {amt:,}원{change}"
+        if detail:
+            bit += f" — {detail}"
+        lines.append(bit)
+        prev = amt
+    order_amt = int(getattr(candidate, "amount", 0) or 0)
+    qty = int(getattr(candidate, "qty", 0) or 0)
+    unit = int(getattr(candidate, "unit", 0) or 0)
+    if getattr(candidate, "ordered", False):
+        lines.append(f"  최종 주문 {order_amt:,}원 ({qty:,}주 × {unit:,}원)")
+    elif getattr(candidate, "skip", ""):
+        lines.append(f"  이 금액으로 주문하지 않음 — {candidate.skip}")
+    return lines
 
 
 def _note_cap(candidate: BuyCandidate, before_amt: int, after_amt: int, tag: str) -> None:
@@ -1177,6 +1247,25 @@ async def cascade_orders(
         c.requested_alloc = int(share)
         c.cap_reason = ""
         c.daily_cap_trimmed = False
+        c.sizing_steps = []
+        pos = portfolio.position(c.code)
+        bought = int(getattr(pos, "purchase", 0) or 0) if pos is not None else 0
+        _size_step(
+            c,
+            "요청액",
+            int(share),
+            f"남은 예산 {rem:,}원 × 시황·섹터 비율 {c.budget_pct}%",
+        )
+        room_detail = (
+            f"전체 자산 {int(getattr(portfolio, 'total_assets', 0) or 0):,}원 × 20%"
+            f" = {int(getattr(portfolio, 'weight_cap', 0) or 0):,}원"
+            f"에서 이 종목 매입 {bought:,}원을 뺀 금액"
+        )
+        if room < share:
+            room_detail += ". 요청액이 이 여력보다 커서 이후 상한으로 씀"
+        else:
+            room_detail += ". 요청액이 여력 안이라 이 단계에서는 줄이지 않음"
+        _size_step(c, "계좌 20% 여력", min(int(share), int(room)), room_detail)
         if room < share:
             _note_cap(c, share, room, "ROOM_20PCT")
         # 고확신·무감액 후보: rem 잔여를 share 에 재배분 (리스크·여력 상한 내)
@@ -1192,7 +1281,9 @@ async def cascade_orders(
                 note = f"고확신재배분 {share:,}→{boost_share:,}원"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
                 share = boost_share
+                _size_step(c, "고확신 재배분", int(share), f"남은 예산 {rem:,}원까지 요청액을 올림")
         # Step 1.5: 조건식 누적 상한 · 유동성 캡 · 전략군 총노출 (strict_min, 기존 ROOM 과 함께 min)
+        share_before_cond = int(share)
         share, room, cond_skip = _bind_condition_amount_caps(
             c,
             share,
@@ -1203,9 +1294,17 @@ async def cascade_orders(
             min_order=min_order,
             cond_cfg=cond_cfg,
         )
+        if int(share) < share_before_cond:
+            _size_step(
+                c,
+                "전략·유동성 상한",
+                int(share),
+                "조건식 전략 누적 한도·거래대금 한도·전략군 한도 중 더 작은 금액",
+            )
         if cond_skip:
             c.skip = cond_skip
             c.qty = 0
+            _size_step(c, "주문 전 중단", int(share), cond_skip)
             continue
         fresh_cap = min(share, room)
         if c.step == 0 or c.target_budget <= 0:
@@ -1291,16 +1390,29 @@ async def cascade_orders(
             alloc = min(alloc, int(c.cond_room_krw))
         if c.cond_adv_cap_krw is not None:
             alloc = min(alloc, int(c.cond_adv_cap_krw))
+        tranche_detail = (
+            f"타겟 {int(c.target_budget):,}원 중 이번 {c.next_step}차 금액. "
+            f"요청액 {int(share):,}원·20% 여력 {int(room):,}원과 비교해 작은 값"
+        )
+        _size_step(c, "이번 회차 배정", int(alloc), tranche_detail)
         c.capped = room < min(tranche, share)
         decision = risk.evaluate_buy(portfolio, c.code, alloc, markets=markets, pending=placed, name=c.name)
         if decision.rejected:
             c.skip = decision.message
+            _size_step(c, "포트폴리오 리스크", 0, decision.message)
             continue
         risk_note = decision.message if decision.allowed < alloc else ""
         if "SECTOR_COUNT_BYPASS_LOW_PCT" in (decision.message or ""):
             bypass = "SECTOR_COUNT_BYPASS_LOW_PCT"
             c.note = f"{c.note} · {bypass}".strip(" ·") if c.note else bypass
         _note_cap(c, alloc, decision.allowed, "PORTFOLIO_RISK")
+        if decision.allowed < alloc:
+            _size_step(
+                c,
+                "포트폴리오 리스크",
+                int(decision.allowed),
+                risk_note or "섹터·주식 비중 여력에 맞춰 배정액을 줄임",
+            )
         alloc = decision.allowed
         # 1R 리스크 상한 포지션 사이징 (gemini·warmup 전)
         from trading.exit_policy import calc_risk_capped_alloc, resolve_entry_stop_pct
@@ -1317,6 +1429,12 @@ async def cascade_orders(
         if risk_note_1r and capped_alloc < alloc:
             c.note = f"{c.note} · {risk_note_1r}".strip(" ·") if c.note else risk_note_1r
             _note_cap(c, alloc, capped_alloc, "1R_CAP")
+            _size_step(
+                c,
+                "1회 손절 한도",
+                int(capped_alloc),
+                risk_note_1r or f"손절폭 {abs(float(stop_pct_val or 0)):g}% 기준으로 한 번에 잃을 금액을 제한",
+            )
             alloc = capped_alloc
         # gemini_scale 은 scale_factors 에 이미 기록된 경우 combined_scale 로만 적용 (이중 감액 방지)
         pre_recorded = set(c.scale_factors or {})
@@ -1326,6 +1444,7 @@ async def cascade_orders(
             if scaled < alloc:
                 note = f"AI CAUTION 배정 {alloc:,}→{scaled:,}원"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+                _size_step(c, "AI 주의 감액", int(scaled), f"배율 {c.gemini_scale:g}")
                 alloc = scaled
         warmup = get_warmup_scale()
         if warmup < 1.0:
@@ -1334,6 +1453,7 @@ async def cascade_orders(
                 note = f"연패워밍업×{warmup:g} {alloc:,}→{scaled:,}원"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
                 _note_cap(c, alloc, scaled, "WARMUP_SCALE")
+                _size_step(c, "연패 워밍업", int(scaled), f"연속 손실 뒤 배율 {warmup:g}")
                 alloc = scaled
         from utils.trade_costs import max_affordable_qty
 
@@ -1456,6 +1576,8 @@ async def cascade_orders(
                 note = f"복합감액×{combined_scale:g} {alloc:,}→{scaled:,}원"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
                 _note_cap(c, alloc, scaled, "COMBINED_SCALE")
+                labels = "·".join(dict.fromkeys(c.soften_reasons or [])) or "감액 사유"
+                _size_step(c, "복합감액", int(scaled), f"{labels} 배율 {combined_scale:g}")
                 alloc = scaled
         strat_min = min_order
         if resolve_min_order_override_krw is not None:
@@ -1472,9 +1594,16 @@ async def cascade_orders(
             c.daily_cap_trimmed = True
             note = f"일일한도잔여 {alloc:,}→{trimmed:,}원"
             c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+            _size_step(c, "일일 매수 한도", int(trimmed), f"오늘 남은 매수 한도 {int(daily_left):,}원")
             alloc = trimmed
         c.qty = max_affordable_qty(alloc, c.unit)
         notional = int(c.qty) * int(c.unit or 0)
+        _size_step(
+            c,
+            "주문 가능 금액",
+            int(notional),
+            f"배정 {int(alloc):,}원으로 {int(c.qty):,}주 × {int(c.unit or 0):,}원",
+        )
         # 1주 이상 살 수 있어도 배정·주문금액이 최소주문 미만이면 소액 체결을 막는다.
         if strat_min > 0 and (alloc < strat_min or (c.qty >= 1 and notional < strat_min)):
             c.skip = (
@@ -1797,12 +1926,50 @@ def format_sizing_cap_summary(
                 parts.append(f"1R_CAP {stop_pct:g}%" if stop_pct > 0 else "1R_CAP")
             else:
                 parts.append(tag)
-        reason = " -> ".join(parts) if parts else "없음"
+        plain = []
+        for tag in raw_reason.split(">"):
+            tag = tag.strip()
+            if not tag or tag == "없음":
+                continue
+            label_tag = _plain_cap_tag(tag)
+            if tag == "1R_CAP":
+                stop_bit = next((part for part in parts if part.startswith("1R_CAP ")), "")
+                if stop_bit:
+                    label_tag = stop_bit.replace("1R_CAP", "1회 손절 한도")
+            plain.append(label_tag)
+        reason = " → ".join(plain) if plain else "없음"
         code = str(getattr(c, "code", "") or "")
+        name = str(getattr(c, "name", "") or "")
         rank = getattr(c, "rank", "")
         amt = int(getattr(c, "amount", 0) or 0)
-        lines.append(f"- {rank}위 {code}: {amt:,}원 (제약: {reason})")
-    lines.append("> 요약: 3종목 동시 손절(-6%) 시 계좌 손실 -3.0% 이내 통제 정상 작동")
+        label = f"{name}({code})" if name else code
+        lines.append(f"- {rank}위 {label}: 최종 {amt:,}원")
+        steps = list(getattr(c, "sizing_steps", None) or [])
+        if steps:
+            path = " → ".join(
+                f"{step.get('title')} {int(step.get('amount') or 0):,}원" for step in steps
+            )
+            lines.append(f"  금액이 정해진 순서: {path}")
+        else:
+            lines.append(f"  금액을 줄인 이유: {reason}")
+    for c in candidates or []:
+        if getattr(c, "ordered", False):
+            continue
+        steps = list(getattr(c, "sizing_steps", None) or [])
+        if not steps:
+            continue
+        code = str(getattr(c, "code", "") or "")
+        name = str(getattr(c, "name", "") or "")
+        rank = getattr(c, "rank", "")
+        label = f"{name}({code})" if name else code
+        lines.append(f"- {rank}위 {label}: 미주문")
+        path = " → ".join(
+            f"{step.get('title')} {int(step.get('amount') or 0):,}원" for step in steps
+        )
+        lines.append(f"  금액이 정해진 순서: {path}")
+        if getattr(c, "skip", ""):
+            lines.append(f"  주문하지 않은 이유: {c.skip}")
+    lines.append("> 요약: 종목마다 요청액에서 20% 여력·분할·리스크·감액을 차례로 적용한 최종 금액")
     lines.append(SEP)
     return "\n".join(lines)
 
@@ -2315,6 +2482,7 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
     head = f"{_rank_tag(c)} {c.name} ({c.code}) — 총점 {c.score}점{sd_bit}{chart_bit} / {c.label}"
     src = _cond_source_text(c)
     src_line = [f"* 조건검색: {src}"] if src else []
+    amount_reason = format_buy_amount_reason(c)
     if c.ordered:
         kind = "지정가" if c.order_price else "시장가"
         cap = f" (최대 비중 {MAX_WEIGHT_PCT}% 한도)" if c.capped else ""
@@ -2338,6 +2506,7 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
             *src_line,
             status_line,
             exec_line,
+            *amount_reason,
             f"* 주문: {c.qty:,}주 x {c.unit:,}원 ({kind} · #{c.ord_no})",
         ]
         base = c.new_avg if c.adding else c.unit
@@ -2408,6 +2577,7 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
         *_holding_lines(c),
         f"* 점수: {_score_formula(c)}",
         f"* 미주문: {c.skip or '미주문'}",
+        *format_buy_amount_reason(c),
     ]
     cap_line = _cond_cap_report_line(c)
     if cap_line:
