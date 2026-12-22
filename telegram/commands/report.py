@@ -200,9 +200,17 @@ def _asset_composition_lines(
         )
         lines.append(
             f"* 현금잔고: D+2 {cash:,}원"
-            + (f" · 예수금(D+0) {cash_now:,}원" if cash_now and cash_now != cash else "")
             + (f" · 주문가능 {_format_number(ord_alow)}원" if ord_alow else "")
         )
+        # D+0 예수금은 미결제 매수 대금이 빠지기 전이라 D+2·주문가능보다 크게 보일 수 있다.
+        if cash_now and cash_d2 and cash_now != cash:
+            if cash_now > cash:
+                lines.append(
+                    f"* 결제 전 예수금(D+0): {cash_now:,}원"
+                    " — 미결제 매수가 아직 빠지지 않아 실제 주문 가능 현금(D+2)보다 큼"
+                )
+            else:
+                lines.append(f"* 예수금(D+0): {cash_now:,}원")
     else:
         # 폴백: 개별 필드만
         for label, raw in (
@@ -217,7 +225,10 @@ def _asset_composition_lines(
         lines.append(f"* 총매입금액: {purchase_i:,}원 (주식 평가 {stocks:,}원)")
     elif stocks > 0 and total <= 0:
         lines.append(f"* 유가잔고평가액: {stocks:,}원")
-    if aset_i > 0 and total > 0 and aset_i != total:
+    # 모의 API 가 예탁자산 칸에 D+2 현금만 넣는 경우가 있어, 주식+현금 합과 다르면 참고로만 둔다.
+    # 예탁자산이 현금잔고와 같고 주식이 있으면 총자산이 아니므로 표시하지 않는다.
+    cash_like_aset = stocks > 0 and cash > 0 and abs(aset_i - cash) <= max(1_000, cash // 1000)
+    if aset_i > 0 and total > 0 and aset_i != total and not cash_like_aset:
         lines.append(f"* 예탁자산평가액(API): {aset_i:,}원")
     if pymn_alow:
         lines.append(f"* 출금가능금액: {_format_number(pymn_alow)}원")
