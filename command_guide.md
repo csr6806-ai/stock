@@ -94,7 +94,7 @@
 
 | 기능 | 설명 |
 |------|------|
-| **보유 변경·체결 로그** | `trading/holdings_watch.py` — mkhr 중 **10초**마다 `kt00004` 보유 diff → 짧은 체결 알림 + **`logs/YYYYMMDD.csv`** (`trading/trade_log.py`). 체결 때마다 `r` 계좌 상세는 보내지 않음 |
+| **보유 변경·체결 로그** | `trading/holdings_watch.py` — mkhr 중 **10초**마다 `kt00004` 보유 diff → **`logs/YYYYMMDD.csv`** (`trading/trade_log.py`). 체결 줄은 콘솔에만 남기고 텔레그램에는 보내지 않음 |
 | **장 마감 정리** | mkhr **종료 전환**(장 열림→닫힘) 시 당일 CSV에 `# --- 장마감정리 ---` 블록 추가 + **텔레그램 요약** (프로그램 가동 중일 때) |
 | **통합 스케줄** | `sched` / `schedule` / `스케줄` — 8종 정기 작업 시각·on/off 조회·변경 (`telegram/commands/sched_cmd.py`, 재시작 없음) |
 | **토큰 갱신** | `login renewal HH:MM` 또는 `sched set renewal HH:MM` — `settings.json` `login_renewal` |
@@ -485,7 +485,7 @@ rank 4 cmd 10 gdcrs add () 100000
 
 | 패턴 | 동작 |
 |------|------|
-| `auto` / `auto buy` / `auto buy {투자금액} [조건식번호…] [news]` | **`auto`·`auto buy`만** 입력 시 D+2 추정예수금 **전액** · 조건 **0,1,2,3,4** (NBSP·`autobuy` 붙여쓰기도 동일). 금액 지정 시 조건식 생략하면 `auto_buy.cond_seq`(기본 **0,1,2,3,4**) → recmtotal · **총점 `min_score`↑** 매수. 예: `auto` · `auto buy` · `auto buy max` · `auto buy 1000000 0 1 2 3 4`. **정기 스케줄:** `auto_buy_schedule` 기본 평일 **09:10~15:00 30분 간격** · **최대 예수금**(budget=0) · 조건 `0,1,2,3,4` |
+| `auto` / `auto buy` / `auto buy {투자금액} [조건식번호…] [news]` | **`auto`·`auto buy`만** 입력 시 D+2 추정예수금 **전액** · 조건 **0,1,2,3,4** (NBSP·`autobuy` 붙여쓰기도 동일). 금액 지정 시 조건식 생략하면 `auto_buy.cond_seq`(기본 **0,1,2,3,4**) → recmtotal · **총점 `min_score`↑** 매수. recmtotal 단계 분석 메시지는 콘솔에만 남기고, 텔레그램에는 시작 안내와 최종 리포트만 보냄. 예: `auto` · `auto buy` · `auto buy max` · `auto buy 1000000 0 1 2 3 4`. **정기 스케줄:** `auto_buy_schedule` 기본 평일 **09:10~15:00 30분 간격** · **최대 예수금**(budget=0) · 조건 `0,1,2,3,4` |
 | `auto score [0~100]` | auto buy 종합 점수 매수 하한(`auto_buy.min_score`) 조회·변경. 예: `auto score` · `auto score 50` (별칭 `min`/`minscore`) |
 | `auto trade [confirm\|auto]` | 자동 매수·매도 **수동승인/자동집행**. 모의는 항상 y 생략. 실전 기본 `confirm` |
 | `auto review` | 키움 보유 auto 포지션 **Gemini 장중 리뷰** (주문 없음 · 기본 스케줄 11:00·14:00 `auto_position_advisor`) |

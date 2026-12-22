@@ -170,6 +170,13 @@ def _handle_review() -> str:
     return "auto review 시작 — 보유 포지션 Gemini 점검 (주문 없음)"
 
 
+def _log_progress(message: str) -> None:
+    """recmtotal 단계 안내는 콘솔에만 남기고 텔레그램으로는 보내지 않는다."""
+    text = str(message or "").strip()
+    if text:
+        print(text, flush=True)
+
+
 def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = False) -> str:
     cfg = get_auto_buy_settings()
     use_max_deposit = False
@@ -225,7 +232,7 @@ def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = Fa
 
     def _job() -> None:
         try:
-            result = run_auto_buy(host, budget, cond_seq, progress=send_message, news=news)
+            result = run_auto_buy(host, budget, cond_seq, progress=_log_progress, news=news)
         except AutoBuyError as exc:
             send_message(f"Auto Buy 취소: {exc}")
             return
