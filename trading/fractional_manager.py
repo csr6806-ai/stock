@@ -239,8 +239,19 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-def split_buy_done_today(code: str, state: FractionalState | None = None, *, today: str | None = None) -> bool:
-    """이 종목의 분할 매수가 오늘 이미 체결됐으면 True. 다음 회차는 다음 날."""
+def split_buy_done_today(
+    code: str,
+    state: FractionalState | None = None,
+    *,
+    today: str | None = None,
+    held: bool | None = None,
+) -> bool:
+    """보유 중인 종목의 분할 매수가 오늘 이미 체결됐으면 True. 다음 회차는 다음 날.
+
+    전량 매도되어 보유가 없으면(held=False) 당일 재진입을 막지 않는다.
+    """
+    if held is False:
+        return False
     day = (today or datetime.now().strftime("%Y-%m-%d"))[:10]
     if state is not None and str(state.last_buy_day or "")[:10] == day:
         return True
@@ -347,17 +358,31 @@ class FractionalOrderManager:
         return state
 
     def reconcile(self, held_codes: set[str]) -> list[str]:
-        """보유에 없고 체결 대기 주문도 없는 종목(다른 경로로 전량 매도 등) 상태를 정리. 정리한 종목 라벨 목록."""
+        """보유에 없고 매수 체결 대기만 없는 종목(전량 매도 등) 상태를 정리. 정리한 종목 라벨 목록."""
         cutoff = (datetime.now() - timedelta(minutes=RECONCILE_GRACE_MIN)).isoformat(timespec="seconds")
         removed = []
         with _lock:
             states = self._load()
             for code, s in list(states.items()):
-                if s.pending:
+                if s.has_pending(SIDE_BUY):
                     continue
-                if s.idle or (code not in held_codes and s.last_updated < cutoff):
-                    del states[code]
-                    removed.append(s.label)
+                if code in held_codes:
+                    if s.idle:
+                        del states[code]
+                        removed.append(s.label)
+                    continue
+                # 매수 체결 직후 잔고 반영이 늦을 때만 짧게 유지. 매도 대기·전량 청산은 바로 초기화.
+                recent_buy_lag = (
+                    s.buy_step > 0
+                    and s.sell_step == 0
+                    and not s.has_pending(SIDE_SELL)
+                    and bool(s.last_updated)
+                    and s.last_updated >= cutoff
+                )
+                if recent_buy_lag:
+                    continue
+                del states[code]
+                removed.append(s.label)
             if removed:
                 self._save(states)
         if removed:

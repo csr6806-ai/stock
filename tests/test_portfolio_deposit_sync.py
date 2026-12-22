@@ -50,7 +50,7 @@ class SyncPortfolioDepositTest(unittest.TestCase):
         self.assertGreaterEqual(p.weight_cap, 18_000_000)
 
         fresh = min(budget, p.room("196170"))
-        tranche, _ = max_deposit_first_tranche(fresh)
+        tranche, _ = max_deposit_first_tranche(fresh, {"max_deposit_first_tranche_ratio": 1.0})
         self.assertEqual(tranche, fresh)
         self.assertGreaterEqual(tranche, 18_000_000)
 

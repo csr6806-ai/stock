@@ -54,6 +54,7 @@ from trading.ai_news_analyzer import NewsScore, news_line
 from trading.fractional_manager import (
     EXTENDED_BUY_MAX_STEP,
     MAX_STEP,
+    SIDE_BUY,
     SMALL_HOLDING_KRW,
     badge,
     buy_cap_for_holding,
@@ -747,18 +748,19 @@ def is_max_deposit_mode(
 def max_deposit_first_tranche(target_budget: int, cfg: dict | None = None) -> tuple[int, float]:
     """최대예수금 모드 1차 집행액. returns (tranche, ratio).
 
-    ratio 는 1/MAX_STEP ~ 1.0 으로 클램프. 기본 1.0 = 타겟 전액.
+    ratio 는 1/MAX_STEP ~ 1.0 으로 클램프. 기본 1/MAX_STEP = 타겟의 1/3.
     """
     from utils.settings import get_auto_buy_settings
 
     buy_cfg = {**get_auto_buy_settings(), **(cfg or {})}
     target = max(0, int(target_budget))
+    default_ratio = 1.0 / MAX_STEP
     if target <= 0:
-        return 0, 1.0
+        return 0, default_ratio
     try:
-        ratio = float(buy_cfg.get("max_deposit_first_tranche_ratio", 1.0))
+        ratio = float(buy_cfg.get("max_deposit_first_tranche_ratio", default_ratio))
     except (TypeError, ValueError):
-        ratio = 1.0
+        ratio = default_ratio
     min_ratio = 1.0 / MAX_STEP
     ratio = max(min_ratio, min(1.0, ratio))
     tranche = int(target * ratio)
@@ -913,18 +915,27 @@ def apply_filters(cands: list[BuyCandidate], portfolio: Portfolio) -> None:
     for c in cands:
         m = c.market
         pos = portfolio.position(c.code)
-        held = pos is not None
+        held = pos is not None and int(getattr(pos, "qty", 0) or 0) > 0
         scale = c.scale_in
         st = states.get(c.code)
-        pos_krw = position_notional_krw(pos)
+        pos_krw = position_notional_krw(pos) if held else 0
         c.holding_krw = pos_krw
-        c.buy_step_cap = buy_cap_for_holding(pos_krw)
-        if st:
-            c.step = st.buy_step
-            c.target_budget = st.target_budget
-            c.maxed = is_buy_maxed(st.buy_step, position_krw=pos_krw)
-        else:
+        pending_buy = bool(st and st.has_pending(SIDE_BUY))
+        # 전량 매도 뒤 남은 분할 단계·당일 매수 기록은 신규 1차로 본다.
+        closed_out = (not held) and (not pending_buy) and c.code not in pending
+        if closed_out:
+            c.step = 0
+            c.target_budget = 0
             c.maxed = False
+            c.buy_step_cap = buy_cap_for_holding(0)
+        else:
+            c.buy_step_cap = buy_cap_for_holding(pos_krw)
+            if st:
+                c.step = st.buy_step
+                c.target_budget = st.target_budget
+                c.maxed = is_buy_maxed(st.buy_step, position_krw=pos_krw)
+            else:
+                c.maxed = False
         cap = c.buy_step_cap
         c.skip = (
             (
@@ -938,10 +949,14 @@ def apply_filters(cands: list[BuyCandidate], portfolio: Portfolio) -> None:
                 if c.maxed
                 else ""
             )
-            or ("분할 주문 체결 대기 중 (체결 확인 후 다음 회차 진행)" if st and st.pending else "")
+            or (
+                "분할 주문 체결 대기 중 (체결 확인 후 다음 회차 진행)"
+                if st and (pending_buy or (held and st.pending))
+                else ""
+            )
             or (
                 "당일 분할 매수 완료 — 다음 회차는 다음 거래일"
-                if split_buy_done_today(c.code, st)
+                if held and split_buy_done_today(c.code, st, held=True)
                 else ""
             )
             or (_panic_skip(m.state_name, review_panic) if m is not None and m.panic else "")
@@ -1084,7 +1099,7 @@ async def cascade_orders(
 ) -> None:
     """순위대로 분할 회차 집행액만큼 매수, 접수되면 잔액 차감 후 다음 순위로.
     종목 배정액 = min(타겟 예산의 1/MAX_STEP, 잔액 × 시황·섹터 비율, Max Weight 까지 남은 금액)
-    — 최대예수금 모드(예산≈예수금) 1차는 타겟 전액(설정 ratio) 집행 후 MAX_STEP 로 확정.
+    — 최대예수금 모드도 기본은 타겟의 1/MAX_STEP 만 집행하고, 다음 회차는 다음 거래일.
     — 1주도 못 사면 다음 순위로 넘긴다. 복합감액 스킵 예산은 rem 에 남겨 고확신 후보로 재배분."""
     from trading.portfolio_risk import risk_manager
 
@@ -1196,7 +1211,7 @@ async def cascade_orders(
         if c.step == 0 or c.target_budget <= 0:
             c.target_budget = fresh_cap
             if max_dep and c.step == 0:
-                # 최대예수금 모드가 전략별 1차 비율보다 우선 — 예수금 전액 배치 규칙을 유지
+                # 최대예수금 모드가 전략별 1차 비율보다 우선 — 기본은 타겟의 1/3
                 tranche, md_ratio = max_deposit_first_tranche(c.target_budget, buy_cfg)
                 c.max_deposit_full = md_ratio >= 1.0 - 1e-12
                 if c.max_deposit_full:
@@ -2441,7 +2456,7 @@ def format_report(result: AutoBuyResult) -> str:
     if result.budget_fit_note:
         lines.append(f"* {result.budget_fit_note}")
     if result.max_deposit_mode:
-        lines.append("* 예산 모드: 최대 예수금 (1차 타겟 전액 집행)")
+        lines.append("* 예산 모드: 최대 예수금 (3분할 · 같은 종목 하루 1회)")
     if result.signal_age_sec or result.signal_stale:
         age_bit = f"신호연령 {result.signal_age_sec}s"
         if result.signal_stale:
@@ -2458,7 +2473,7 @@ def format_report(result: AutoBuyResult) -> str:
     if result.budget > 0 and spent > 0 and spent < result.budget * 0.1:
         weight_cap = int(getattr(result.portfolio, "weight_cap", 0) or 0) if result.portfolio else 0
         if result.max_deposit_mode:
-            split_bit = "최대예수금 1차 전액"
+            split_bit = f"최대예수금 {MAX_STEP}분할 1차≈1/{MAX_STEP}"
         else:
             split_bit = f"{MAX_STEP}분할 1차≈1/{MAX_STEP}"
         chain = f"* 집행 축소 경로: 종목당 비중≤{MAX_WEIGHT_PCT}%"
@@ -2515,8 +2530,8 @@ def format_report(result: AutoBuyResult) -> str:
     )
     if result.max_deposit_mode:
         lines.append(
-            f"* 분할 매수: 최대예수금 모드 — 1차 타겟 전액 집행 후 {MAX_STEP}/{MAX_STEP} 확정 · "
-            f"추가 분할 생략"
+            f"* 분할 매수: 최대예수금 모드 — 타겟 예산의 1/{MAX_STEP}씩 · "
+            f"같은 종목은 하루 1회 · 다음 회차는 다음 거래일"
         )
     else:
         lines.append(

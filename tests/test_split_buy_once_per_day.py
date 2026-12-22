@@ -24,6 +24,12 @@ class SplitBuyOncePerDayTest(unittest.TestCase):
             self.assertTrue(split_buy_done_today("003850", None, today="2026-12-21"))
             self.assertFalse(split_buy_done_today("000660", None, today="2026-12-21"))
 
+    def test_sold_out_does_not_block_same_day_reentry(self) -> None:
+        st = FractionalState(stock_code="005930", buy_step=3, last_buy_day="2026-12-21")
+        with mock.patch("trading.fractional_manager._today_buy_codes", return_value={"005930"}):
+            self.assertTrue(split_buy_done_today("005930", st, today="2026-12-21", held=True))
+            self.assertFalse(split_buy_done_today("005930", st, today="2026-12-21", held=False))
+
     def test_csv_reader_picks_today_buys(self) -> None:
         from trading import fractional_manager as fm
 

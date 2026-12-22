@@ -25,12 +25,22 @@ class MaxDepositModeTest(unittest.TestCase):
         self.assertFalse(is_max_deposit_mode(50_000_000, 100_000_000, cfg))
         self.assertFalse(is_max_deposit_mode(0, 100_000_000, cfg))
 
-    def test_first_tranche_full_by_default(self) -> None:
+    def test_first_tranche_full_when_ratio_one(self) -> None:
         target = 19_992_407
         tranche, ratio = max_deposit_first_tranche(target, {"max_deposit_first_tranche_ratio": 1.0})
         self.assertEqual(ratio, 1.0)
         self.assertEqual(tranche, target)
         self.assertGreater(tranche, tranche_amount(target, 0))
+
+    def test_first_tranche_default_is_one_third(self) -> None:
+        target = 19_992_407
+        with mock.patch(
+            "utils.settings.get_auto_buy_settings",
+            return_value={"max_deposit_first_tranche_ratio": 1.0 / MAX_STEP},
+        ):
+            tranche, ratio = max_deposit_first_tranche(target)
+        self.assertAlmostEqual(ratio, 1.0 / MAX_STEP)
+        self.assertEqual(tranche, tranche_amount(target, 0))
 
     def test_first_tranche_ratio_floor_is_one_over_max_step(self) -> None:
         target = 9_000_000
@@ -100,9 +110,8 @@ class FormatReportMaxDepositTest(unittest.TestCase):
             text = format_report(result)
         self.assertIn("예산 모드: 최대 예수금", text)
         self.assertIn("집행 축소 경로", text)
-        self.assertIn("최대예수금 1차 전액", text)
-        self.assertIn("최대예수금 모드 — 1차 타겟 전액", text)
         self.assertIn("전액 · 최대예수금 1차", text)
+        self.assertIn("같은 종목은 하루 1회", text)
         self.assertNotRegex(text, r"[\U0001F300-\U0001FAFF]")
 
 
