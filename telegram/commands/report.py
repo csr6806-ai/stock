@@ -324,33 +324,6 @@ def build_report_message(
     return "\n".join(info)
 
 
-_TELEGRAM_TEXT_LIMIT = 3900
-
-
-def fetch_account_report_text() -> str | None:
-    """kt00004 기준 잔고·보유·미체결 문자열. 실패 시 None (체결 알림용)."""
-    host_url = session.get_host_url()
-    if not host_url or not session.get_token():
-        return None
-    try:
-        acnt = get_api_account_number()
-        result = fn_kt00004(host_url, acnt)
-        deposit = _fetch_deposit_detail(host_url)
-    except Exception as exc:
-        print(f"[report] 체결 후 잔고 조회 오류: {exc}", flush=True)
-        return None
-    if not _return_ok(result.get("return_code")):
-        print(
-            f"[report] 체결 후 잔고 조회 실패: {result.get('return_msg')}",
-            flush=True,
-        )
-        return None
-    text = build_report_message(result, host_url, deposit=deposit)
-    if len(text) > _TELEGRAM_TEXT_LIMIT:
-        return text[:_TELEGRAM_TEXT_LIMIT] + "\n...(생략)"
-    return text
-
-
 def handle_report() -> str:
     host_url = session.get_host_url()
     if not host_url:

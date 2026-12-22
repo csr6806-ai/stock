@@ -93,7 +93,7 @@
 
 | 기능 | 설명 |
 |------|------|
-| **보유 변경·체결 로그** | `trading/holdings_watch.py` — mkhr 중 **10초**마다 `kt00004` 보유 diff → 체결 알림 + **`r`와 동일한 잔고·보유·미체결** 텔레그램 + **`logs/YYYYMMDD.csv`** (`trading/trade_log.py`) |
+| **보유 변경·체결 로그** | `trading/holdings_watch.py` — mkhr 중 **10초**마다 `kt00004` 보유 diff → 짧은 체결 알림 + **`logs/YYYYMMDD.csv`** (`trading/trade_log.py`). 체결 때마다 `r` 계좌 상세는 보내지 않음 |
 | **장 마감 정리** | mkhr **종료 전환**(장 열림→닫힘) 시 당일 CSV에 `# --- 장마감정리 ---` 블록 추가 + **텔레그램 요약** (프로그램 가동 중일 때) |
 | **통합 스케줄** | `sched` / `schedule` / `스케줄` — 8종 정기 작업 시각·on/off 조회·변경 (`telegram/commands/sched_cmd.py`, 재시작 없음) |
 | **토큰 갱신** | `login renewal HH:MM` 또는 `sched set renewal HH:MM` — `settings.json` `login_renewal` |
