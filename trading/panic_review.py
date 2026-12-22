@@ -471,19 +471,22 @@ def execute_pending(host: str, pending: PanicPending) -> list[PanicExecution]:
         ex = PanicExecution(o)
         out.append(ex)
         held = portfolio.position(o.code)
+        holding = held is not None and int(getattr(held, "qty", 0) or 0) > 0
         st = states.get(o.code)
         m = markets.get(o.market)
+        pending_buy = bool(st and st.has_pending("buy"))
+        closed_out = (not holding) and (not pending_buy)
         ex.skip = (
             ("Panic 해제 — 일반 auto buy 기준을 따르세요" if m is not None and not m.panic else "")
             or (
                 "분할 매수 한도 완료"
-                if st and st.is_buy_blocked(position_notional_krw(held))
+                if holding and st and st.is_buy_blocked(position_notional_krw(held))
                 else ""
             )
             or ("분할 주문 체결 대기 중" if st and st.pending else "")
             or (
                 "당일 분할 매수 완료 — 다음 회차는 다음 거래일"
-                if split_buy_done_today(o.code, st)
+                if holding and split_buy_done_today(o.code, st, held=True)
                 else ""
             )
             or trade_block_reason(o.code)
@@ -507,7 +510,9 @@ def execute_pending(host: str, pending: PanicPending) -> list[PanicExecution]:
         if held is not None:
             c.scale_in = ScaleIn("add", qty=held.qty, avg_price=held.avg_price)
             c.held_qty, c.held_avg = held.qty, held.avg_price
-        if st:
+        if closed_out:
+            c.step, c.target_budget = 0, 0
+        elif st:
             c.step, c.target_budget = st.buy_step, st.target_budget
         room = portfolio.room(o.code)
         if c.step == 0 or c.target_budget <= 0:

@@ -515,6 +515,14 @@ def get_auto_buy_settings() -> dict:
     if _is_legacy_auto_buy_cond_seq(raw_ab.get("cond_seq")):
         merged["cond_seq"] = _DEFAULT_AUTO_BUY_COND_SEQ
         migrated_ab["cond_seq"] = _DEFAULT_AUTO_BUY_COND_SEQ
+    try:
+        if "max_deposit_first_tranche_ratio" in raw_ab and abs(
+            float(raw_ab.get("max_deposit_first_tranche_ratio")) - 1.0
+        ) < 1e-9:
+            merged["max_deposit_first_tranche_ratio"] = 1.0 / 3.0
+            migrated_ab["max_deposit_first_tranche_ratio"] = 1.0 / 3.0
+    except (TypeError, ValueError):
+        pass
     if migrated_ab:
         try:
             settings = load_settings()
@@ -575,12 +583,12 @@ def get_auto_buy_settings() -> dict:
         "risk_sizing_stop_max_pct": max(
             0.0, float(merged.get("risk_sizing_stop_max_pct", 6.0))
         ),
-        # 예산 ≥ 예수금×threshold 이면 최대예수금 모드 — 1차 타겟 전액 집행
+        # 예산 ≥ 예수금×threshold 이면 최대예수금 모드 — 1차는 타겟의 1/3, 다음 회차는 다음 거래일
         "max_deposit_mode_threshold": max(
             0.0, min(1.0, float(merged.get("max_deposit_mode_threshold", 0.9)))
         ),
         "max_deposit_first_tranche_ratio": max(
-            0.0, min(1.0, float(merged.get("max_deposit_first_tranche_ratio", 1.0)))
+            0.0, min(1.0, float(merged.get("max_deposit_first_tranche_ratio", 1.0 / 3.0)))
         ),
         # 복합 완화 상한 · cascade 재배분
         "max_soften_flags": (
