@@ -24,7 +24,7 @@ class SellOrderRouteTest(unittest.TestCase):
             route = resolve_order_route("https://api.kiwoom.com", "020560", "sell", None)
         self.assertEqual(route.stex, "SOR")
         self.assertEqual(route.trde_tp, "6")
-        self.assertIn("최유리", route.note)
+        self.assertEqual(route.note, "")
         self.assertFalse(route.blocked)
 
     def test_fill_priority_sell_uses_best_bid_type(self) -> None:
@@ -41,7 +41,7 @@ class SellOrderRouteTest(unittest.TestCase):
             )
         self.assertEqual(route.stex, "SOR")
         self.assertEqual(route.trde_tp, "6")
-        self.assertIn("최유리", route.note)
+        self.assertEqual(route.note, "")
 
     def test_mock_keeps_krx_market_not_best(self) -> None:
         """모의는 RC4026으로 최유리 불가 → 시장가(3) + KRX."""
@@ -56,8 +56,7 @@ class SellOrderRouteTest(unittest.TestCase):
             route = resolve_order_route("https://mockapi.kiwoom.com", "020560", "sell", None)
         self.assertEqual(route.stex, "KRX")
         self.assertEqual(route.trde_tp, "3")
-        self.assertIn("모의", route.note)
-        self.assertIn("최유리 불가", route.note)
+        self.assertEqual(route.note, "")
 
 
 class SellFollowupSettingsTest(unittest.TestCase):
@@ -66,10 +65,9 @@ class SellFollowupSettingsTest(unittest.TestCase):
 
         cfg = get_sell_followup_settings()
         self.assertTrue(cfg["enabled"])
-        self.assertLessEqual(cfg["timeout_sec"], 8)
-        self.assertGreaterEqual(cfg["timeout_sec"], 2)
+        self.assertEqual(cfg["timeout_sec"], 30)
         self.assertGreaterEqual(cfg["max_steps"], 5)
-        self.assertLessEqual(cfg["reconcile_min_age_sec"], 15)
+        self.assertEqual(cfg["reconcile_min_age_sec"], 30)
         self.assertIn("cancel_gap_sec", cfg)
 
 

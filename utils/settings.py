@@ -203,44 +203,44 @@ def get_sell_followup_settings() -> dict:
     max_steps 는 중단 한도가 아니라 알림·대기 스트레치용 소프트 값이다.
     재추격은 체결·장종료(또는 거래정지)까지 이어진다.
 
-    레거시 timeout≥15 / reconcile≥20 이면 기본(5/8)로 한 번 당겨 저장해
-    sell all·시장가 잔류를 빨리 재추격한다.
+    미체결 재시도 대기는 기본 30초. 예전 빠른 기본값(timeout 5초 · reconcile 8초)은
+    30초로 한 번 옮긴다. 직접 바꾼 다른 값은 유지한다.
     """
     settings = load_settings()
     defaults = load_json(DEFAULT_FILE).get("sell_followup", {})
     block = dict(settings.get("sell_followup") or {})
     merged = {**defaults, **block}
     try:
-        timeout = max(2.0, float(merged.get("timeout_sec", 5)))
+        timeout = max(2.0, float(merged.get("timeout_sec", 30)))
     except (TypeError, ValueError):
-        timeout = 5.0
+        timeout = 30.0
     try:
         max_steps = max(1, int(merged.get("max_steps", 8)))
     except (TypeError, ValueError):
         max_steps = 8
     try:
-        reconcile_age = max(0.0, float(merged.get("reconcile_min_age_sec", 8)))
+        reconcile_age = max(0.0, float(merged.get("reconcile_min_age_sec", 30)))
     except (TypeError, ValueError):
-        reconcile_age = 8.0
+        reconcile_age = 30.0
     try:
         cancel_gap = max(0.05, float(merged.get("cancel_gap_sec", 0.15)))
     except (TypeError, ValueError):
         cancel_gap = 0.15
 
-    # 레거시 느린 값(명시된 timeout≥15 등) → 기본으로 승격·저장
+    # 예전 빠른 기본값 → 30초 미체결 재시도
     changed = False
     if "timeout_sec" in block:
         try:
-            if float(block.get("timeout_sec") or 0) >= 15:
-                block["timeout_sec"] = int(defaults.get("timeout_sec", 5) or 5)
+            if abs(float(block.get("timeout_sec") or 0) - 5.0) < 1e-9:
+                block["timeout_sec"] = int(defaults.get("timeout_sec", 30) or 30)
                 timeout = float(block["timeout_sec"])
                 changed = True
         except (TypeError, ValueError):
             pass
     if "reconcile_min_age_sec" in block:
         try:
-            if float(block.get("reconcile_min_age_sec") or 0) >= 20:
-                block["reconcile_min_age_sec"] = float(defaults.get("reconcile_min_age_sec", 8) or 8)
+            if abs(float(block.get("reconcile_min_age_sec") or 0) - 8.0) < 1e-9:
+                block["reconcile_min_age_sec"] = float(defaults.get("reconcile_min_age_sec", 30) or 30)
                 reconcile_age = float(block["reconcile_min_age_sec"])
                 changed = True
         except (TypeError, ValueError):

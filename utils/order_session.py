@@ -120,6 +120,7 @@ def resolve_order_route(
 
     fill_priority: 매도 미체결 재주문 등 — 정규장 실전은 SOR + 최유리지정가(6)로 체결을 우선한다.
     """
+    _ = fill_priority
     mock = is_mock()
     session = current_session(mock=mock)
     if session is None:
@@ -135,12 +136,10 @@ def resolve_order_route(
         if ord_uv is None:
             # 시장가 매도: 실전은 최유리(6)+SOR. 모의는 RC4026으로 최유리·최우선 불가 → 시장가(3)
             if side == "sell":
+                # 정규장 매도는 종목마다 같은 경로 안내를 붙이지 않는다. 장외 변환 안내만 남긴다.
                 if mock:
-                    note = f"{session.name} 시장가 (모의 · 최유리 불가 · {stex})"
-                    return OrderRoute(stex, "3", "", note)
-                tag = "미체결 재주문" if fill_priority else "체결우선"
-                note = f"{session.name} 최유리지정가 ({tag} · {stex})"
-                return OrderRoute(stex, "6", "", note)
+                    return OrderRoute(stex, "3", "")
+                return OrderRoute(stex, "6", "")
             return OrderRoute(stex, "3", "")
         return OrderRoute(stex, "0", str(ord_uv))
 

@@ -187,7 +187,7 @@ def _run_job(job: SellFollowupJob) -> None:
     cfg = get_sell_followup_settings()
     if not cfg.get("enabled", True):
         return
-    base_sec = float(cfg.get("timeout_sec", 5) or 5)
+    base_sec = float(cfg.get("timeout_sec", 30) or 30)
     soft_steps = int(cfg.get("max_steps", 8) or 8)  # 소프트: 알림/대기 스트레치
     label = f"{job.stk_nm or job.stk_cd}({job.stk_cd})"
     key = f"{_norm_ord(job.ord_no)}:{_norm_stk(job.stk_cd)}"
@@ -195,15 +195,15 @@ def _run_job(job: SellFollowupJob) -> None:
     steps = 0
     cancel_gap = float(cfg.get("cancel_gap_sec", 0.15) or 0.15)
     while True:
-        # 첫 확인은 짧게, soft 구간 이후에는 대기 늘림(한도 중단 없음)
-        wait = 2.0 if steps == 0 else base_sec
+        # 미체결이 timeout_sec(기본 30초) 동안 남으면 취소 후 재주문
+        wait = base_sec
         if soft_steps > 0 and steps >= soft_steps:
             wait = max(wait, base_sec * 2.0)
         time.sleep(max(1.0, wait))
         cfg = get_sell_followup_settings()
         if not cfg.get("enabled", True):
             return
-        base_sec = float(cfg.get("timeout_sec", 5) or 5)
+        base_sec = float(cfg.get("timeout_sec", 30) or 30)
         soft_steps = int(cfg.get("max_steps", 8) or 8)
         cancel_gap = float(cfg.get("cancel_gap_sec", 0.15) or 0.15)
 
