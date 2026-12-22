@@ -169,15 +169,9 @@ def _diff_messages(fills: list[HoldingFill]) -> list[str]:
 
 
 def _notify(lines: list[str]) -> None:
+    """체결 줄은 콘솔에만 남긴다. 텔레그램에는 보내지 않는다."""
     for line in lines:
         print(line, flush=True)
-    text = "\n".join(lines)
-    if len(text) > 3500:
-        text = text[:3500] + "\n...(생략)"
-    try:
-        send_message(text)
-    except Exception as exc:
-        print(f"[holdings] 텔레그램 전송 실패: {exc}", flush=True)
 
 
 def _on_market_closed() -> None:

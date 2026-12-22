@@ -45,6 +45,7 @@ class AutoBuyMaxDepositCmdTest(unittest.TestCase):
             job()
         self.assertEqual(run.call_args[0][1], 55_000_000)
         self.assertEqual(run.call_args[0][2], "0,1,2,3,4")
+        self.assertIs(run.call_args.kwargs.get("progress"), auto_cmd._log_progress)
 
     def test_auto_alone_and_nbsp_and_autobuy_aliases(self) -> None:
         from telegram.commands import auto_cmd
