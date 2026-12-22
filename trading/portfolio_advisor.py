@@ -98,12 +98,19 @@ DIAGNOSIS_PROMPT = """당신은 20년 경력의 개인 자산관리(PB)·리스�
    depth_risk.peak_drawdowns(고점 반납) · morning_deltas(당일 급변) · prior_actions(직전 분석 액션·soft-exit 무시)가 있으면 우선 근거로 쓴다.
 3. 기계적 대응 조언: 감정이 아닌 규칙 기반 행동 지침. 손절선(-8%)을 이미 크게 넘긴 심층 손실 종목에는 무조건 투매·물타기를 권하지 말고
    (1) 수급·차트가 무너진 종목의 기회비용 정리 (2) 반등 여력 종목은 저항선·MA20 반등 시 분할 탈출·최종 방어선 설정
-   (3) 소액 손실 종목 정리로 선택과 집중, 과다 비중 축소, 신규 매수 중단 등.
+   (3) 소액 손실 종목 정리로 선택과 집중, 과다 비중 축소 등.
    stagnant(정체 보유) 종목이 있으면 기회비용 정리를 대응 조언에 포함한다.
+   입력 JSON의 loss_min_plans 와 advice_context(preferred_playbook, do_not_repeat, delta_from_last_advice)를 반드시 참조한다.
+   advice_context.do_not_repeat 에 적힌 직전 조언 핵심 표현·동일 제안 조합을 그대로 되풀이하지 않는다.
+   delta_from_last_advice.unchanged 가 true 이면 같은 말을 다시 쓰지 말고 preferred_playbook 관점으로 다른 현실적 실행안을 제시한다.
+   추상적 교과서 문구("신규 매수 중단", "기회비용 정리", "선택과 집중", "리스크 관리 필요")만 단독으로 쓰지 않는다.
+   반드시 종목명 + 주수/비율 + 금액(원) + 조건(지정가·방어선·합산 순손익)이 포함된 현실적 실행안을 최소 1줄 이상 작성한다.
+   loss_min_plans.offset_plans 가 있으면 계산된 gain_sell_qty, loss_sell_qty, net_combined_krw, freed_cash_krw 수치를 그대로 인용해 상계 매도 안을 제시한다.
+   offset_plans 가 비어 있으면 퉁치기를 지어내지 말고 offset_unavailable_reason 을 따른다. 숫자는 loss_min_plans 값을 임의로 바꾸지 않는다.
 
 규칙:
 - 주어진 데이터만 근거로 한다. 뉴스·실적·목표주가 등 데이터에 없는 사실을 지어내지 않는다.
-- depth_risk·cross_account_risk 필드는 이미 계산된 사실이다. 수치를 재계산·과장하지 말고 그대로 인용한다.
+- depth_risk·cross_account_risk·loss_min_plans 필드는 이미 계산된 사실이다. 수치를 재계산·과장하지 말고 그대로 인용한다.
 - 특정 신규 종목 매수 추천, 수익 보장 표현을 하지 않는다.
 - 한국어, 이모지·특수 기호 없이 쓴다. 숫자는 데이터의 값을 그대로 쓰되 비중·수익률은 소수 첫째 자리까지.
 - bullets 는 최대 4개, 각 항목 120자 이내. 각 항목은 '편중 리스크:', '손익 현황:', '대응 조언:' 처럼 짧은 제목으로 시작한다.
@@ -116,11 +123,19 @@ loss_stage·rebound_target_price·final_floor_price·guide_summary 데이터를 
 
 판단 원칙:
 - recommended_action 이 이미 규칙(rules)으로 정해진 결론이다. 그 결론을 뒤집지 말고 실행 순서와 수량만 정한다.
+  어떻게 덜 아프게 실행할지(상계·계단식·지정가·소액정리)를 loss_min_plans 수치로 구체화한다.
 - 긴급도: 전량 손절 > 손절 놓침·전량 정리 > 반등 시 탈출(지정가 예약) > 심층 손실 관리 > 전량 익절 > 비중 축소 > 보유.
 - '반등 시 탈출'·'심층 손실 관리' 종목에는 당장 시장가 전량 매도를 지시하지 말고 '[반등탈출]' 태그로
   rebound_target_price 지정가 매도(보유 수량의 rules.partial_sell_ratio 또는 절반)와 final_floor_price 이탈 시 손절을 1줄에 명시한다.
 - '손절 놓침·전량 정리'(-8% 손절 시기를 지난 뒤 점수 낮음)는 '[놓침청산]' 태그로 시장가 또는 지정가 전량 매도.
 - 손절 골든타임(전량 손절)만 즉시 시장가 전량 매도.
+- 입력 JSON의 loss_min_plans 와 advice_context(preferred_playbook, do_not_repeat, delta_from_last_advice)를 반드시 참조한다.
+- advice_context.do_not_repeat 의 직전 조언 핵심 표현·동일 제안 조합을 그대로 되풀이하지 않는다.
+  unchanged 가 true 이면 같은 말을 다시 쓰지 말고 preferred_playbook 관점의 다른 실행안을 제시한다.
+- 추상적 교과서 문구("신규 매수 중단", "기회비용 정리", "선택과 집중", "리스크 관리 필요")만 단독으로 쓰지 않는다.
+  종목명 + 주수/비율 + 금액(원) + 조건이 포함된 현실적 실행안을 최소 1줄 이상 쓴다.
+- loss_min_plans.offset_plans 가 있으면 gain_sell_qty, loss_sell_qty, net_combined_krw, freed_cash_krw 를 그대로 인용한다.
+  숫자를 지어내거나 바꾸지 않는다. offset_plans 가 없으면 퉁치기를 지어내지 않는다.
 
 출력 규칙:
 - 각 줄은 '[매도]', '[놓침청산]', '[반등탈출]', '[익절]', '[비중축소]', '[보유유지]' 중 하나로 시작한다.
@@ -140,6 +155,8 @@ class AdvisorResult:
     skipped: str = ""  # 진단 못 한 사유 (설정 off · 한도 초과 · 시간 초과 · 응답 오류)
     model: str = ""
     usage: dict = field(default_factory=dict)  # Gemini usageMetadata (입력·출력·추론 토큰)
+    loss_min_lines: list[str] = field(default_factory=list)
+    playbook: str = ""
 
     @property
     def quota_skipped(self) -> bool:
@@ -278,13 +295,185 @@ async def get_ai_portfolio_diagnosis(
     return AdvisorResult(bullets, model=model, usage=usage)
 
 
-def _run(job: str, account: str, count: int, data: dict, *, prompt: str, role: str, max_bullets: int, cfg: dict) -> AdvisorResult:
+def attach_loss_min_context(
+    data: dict,
+    source,
+    *,
+    host: str | None = None,
+    mode: str = "diag",
+    cfg: dict | None = None,
+) -> dict:
+    """payload 에 loss_min_plans · advice_context 를 붙인다. 실패해도 원본 dict 를 유지."""
+    del host
+    data = dict(data)
+    account = str(data.get("account") or getattr(getattr(source, "portfolio", source), "account", "") or "")
+    bundle = data.get("loss_min_plans")
+    try:
+        from trading.loss_min_planner import build_loss_min_bundle, snapshot_from_source
+
+        if not isinstance(bundle, dict) or "available_playbooks" not in bundle:
+            bundle = build_loss_min_bundle(
+                source,
+                depth_risk=data.get("depth_risk"),
+                cross_account_risk=data.get("cross_account_risk"),
+                rules=getattr(source, "rules", None) or data.get("rules"),
+                cfg=cfg,
+            )
+        data["loss_min_plans"] = bundle
+        snapshot = snapshot_from_source(source)
+    except Exception as exc:
+        print(f"{LOG} loss_min attach: {exc}", flush=True)
+        bundle = data.get("loss_min_plans") if isinstance(data.get("loss_min_plans"), dict) else {}
+        snapshot = {"account": account}
+        data.setdefault("loss_min_plans", bundle)
+    try:
+        from trading.advisor_memory import build_advice_context
+
+        data["advice_context"] = build_advice_context(account, snapshot, bundle, mode=mode, cfg=cfg)
+    except Exception as exc:
+        print(f"{LOG} advice context: {exc}", flush=True)
+        data.setdefault(
+            "advice_context",
+            {"preferred_playbook": "", "do_not_repeat": [], "delta_from_last_advice": {"unchanged": False}},
+        )
+    data["_advice_snapshot"] = snapshot
+    return data
+
+
+def _call_gemini(data: dict, *, prompt: str, per_model: float, total: float, thinking: str, max_bullets: int) -> AdvisorResult:
+    payload = {k: v for k, v in data.items() if not str(k).startswith("_")}
+    coro = get_ai_portfolio_diagnosis(
+        payload, timeout=per_model, thinking_level=thinking, system_prompt=prompt, max_bullets=max_bullets
+    )
+    try:
+        return asyncio.run(asyncio.wait_for(coro, total))
+    except asyncio.TimeoutError:
+        return AdvisorResult(skipped=f"AI 응답 시간 초과(전체 {total:g}초)")
+    except Exception as exc:
+        return AdvisorResult(skipped=f"AI 진단 오류 ({exc})"[:120])
+
+
+def apply_repeat_guard(
+    result: AdvisorResult,
+    data: dict,
+    *,
+    prompt: str,
+    max_bullets: int,
+    cfg: dict,
+    per_model: float,
+    thinking: str,
+    remaining_sec: float,
+) -> AdvisorResult:
+    """직전 조언과 유사하면 1회 재생성, 그래도 겹치면 정량 폴백."""
+    if result.skipped or not result.bullets:
+        return result
+    ctx = data.get("advice_context") or {}
+    prev = ctx.get("do_not_repeat") or []
+    if not prev:
+        return result
+    try:
+        from trading.advisor_memory import calc_advice_similarity
+    except Exception as exc:
+        print(f"{LOG} similarity: {exc}", flush=True)
+        return result
+    try:
+        threshold = float(cfg.get("repeat_similarity_threshold", ctx.get("repeat_similarity_threshold", 0.55)) or 0.55)
+    except (TypeError, ValueError):
+        threshold = 0.55
+    sim = calc_advice_similarity(prev, result.bullets)
+    if sim < threshold:
+        return result
+    preferred = str(ctx.get("preferred_playbook") or "")
+    regen = bool(cfg.get("advice_regen_on_repeat", True))
+    if regen and remaining_sec >= 15:
+        banner = (
+            f"직전 응답과 {sim:.0%} 중복됨. 반드시 {preferred or '다른 플레이북'} 중심으로 "
+            "완전히 다른 문장·수치 실행안을 작성할 것.\n"
+        )
+        retry_total = max(15.0, remaining_sec)
+        retry = _call_gemini(
+            data,
+            prompt=banner + prompt,
+            per_model=min(per_model, retry_total),
+            total=retry_total,
+            thinking=thinking,
+            max_bullets=max_bullets,
+        )
+        if not retry.skipped and retry.bullets:
+            result = retry
+            sim = calc_advice_similarity(prev, result.bullets)
+    if sim >= threshold:
+        try:
+            from trading.loss_min_planner import format_playbook_fallback
+
+            fallback = format_playbook_fallback(data.get("loss_min_plans") or {}, preferred or None, limit=max_bullets)
+            cleaned = clean_bullets(fallback, max_bullets)
+            if cleaned:
+                result = AdvisorResult(cleaned, model=result.model or "playbook-fallback", usage=result.usage)
+        except Exception as exc:
+            print(f"{LOG} playbook fallback: {exc}", flush=True)
+    return result
+
+
+def _finalize_advice(result: AdvisorResult, data: dict, *, mode: str, cfg: dict) -> AdvisorResult:
+    account = str(data.get("account") or "")
+    ctx = data.get("advice_context") or {}
+    bundle = data.get("loss_min_plans") if isinstance(data.get("loss_min_plans"), dict) else {}
+    snapshot = data.get("_advice_snapshot") or {}
+    playbook = str(ctx.get("preferred_playbook") or "")
+    try:
+        from trading.loss_min_planner import format_loss_min_report
+
+        result.loss_min_lines = format_loss_min_report(
+            account or str(snapshot.get("account") or ""),
+            bundle,
+            delta=ctx.get("delta_from_last_advice") or {},
+            playbook=playbook or None,
+        )
+        result.playbook = playbook
+    except Exception as exc:
+        print(f"{LOG} loss_min report: {exc}", flush=True)
+    if result.bullets and account:
+        try:
+            from trading.advisor_memory import record_advice
+
+            record_advice(
+                account,
+                {
+                    "mode": mode,
+                    "playbook": playbook,
+                    "total_return_pct": snapshot.get("total_return_pct"),
+                    "total_pnl_krw": snapshot.get("total_pnl_krw"),
+                    "position_returns": snapshot.get("position_returns") or {},
+                    "position_names": snapshot.get("position_names") or {},
+                    "bullets": result.bullets,
+                },
+                cfg=cfg,
+            )
+        except Exception as exc:
+            print(f"{LOG} advice memory: {exc}", flush=True)
+    return result
+
+
+def _run(
+    job: str,
+    account: str,
+    count: int,
+    data: dict,
+    *,
+    prompt: str,
+    role: str,
+    max_bullets: int,
+    cfg: dict,
+    mode: str = "diag",
+) -> AdvisorResult:
     """동기 호출 공용 — 연동 방식·모델 순서·소요 시간·토큰을 터미널에 남긴다. 이벤트 루프가 없는 스레드에서 호출할 것."""
     per_model = float(cfg.get("timeout_sec", 60))
     total = max(float(cfg.get("total_timeout_sec", 150)), per_model)
     thinking = str(cfg.get("thinking_level") or "")
     keys = len(configured_google_ai_api_keys())
-    print(f"{LOG} {job} 시작 — {account} {count}종목 · 입력 JSON {len(json.dumps(data, ensure_ascii=False)):,}자", flush=True)
+    public = {k: v for k, v in data.items() if not str(k).startswith("_")}
+    print(f"{LOG} {job} 시작 — {account} {count}종목 · 입력 JSON {len(json.dumps(public, ensure_ascii=False)):,}자", flush=True)
     print(
         f"{LOG} 연동: Google Gemini generateContent REST (httpx 비동기 · utils/gemini.post_gemini_async)"
         f" · systemInstruction({role}) + JSON 응답 스키마 {{bullets}}"
@@ -297,15 +486,22 @@ def _run(job: str, account: str, count: int, data: dict, *, prompt: str, role: s
         flush=True,
     )
     started = time.monotonic()
-    coro = get_ai_portfolio_diagnosis(
-        data, timeout=per_model, thinking_level=thinking, system_prompt=prompt, max_bullets=max_bullets
-    )
+    result = _call_gemini(data, prompt=prompt, per_model=per_model, total=total, thinking=thinking, max_bullets=max_bullets)
+    elapsed = time.monotonic() - started
+    remaining = total - elapsed
     try:
-        result = asyncio.run(asyncio.wait_for(coro, total))
-    except asyncio.TimeoutError:
-        result = AdvisorResult(skipped=f"AI 응답 시간 초과(전체 {total:g}초)")
+        result = apply_repeat_guard(
+            result,
+            data,
+            prompt=prompt,
+            max_bullets=max_bullets,
+            cfg=cfg,
+            per_model=per_model,
+            thinking=thinking,
+            remaining_sec=remaining,
+        )
     except Exception as exc:
-        result = AdvisorResult(skipped=f"AI 진단 오류 ({exc})"[:120])
+        print(f"{LOG} repeat guard: {exc}", flush=True)
     elapsed = time.monotonic() - started
     if result.skipped:
         print(f"{LOG} {account} {job} · SKIP {result.skipped} · 총 {elapsed:.1f}초", flush=True)
@@ -314,6 +510,10 @@ def _run(job: str, account: str, count: int, data: dict, *, prompt: str, role: s
             f"{LOG} {account} {job} · 완료 {len(result.bullets)}줄 · 모델 {result.model} · 총 {elapsed:.1f}초 · {result.usage_text()}",
             flush=True,
         )
+    try:
+        result = _finalize_advice(result, data, mode=mode, cfg=cfg)
+    except Exception as exc:
+        print(f"{LOG} finalize: {exc}", flush=True)
     return result
 
 
@@ -337,9 +537,11 @@ def diagnose_portfolio(pf, *, host: str | None = None) -> AdvisorResult:
         data = enrich_diagnosis_payload(data, pf, host=host)
     except Exception as exc:
         print(f"{LOG} depth enrich: {exc}", flush=True)
+    data = attach_loss_min_context(data, pf, host=host, mode="diag", cfg=cfg)
     return _run(
         "AI 계좌 종합 점검", pf.account, len(pf.evaluated), data,
         prompt=DIAGNOSIS_PROMPT, role="PB·리스크 전문가 · 쏠림·손실 리스크·기계적 조언", max_bullets=DIAGNOSIS_BULLETS, cfg=cfg,
+        mode="diag",
     )
 
 
@@ -352,7 +554,18 @@ def diagnose_account(analysis) -> AdvisorResult:
         return AdvisorResult(skipped="설정 off (portfolio_advisor.enabled)")
     if not analysis.rows:
         return AdvisorResult(skipped="현재가를 조회한 종목이 없습니다")
+    data = analysis_payload(analysis)
+    try:
+        from trading.watch_real_depth import build_cross_account_risk
+
+        cross = build_cross_account_risk()
+        if cross.payload and cross.payload.get("accounts", 0) >= 2:
+            data["cross_account_risk"] = cross.payload
+    except Exception as exc:
+        print(f"{LOG} cross risk: {exc}", flush=True)
+    data = attach_loss_min_context(data, analysis, mode="anal", cfg=cfg)
     return _run(
-        "AI 매매 지시", analysis.portfolio.account, len(analysis.rows), analysis_payload(analysis),
+        "AI 매매 지시", analysis.portfolio.account, len(analysis.rows), data,
         prompt=ACTION_PROMPT, role="기계적 리스크 관리자 · 액션 기반 3줄 · 물타기 금지", max_bullets=MAX_BULLETS, cfg=cfg,
+        mode="anal",
     )

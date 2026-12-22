@@ -361,15 +361,25 @@ def format_depth_sections(pf, *, host: str | None = None) -> list[str]:
 
 
 def enrich_diagnosis_payload(data: dict, pf, *, host: str | None = None) -> dict:
-    """WR22: AI 계좌 종합 점검 JSON에 심층·교차 근거를 붙인다."""
+    """WR22: AI 계좌 종합 점검 JSON에 심층·교차 근거와 손실 최소화 플레이북을 붙인다."""
     cfg = _cfg()
-    if not bool(cfg.get("depth_ai_enrich", True)):
-        return data
-    brief = build_depth_brief(pf, host=host)
-    cross = build_cross_account_risk(host=host)
     data = dict(data)
-    if brief.payload:
-        data["depth_risk"] = brief.payload
-    if cross.payload and cross.payload.get("accounts", 0) >= 2:
-        data["cross_account_risk"] = cross.payload
+    if bool(cfg.get("depth_ai_enrich", True)):
+        brief = build_depth_brief(pf, host=host)
+        cross = build_cross_account_risk(host=host)
+        if brief.payload:
+            data["depth_risk"] = brief.payload
+        if cross.payload and cross.payload.get("accounts", 0) >= 2:
+            data["cross_account_risk"] = cross.payload
+    try:
+        from trading.loss_min_planner import build_loss_min_bundle
+
+        data["loss_min_plans"] = build_loss_min_bundle(
+            pf,
+            depth_risk=data.get("depth_risk"),
+            cross_account_risk=data.get("cross_account_risk"),
+        )
+    except Exception as exc:
+        print(f"[watch-real-depth] loss_min: {exc}", flush=True)
+        data.setdefault("loss_min_plans", {"enabled": False, "offset_plans": [], "available_playbooks": []})
     return data

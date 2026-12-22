@@ -344,7 +344,7 @@ def apply_winner_ladder(analysis, *, progress: Callable[[str], None] | None = No
 
 
 def enrich_watch_real_anal(analysis, *, progress: Callable[[str], None] | None = None) -> None:
-    """diagnose_account 직후 WR2·WR3."""
+    """diagnose_account 직후 WR2·WR3. 손실 최소화 보조 라인은 진단 결과와 병행 표시."""
     try:
         apply_action_tension(analysis, progress=progress)
     except Exception as exc:
@@ -355,3 +355,16 @@ def enrich_watch_real_anal(analysis, *, progress: Callable[[str], None] | None =
     except Exception as exc:
         analysis.winner_ladder_lines = [f"익절사다리 오류 — {exc}"[:80]]
         print(f"{LOG} ladder: {exc}", flush=True)
+    try:
+        diagnosis = getattr(analysis, "diagnosis", None)
+        existing = list(getattr(diagnosis, "loss_min_lines", None) or [])
+        if existing:
+            analysis.loss_min_lines = existing
+        else:
+            from trading.loss_min_planner import build_loss_min_bundle, format_playbook_fallback
+
+            bundle = build_loss_min_bundle(analysis, rules=getattr(analysis, "rules", None))
+            analysis.loss_min_lines = format_playbook_fallback(bundle, limit=6)
+    except Exception as exc:
+        analysis.loss_min_lines = []
+        print(f"{LOG} loss_min: {exc}", flush=True)

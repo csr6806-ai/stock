@@ -136,6 +136,38 @@ class AnalyzeResilienceTest(unittest.TestCase):
         self.assertIn("채점 예외", notes["005930"])
         self.assertIn("일봉", notes["000660"])
 
+    def test_passes_atr_and_mfe(self) -> None:
+        from kis.kis_external_portfolio import analyze_external_account_kis
+
+        h = Holding("005930", "삼성전자", 10, 70000.0)
+        pf = ExternalPortfolio("한투", "한국투자증권", [PositionEval(h, 71000, 1.0, "")])
+        item = mock.Mock()
+        item.total = 80
+        item.chart.metrics = {"atr_pct": 3.5}
+        item.chart.market_panic = False
+        item.chart.regime_label = "Bull"
+        item.chart.plan = {}
+        seen = {"atr": None, "mfe": None}
+
+        def fake_hard(rules, market_state="", atr_pct=None):
+            seen["atr"] = atr_pct
+            return -8.0
+
+        def fake_stagnant(action, return_pct, days, rules, **kw):
+            seen["mfe"] = kw.get("mfe_pct")
+            return action
+
+        with mock.patch("kis.kis_external_portfolio.score_stock_kis", return_value=item), \
+                mock.patch("kis.kis_external_portfolio.time.sleep"), \
+                mock.patch("kis.kis_external_portfolio.record_position_actions"), \
+                mock.patch("kis.kis_external_portfolio.get_account_state", return_value={"005930": {"peak_pnl_pct": 4.2}}), \
+                mock.patch("kis.kis_external_portfolio.effective_hard_stop_pct", side_effect=fake_hard), \
+                mock.patch("kis.kis_external_portfolio.apply_stagnant_overlay", side_effect=fake_stagnant), \
+                mock.patch("kis.kis_external_portfolio.stagnant_base_eligible", return_value=False):
+            analyze_external_account_kis(pf)
+        self.assertEqual(seen["atr"], 3.5)
+        self.assertEqual(seen["mfe"], 4.2)
+
 
 if __name__ == "__main__":
     unittest.main()

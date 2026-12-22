@@ -488,6 +488,9 @@ def format_external_account_report(pf, diagnosis=None) -> str:
     except Exception:
         pass
     if diagnosis is not None:
+        loss_lines = list(getattr(diagnosis, "loss_min_lines", None) or [])
+        if loss_lines:
+            lines += [SEP, *loss_lines]
         lines += [SEP, "[AI 계좌 종합 점검 결과]"]
         if diagnosis.bullets:
             lines += [f"- {b}" for b in diagnosis.bullets]
@@ -551,6 +554,11 @@ def format_external_analysis_report(analysis) -> str:
             lines += [SEP, *cross.lines]
     except Exception:
         pass
+    loss_lines = list(getattr(analysis, "loss_min_lines", None) or [])
+    if not loss_lines and analysis.diagnosis is not None:
+        loss_lines = list(getattr(analysis.diagnosis, "loss_min_lines", None) or [])
+    if loss_lines:
+        lines += [SEP, *loss_lines]
     diagnosis = analysis.diagnosis
     if diagnosis is not None:
         lines += [SEP, "[AI 매매 실행 지시]"]

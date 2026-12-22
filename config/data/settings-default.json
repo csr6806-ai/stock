@@ -348,7 +348,19 @@
     "depth_peak_drawdown_pct": 3.0,
     "cross_account_risk": true,
     "cross_dup_min_accounts": 2,
-    "cross_sector_pct": 50
+    "cross_sector_pct": 50,
+    "loss_min_enabled": true,
+    "offset_fee_tax_pct": 0.23,
+    "offset_min_gain_pct": 3.0,
+    "offset_gain_sell_ratio": 0.5,
+    "offset_max_pairs": 3,
+    "step_trim_ratio": 0.3,
+    "small_position_pct": 5.0,
+    "small_loss_max_krw": 500000,
+    "advice_history_size": 5,
+    "repeat_similarity_threshold": 0.55,
+    "advice_regen_on_repeat": true,
+    "diversity_rotation_enabled": true
   },
   "auto_buy": {
     "cond_seq": "0,1,2,3,4",

@@ -2,11 +2,14 @@
 
 import asyncio
 import json
+import tempfile
 import unittest
 from contextlib import ExitStack
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from trading import advisor_memory as advice_mem
 from trading import portfolio_advisor as pa
 from trading import position_action as act
 from trading.external_account import ExternalPortfolio, Holding, PositionEval
@@ -136,6 +139,15 @@ class PayloadTest(unittest.TestCase):
 
 
 class DiagnosisTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._hist_tmp = tempfile.TemporaryDirectory()
+        self._hist_orig = advice_mem.history_path()
+        advice_mem.set_history_path(Path(self._hist_tmp.name) / "external_advice_history.json")
+
+    def tearDown(self) -> None:
+        advice_mem.set_history_path(self._hist_orig)
+        self._hist_tmp.cleanup()
+
     def _run(self, payload, error=None) -> pa.AdvisorResult:
         async def fake_post(body, **kw):
             self.body = body
@@ -194,7 +206,7 @@ class ReportTest(unittest.TestCase):
         self.assertIn("반등 시 탈출 1", text)
         self.assertIn("1. 카카오 [반등 시 탈출]\n - 수익률: -16.07% (비중:", text)
         self.assertIn(" - 종합스코어: 45점 (수급 45 · 차트 45 · 환경·재료 50)", text)
-        self.assertIn("2. 삼천당제약 [강력 보유]", text)
+        self.assertIn("2. 삼천당제약 [부분 매도 50%]", text)
         self.assertIn("[AI 매매 실행 지시]\n- [매도] 카카오 881주 전량\n> AI 참고 의견 (m)", text)
         self.assertNotIn("035720", text)
 
