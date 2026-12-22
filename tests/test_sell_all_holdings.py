@@ -84,6 +84,35 @@ class SellAllHoldingsTest(unittest.TestCase):
         self.assertIn("삼성중공업(010140) 7주", msg)
         self.assertIn("매도 주문 접수 완료", msg)
 
+    def test_sell_all_header_says_market_on_mock(self) -> None:
+        from utils.sellable import SellableHolding
+
+        holdings = [SellableHolding("006650", "대한유화", 8, 8)]
+        with (
+            mock.patch.object(sell_cmd.session, "get_host_url", return_value="https://mockapi.kiwoom.com"),
+            mock.patch("utils.sellable.cancel_pending_sells", return_value=(0, 0)),
+            mock.patch("utils.sellable.fetch_sellable_holdings", return_value=holdings),
+            mock.patch.object(sell_cmd, "_place_sell", return_value="매도 주문 접수 완료: 8주"),
+            mock.patch("utils.order_session.is_mock", return_value=True),
+        ):
+            msg = sell_cmd.handle_sell_all()
+        self.assertIn("보유 1종목 전량 시장가 매도", msg)
+        self.assertNotIn("최유리", msg)
+
+    def test_sell_all_header_says_best_on_real(self) -> None:
+        from utils.sellable import SellableHolding
+
+        holdings = [SellableHolding("006650", "대한유화", 8, 8)]
+        with (
+            mock.patch.object(sell_cmd.session, "get_host_url", return_value="https://api.kiwoom.com"),
+            mock.patch("utils.sellable.cancel_pending_sells", return_value=(0, 0)),
+            mock.patch("utils.sellable.fetch_sellable_holdings", return_value=holdings),
+            mock.patch.object(sell_cmd, "_place_sell", return_value="매도 주문 접수 완료: 8주"),
+            mock.patch("utils.order_session.is_mock", return_value=False),
+        ):
+            msg = sell_cmd.handle_sell_all()
+        self.assertIn("보유 1종목 전량 최유리·SOR 매도", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

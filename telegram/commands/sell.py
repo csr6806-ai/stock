@@ -5,6 +5,13 @@ from utils import session
 from utils.formatters import normalize_stk_cd, parse_qty
 
 
+def _sell_style_label() -> str:
+    """모의 정규장 매도는 시장가, 실전 정규장 매도는 최유리·SOR."""
+    from utils.order_session import is_mock
+
+    return "시장가 매도" if is_mock() else "최유리·SOR 매도"
+
+
 def _place_sell(host_url: str, stk_cd: str, ord_qty: int, *, stk_nm: str = "") -> str:
     from utils.stock_blacklist import trade_block_reason
 
@@ -56,7 +63,7 @@ def _place_sell(host_url: str, stk_cd: str, ord_qty: int, *, stk_nm: str = "") -
         "sell",
         strategy=strategy,
         qty=ord_qty,
-        reason=f"수동 매도 · 최유리·SOR · {ord_qty:,}주 (텔레그램 sell)",
+        reason=f"수동 매도 · {_sell_style_label()} · {ord_qty:,}주 (텔레그램 sell)",
     )
 
     from utils.sell_cooldown import record_sell
@@ -199,7 +206,7 @@ def handle_sell_all() -> str:
         if not actionable and not locked:
             lines.append("보유 중인 종목이 없습니다.")
             return "\n".join(lines)
-        lines.append(f"보유 {len(actionable) + len(locked)}종목 전량 최유리·SOR 매도")
+        lines.append(f"보유 {len(actionable) + len(locked)}종목 전량 {_sell_style_label()}")
         lines.append("")
         for idx, (stk_cd, ord_qty, stk_nm, held) in enumerate(actionable):
             if idx > 0:
@@ -213,7 +220,7 @@ def handle_sell_all() -> str:
             lines.append(f"· {label} 보유 {h.held}주\n  매매가능 0주 — 스킵 (미체결·결제대기 확인)")
         return "\n".join(lines)
 
-    lines.append(f"보유 {len(holdings)}종목 전량 최유리·SOR 매도")
+    lines.append(f"보유 {len(holdings)}종목 전량 {_sell_style_label()}")
     lines.append("")
     for idx, (stk_cd, ord_qty, stk_nm) in enumerate(holdings):
         if idx > 0:
@@ -278,7 +285,7 @@ def handle_sell(command: str) -> str:
             return f"매도 가능 수량이 없습니다: {stk_cd}{extra}"
         label = f"{stk_nm}({stk_cd})" if stk_nm else stk_cd
         order_msg = _place_sell(host_url, stk_cd, qty, stk_nm=stk_nm)
-        prefix = f"{label} 전량 최유리·SOR 매도 ({qty}주)"
+        prefix = f"{label} 전량 {_sell_style_label()} ({qty}주)"
         if note:
             prefix += f" · {note}"
         return f"{prefix}\n{order_msg}"
