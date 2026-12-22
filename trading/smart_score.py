@@ -653,6 +653,17 @@ def _section_leader(
             else f" → 주포 유지 (20일 순매도가 60일 누적의 {TRANSITION_SHARE:.0%}↑면 이탈·교체 판정)"
         )
     )
+    if getattr(leader, "dual_buy", False):
+        lines.append(f"[수급 구조] 쌍끌이(비율 {leader.dual_buy_ratio:.0%})")
+    if getattr(leader, "handoff", False):
+        lines.append(f"[수급 구조] 손바뀜 흡수({leader.handoff_to})")
+    if getattr(leader, "transition_severity", "") == "watch":
+        lines.append(f"[이탈 상태] 이탈 주의({leader.transition_ratio:.0%})")
+    decay = getattr(leader, "decay_avg_price", None)
+    if decay and leader.avg_price:
+        gap_decay = abs(decay / leader.avg_price - 1.0) * 100.0
+        if gap_decay >= 2.0:
+            lines.append(f"[평단가] 최근감쇠 평단가 {decay:,.0f}원 (기존 평단 대비 {gap_decay:.1f}%)")
     buy_days = ctx.days_of(leader.net_amt)
     conf = 1.0 if buy_days is None else min(1.0, buy_days / _LEADER_FULL_DAYS)
     strength_line = (
@@ -769,6 +780,21 @@ def _section_leader(
     factors = _scale_by_strength(factors, conf)
     if leader.transition:
         factors = _cap_transition(factors)
+    try:
+        from trading.smart_money_tracker import _load_cfg
+
+        sm_cfg = _load_cfg()
+    except Exception:
+        sm_cfg = {}
+    if sm_cfg.get("score_adjust_enabled"):
+        if getattr(leader, "dual_buy", False):
+            bonus = int(round(float(sm_cfg.get("dual_buy_bonus_pts", 2.0))))
+            if bonus:
+                factors.append(Factor("leader", bonus, "쌍끌이 수급"))
+        if getattr(leader, "handoff", False):
+            relief = int(round(float(sm_cfg.get("handoff_relief_pts", 1.0))))
+            if relief:
+                factors.append(Factor("leader", relief, f"손바뀜 흡수({leader.handoff_to})"))
     oppose_lines, oppose = _oppose(ctx, leader, sum(f.points for f in factors))
     lines += oppose_lines
     if oppose:
