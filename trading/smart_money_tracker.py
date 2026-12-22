@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from trading.kiwoom_tr_manager import InvestorDay
@@ -71,6 +72,14 @@ class MainEntity:
     purified_days: int = 0  # 금융투자 노이즈를 감쇄한 날 수 (기관만)
     recent_days: int = 0  # 20일 모멘텀 계산 일수
     recent_net_amt: int = 0  # 최근 20일 누적 순매수 금액(백만원)
+    decay_avg_price: float | None = None
+    transition_ratio: float = 0.0
+    transition_severity: str = "none"
+    dual_buy: bool = False
+    dual_buy_ratio: float = 0.0
+    handoff: bool = False
+    handoff_to: str = ""
+    fin_noise_avg_haircut: float = 0.0
 
     @property
     def adjusted(self) -> bool:
@@ -87,7 +96,9 @@ class MainEntity:
 
     @property
     def transition(self) -> bool:
-        """60일 매수 주포인데 최근 20일 강한 순매도(60일 누적의 30%↑) — 주포 이탈·교체 진행 중."""
+        """60일 매수 주포인데 최근 20일 강한 순매도 — 이탈 확정과 같다."""
+        if self.transition_severity:
+            return self.transition_severity == "confirmed"
         return (
             not self.is_seller
             and self.recent_net_amt < 0
@@ -105,26 +116,121 @@ class MainEntity:
 # ---------------------------------------------------------------------------
 
 
+_CFG_DEFAULTS = {
+    "smooth_fin_noise": True,
+    "fin_noise_start_ratio": 0.25,
+    "fin_noise_full_ratio": 0.75,
+    "fin_noise_max_haircut": 0.65,
+    "decay_half_life_days": 20,
+    "transition_watch_ratio": 0.18,
+    "transition_confirm_ratio": 0.30,
+    "dual_buy_min_ratio": 0.35,
+    "handoff_min_ratio": 0.30,
+    "use_vwap_for_retail": True,
+    "score_adjust_enabled": False,
+    "dual_buy_bonus_pts": 2.0,
+    "handoff_relief_pts": 1.0,
+}
+
+
+def _as_float(raw, default: float) -> float:
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return val if math.isfinite(val) else default
+
+
+def _load_cfg() -> dict:
+    cfg = dict(_CFG_DEFAULTS)
+    try:
+        from utils.file_io import load_json
+        from utils.settings import DEFAULT_FILE, load_settings
+
+        defaults = (load_json(DEFAULT_FILE) or {}).get("smart_money") or {}
+        live = (load_settings() or {}).get("smart_money") or {}
+        if isinstance(defaults, dict):
+            cfg.update(defaults)
+        if isinstance(live, dict):
+            cfg.update(live)
+    except Exception:
+        pass
+    return cfg
+
+
+def _safe_int(raw) -> int:
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(val):
+        return 0
+    return int(val)
+
+
+def _fin_noise_haircut_ratio(r: InvestorDay) -> float:
+    """금융투자 노이즈 감쇄율. 스무딩이 꺼지면 기존 이진 0.5/0.0."""
+    cfg = _load_cfg()
+    institution = _safe_int(getattr(r, "institution", 0))
+    fin = _safe_int(getattr(r, "fin_invest", 0))
+    if institution == 0 or not fin:
+        return 0.0
+    ratio = abs(fin) / abs(institution)
+    if not math.isfinite(ratio):
+        return 0.0
+    if not bool(cfg.get("smooth_fin_noise", True)):
+        return FIN_NOISE_HAIRCUT if ratio >= FIN_NOISE_SHARE else 0.0
+    start = _as_float(cfg.get("fin_noise_start_ratio"), 0.25)
+    full = _as_float(cfg.get("fin_noise_full_ratio"), 0.75)
+    max_haircut = _as_float(cfg.get("fin_noise_max_haircut"), 0.65)
+    if full <= start:
+        return max_haircut if ratio >= full else 0.0
+    if ratio <= start:
+        return 0.0
+    if ratio >= full:
+        return max_haircut
+    return round(max_haircut * (ratio - start) / (full - start), 6)
+
+
 def _fin_noise(r: InvestorDay) -> bool:
-    return bool(r.fin_invest) and abs(r.fin_invest) >= abs(r.institution) * FIN_NOISE_SHARE
+    return _fin_noise_haircut_ratio(r) > 0.0
 
 
 def amount(r: InvestorDay, key: str) -> int:
     """주체 순매수 금액(백만원). 기관은 금융투자 노이즈 감쇄 후 진성 기관 금액."""
-    if key == "institution" and _fin_noise(r):
-        return r.institution - round(r.fin_invest * FIN_NOISE_HAIRCUT)
-    return getattr(r, key)
+    raw = _safe_int(getattr(r, key, 0))
+    if key != "institution":
+        return raw
+    haircut = _fin_noise_haircut_ratio(r)
+    if haircut <= 0:
+        return raw
+    fin = _safe_int(getattr(r, "fin_invest", 0))
+    return raw - int(round(fin * haircut))
 
 
 def quantity(r: InvestorDay, key: str) -> int:
     """주체 순매수 수량(주). 기관은 금액과 같은 날 같은 비율로 금융투자 수량을 감쇄."""
-    if key == "institution" and _fin_noise(r):
-        return r.institution_qty - round(r.fin_invest_qty * FIN_NOISE_HAIRCUT)
-    return getattr(r, f"{key}_qty")
+    raw = _safe_int(getattr(r, f"{key}_qty", 0))
+    if key != "institution":
+        return raw
+    haircut = _fin_noise_haircut_ratio(r)
+    if haircut <= 0:
+        return raw
+    fin_qty = _safe_int(getattr(r, "fin_invest_qty", 0))
+    return raw - int(round(fin_qty * haircut))
 
 
 def purified_days(rows: list[InvestorDay], key: str) -> int:
-    return sum(1 for r in rows if _fin_noise(r)) if key == "institution" else 0
+    return sum(1 for r in rows if _fin_noise_haircut_ratio(r) > 0.0) if key == "institution" else 0
+
+
+def _avg_haircut(rows: list[InvestorDay], key: str) -> float:
+    if key != "institution":
+        return 0.0
+    vals = [h for r in rows if (h := _fin_noise_haircut_ratio(r)) > 0.0]
+    if not vals:
+        return 0.0
+    return round(sum(vals) / len(vals), 4)
 
 
 def entity_name(key: str, name: str, rows: list[InvestorDay]) -> str:
@@ -143,14 +249,70 @@ def day_vwap(r: InvestorDay) -> float:
     return float(r.close)
 
 
-def _vwap(rows: list[InvestorDay], key: str, *, buy: bool) -> float | None:
+def _newest_first(rows: list[InvestorDay]) -> list[InvestorDay]:
+    ordered = list(rows)
+    if len(ordered) >= 2 and str(ordered[0].dt or "") < str(ordered[-1].dt or ""):
+        ordered.reverse()
+    return ordered
+
+
+def _vwap(rows: list[InvestorDay], key: str, *, buy: bool, half_life_days: float | None = None) -> float | None:
     """순매수일(buy) 또는 순매도일 VWAP — Σ(그날 VWAP × |순수량|) ÷ Σ|순수량|. 수량이 없으면 None."""
     sign = 1 if buy else -1
-    picked = [(day_vwap(r), abs(quantity(r, key))) for r in rows if sign * amount(r, key) > 0 and sign * quantity(r, key) > 0]
+    ordered = _newest_first(rows)
+    half = None
+    if half_life_days is not None:
+        half = max(1.0, _as_float(half_life_days, 20.0))
+    picked: list[tuple[float, float]] = []
+    for age, row in enumerate(ordered):
+        if not (sign * amount(row, key) > 0 and sign * quantity(row, key) > 0):
+            continue
+        weight = float(abs(quantity(row, key)))
+        if half is not None:
+            weight *= 0.5 ** (age / half)
+        if weight <= 0 or not math.isfinite(weight):
+            continue
+        price = day_vwap(row)
+        if not math.isfinite(price):
+            continue
+        picked.append((price, weight))
     total = sum(q for _, q in picked)
     if total <= 0:
         return None
-    return sum(p * q for p, q in picked) / total
+    value = sum(p * q for p, q in picked) / total
+    return value if math.isfinite(value) else None
+
+
+def _decay_avg_price(rows: list[InvestorDay], key: str, *, buy: bool) -> float | None:
+    cfg = _load_cfg()
+    half = _as_float(cfg.get("decay_half_life_days"), 20.0)
+    price = _vwap(rows, key, buy=buy, half_life_days=half)
+    if price is None:
+        return None
+    closes = [r.close for r in rows if getattr(r, "close", 0) and r.close > 0]
+    if not closes:
+        return None
+    low, high = min(closes), max(closes)
+    if low * 0.9 <= price <= high * 1.1:
+        return price
+    return None
+
+
+def _transition_state(side: str, net_amt: int, recent_net_amt: int) -> tuple[float, str]:
+    cfg = _load_cfg()
+    watch = _as_float(cfg.get("transition_watch_ratio"), 0.18)
+    confirm = _as_float(cfg.get("transition_confirm_ratio"), TRANSITION_SHARE)
+    if side == SIDE_SELL or net_amt <= 0 or recent_net_amt >= 0:
+        return 0.0, "none"
+    ratio = min(2.0, -recent_net_amt / net_amt)
+    if not math.isfinite(ratio):
+        return 0.0, "none"
+    ratio = round(ratio, 4)
+    if ratio < watch:
+        return ratio, "none"
+    if ratio < confirm:
+        return ratio, "watch"
+    return ratio, "confirmed"
 
 
 def _window(days: list[InvestorDay], key: str) -> list[InvestorDay]:
@@ -245,6 +407,21 @@ def identify_main_entity(days: list[InvestorDay]) -> MainEntity | None:
         method = METHOD_SELL_VWAP if avg_price is not None else "순매도 수량 데이터 없음"
     other_key, other_name = next(item for item in ENTITIES if item[0] != key)
     recent = rows[:MOMENTUM_DAYS]
+    recent_net = sum(amount(r, key) for r in recent)
+    other_recent = sum(amount(r, other_key) for r in windows[other_key][:MOMENTUM_DAYS])
+    ratio, severity = _transition_state(side, totals[key], recent_net)
+    cfg = _load_cfg()
+    dual_ratio = 0.0
+    dual = False
+    if totals[key] > 0 and totals[other_key] > 0:
+        dual_ratio = round(totals[other_key] / totals[key], 4)
+        dual = dual_ratio >= _as_float(cfg.get("dual_buy_min_ratio"), 0.35)
+    handoff = False
+    handoff_to = ""
+    if side == SIDE_BUY and recent_net < 0 and other_recent > 0:
+        if other_recent >= abs(recent_net) * _as_float(cfg.get("handoff_min_ratio"), 0.30):
+            handoff = True
+            handoff_to = entity_name(other_key, other_name, windows[other_key])
     return MainEntity(
         key=key,
         name=entity_name(key, name, rows),
@@ -261,7 +438,15 @@ def identify_main_entity(days: list[InvestorDay]) -> MainEntity | None:
         side=side,
         purified_days=purified_days(rows, key),
         recent_days=len(recent),
-        recent_net_amt=sum(amount(r, key) for r in recent),
+        recent_net_amt=recent_net,
+        decay_avg_price=_decay_avg_price(rows, key, buy=(side == SIDE_BUY)),
+        transition_ratio=ratio,
+        transition_severity=severity,
+        dual_buy=dual,
+        dual_buy_ratio=dual_ratio if dual else dual_ratio,
+        handoff=handoff,
+        handoff_to=handoff_to,
+        fin_noise_avg_haircut=_avg_haircut(rows, key),
     )
 
 
@@ -280,13 +465,23 @@ class RetailCost:
 
 def estimate_retail_cost(days: list[InvestorDay], n: int = RETAIL_DAYS) -> RetailCost | None:
     """개인 n일(확정치) 순매수가 플러스일 때 추정 평단가. 순매도·데이터 부족·수량 0이면 None."""
-    rows = [d for d in days if not d.provisional and d.close > 0][:n]
+    cfg = _load_cfg()
+    use_vwap = bool(cfg.get("use_vwap_for_retail", True))
+
+    def _unit(row: InvestorDay) -> float:
+        if use_vwap and row.value > 0 and row.volume > 0:
+            price = day_vwap(row)
+        else:
+            price = float(row.close or 0)
+        return price if math.isfinite(price) else 0.0
+
+    rows = [d for d in days if not d.provisional and _unit(d) > 0][:n]
     if len(rows) < MIN_DAYS:
         return None
     net_amt = sum(r.individual for r in rows)
     if net_amt <= 0:
         return None
-    qtys = [r.individual * 1_000_000 / r.close for r in rows]
+    qtys = [r.individual * 1_000_000 / _unit(r) for r in rows]
     est_qty = sum(qtys)
     price: float | None = None
     method = METHOD_RETAIL_NET

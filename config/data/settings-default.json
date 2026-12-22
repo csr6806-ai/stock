@@ -802,5 +802,20 @@
     "escalate_ratio_warn_pct": 45.0,
     "invalidate_ratio_warn_pct": 40.0,
     "stale_ratio_warn_pct": 35.0
+  },
+  "smart_money": {
+    "smooth_fin_noise": true,
+    "fin_noise_start_ratio": 0.25,
+    "fin_noise_full_ratio": 0.75,
+    "fin_noise_max_haircut": 0.65,
+    "decay_half_life_days": 20,
+    "transition_watch_ratio": 0.18,
+    "transition_confirm_ratio": 0.30,
+    "dual_buy_min_ratio": 0.35,
+    "handoff_min_ratio": 0.30,
+    "use_vwap_for_retail": true,
+    "score_adjust_enabled": false,
+    "dual_buy_bonus_pts": 2.0,
+    "handoff_relief_pts": 1.0
   }
 }

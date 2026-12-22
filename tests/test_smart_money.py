@@ -30,8 +30,9 @@ class PurityTest(unittest.TestCase):
     def test_fin_invest_haircut_only_when_dominant(self) -> None:
         noisy = _day(0, inst=100, fin=80, iq=1000, finq=800)
         clean = _day(0, inst=100, fin=30, iq=1000, finq=300)
-        self.assertEqual((smt.amount(noisy, "institution"), smt.quantity(noisy, "institution")), (60, 600))
-        self.assertEqual((smt.amount(clean, "institution"), smt.quantity(clean, "institution")), (100, 1000))
+        # 기본 스무딩: 0.80 비율은 최대 감쇄 0.65, 0.30 비율은 시작 구간 직후 소폭 감쇄
+        self.assertEqual((smt.amount(noisy, "institution"), smt.quantity(noisy, "institution")), (48, 480))
+        self.assertEqual((smt.amount(clean, "institution"), smt.quantity(clean, "institution")), (98, 980))
         self.assertEqual(smt.amount(noisy, "foreign"), 0)
 
     def test_fin_invest_illusion_removed_from_leader(self) -> None:
@@ -40,13 +41,13 @@ class PurityTest(unittest.TestCase):
         leader = smt.identify_main_entity(days)
         self.assertEqual(leader.key, "foreign")
         self.assertEqual(leader.other_name, smt.PURE_INSTITUTION_NAME)
-        self.assertEqual(leader.other_amt, 55 * 60)
+        self.assertEqual(leader.other_amt, 42 * 60)
 
     def test_pure_institution_leader_named(self) -> None:
         days = [_day(i, foreign=10, inst=200, fin=120) for i in range(60)]
         leader = smt.identify_main_entity(days)
         self.assertEqual((leader.key, leader.name, leader.purified_days), ("institution", "기관(진성)", 60))
-        self.assertEqual(leader.net_amt, (200 - 60) * 60)
+        self.assertEqual(leader.net_amt, 145 * 60)
 
 
 class VwapTest(unittest.TestCase):
