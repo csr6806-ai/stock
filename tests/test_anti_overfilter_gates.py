@@ -75,7 +75,7 @@ class CompoundSoftenAntiOverfilterTest(unittest.TestCase):
         allowed, combined, code = evaluate_compound_soften(c, _soften_cfg(max_soften_flags=1))
         self.assertTrue(allowed)
         self.assertEqual(code, "")
-        self.assertAlmostEqual(combined, 0.56)
+        self.assertAlmostEqual(combined, 0.7)
 
     def test_high_score_overrides_compound_flag_limit(self) -> None:
         c = _cand(score=75)
@@ -85,18 +85,27 @@ class CompoundSoftenAntiOverfilterTest(unittest.TestCase):
         allowed, combined, code = evaluate_compound_soften(c, _soften_cfg())
         self.assertTrue(allowed)
         self.assertEqual(code, "SOFTEN_OVERRIDE_HIGH_SCORE")
-        self.assertGreaterEqual(combined, 0.30)
-        self.assertAlmostEqual(combined, 0.3332, places=3)
+        self.assertGreaterEqual(combined, 0.20)
+        self.assertAlmostEqual(combined, 0.68)
 
     def test_low_combined_scale_still_skips(self) -> None:
         c = _cand(score=80)
         _record_soften(c, "STALE_SIGNAL", 0.60)
-        _record_soften(c, "BASKET_SOFT", 0.50)
+        _record_soften(c, "BASKET_SOFT", 0.15)
         _record_soften(c, "TRANCHE_SOFT", 0.80)
         allowed, combined, code = evaluate_compound_soften(c, _soften_cfg())
         self.assertFalse(allowed)
         self.assertEqual(code, "MIN_COMBINED_SCALE")
-        self.assertAlmostEqual(combined, 0.24)
+        self.assertAlmostEqual(combined, 0.15)
+
+    def test_stacked_mild_scales_do_not_multiply_below_floor(self) -> None:
+        c = _cand(score=57)
+        _record_soften(c, "STALE_SIGNAL", 0.50)
+        _record_soften(c, "BASKET_SOFT", 0.50)
+        allowed, combined, code = evaluate_compound_soften(c, _soften_cfg())
+        self.assertTrue(allowed)
+        self.assertEqual(code, "")
+        self.assertAlmostEqual(combined, 0.50)
 
 
 class SectorCountExposureTest(unittest.TestCase):

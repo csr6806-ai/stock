@@ -371,6 +371,30 @@ def _bucket_soften_reasons(
     return unique, counted
 
 
+def _strongest_soften_scale(factors: dict, *, skip_tags: frozenset[str] | None = None) -> float:
+    """여러 감액 배율은 곱하지 않고, 가장 강한(작은) 배율 하나만 쓴다.
+
+    ENTRY_SOFT 계열은 한 배율로 접고, skip_tags 에 있는 태그는 하한 검사에서 뺀다.
+    """
+    skip = skip_tags or frozenset()
+    scales: list[float] = []
+    entry_scale: float | None = None
+    for tag, raw in (factors or {}).items():
+        name = str(tag or "").strip()
+        if not name or name in skip:
+            continue
+        scale = _clamp_scale(raw)
+        if _is_entry_soft_family(name):
+            entry_scale = scale if entry_scale is None else min(entry_scale, scale)
+            continue
+        scales.append(scale)
+    if entry_scale is not None:
+        scales.append(entry_scale)
+    if not scales:
+        return 1.0
+    return max(0.0, min(1.0, min(scales)))
+
+
 def _format_soften_labels(c: BuyCandidate) -> list[str]:
     """스킵 메시지용 — ENTRY_SOFT 에 세부 태그를 붙여 표시."""
     labels: list[str] = []
@@ -432,7 +456,8 @@ def record_buy_skip_event(
         return False
 
 
-DEFAULT_MIN_COMBINED_SCALE = 0.30  # settings-default.json auto_buy.min_combined_scale
+DEFAULT_MIN_COMBINED_SCALE = 0.20  # settings-default.json auto_buy.min_combined_scale
+DEFAULT_MAX_SOFTEN_FLAGS = 4  # settings-default.json auto_buy.max_soften_flags
 
 
 _CAP_PLAIN = {
@@ -670,7 +695,8 @@ def evaluate_compound_soften(
 ) -> tuple[bool, float, str]:
     """복합 완화 게이트.
 
-    - GEMINI_BORDER 등 orthogonal 태그는 플래그 개수·배율 하한에서 제외(배정 곱에는 포함).
+    - 배정 배율은 사유를 곱하지 않고 가장 강한 배율 하나만 적용한다.
+    - GEMINI_BORDER 등 orthogonal 태그는 플래그 개수·배율 하한에서 제외(배정 배율에는 포함).
     - SECTOR_CROWD 는 기본으로 플래그 개수에서 제외(배율만 반영).
     - NEAR_MISS_* / PREFLIGHT_DRIFT / ENTRY_SOFT 는 플래그 1개(ENTRY_SOFT)로 접음.
     Returns (allowed, combined_scale, code). code is "" when allowed,
@@ -679,9 +705,9 @@ def evaluate_compound_soften(
     """
     cfg = settings or get_auto_buy_settings()
     try:
-        max_flags = int(cfg.get("max_soften_flags", 2))
+        max_flags = int(cfg.get("max_soften_flags", DEFAULT_MAX_SOFTEN_FLAGS))
     except (TypeError, ValueError):
-        max_flags = 2
+        max_flags = DEFAULT_MAX_SOFTEN_FLAGS
     if max_flags < 0:
         max_flags = 999
     try:
@@ -699,34 +725,15 @@ def evaluate_compound_soften(
     _, counted = _bucket_soften_reasons(list(c.soften_reasons or []), orthogonal | exclude)
     soften_count = len(counted)
     factors = c.scale_factors or {}
-    if not factors:
-        combined = 1.0
-    else:
-        scales = [_clamp_scale(v) for v in factors.values()]
-        combined = float(math.prod(scales)) if scales else 1.0
-        combined = max(0.0, min(1.0, combined))
-
-    # 하한 검사는 직교 제외·ENTRY 계열 접은 배율만 (Gemini×ENTRY=0.25 가 하한에 막히지 않게)
-    counted_scales: list[float] = []
-    entry_scale: float | None = None
-    for tag, raw in factors.items():
-        s = _clamp_scale(raw)
-        if tag in orthogonal:
-            continue
-        if _is_entry_soft_family(tag):
-            entry_scale = s if entry_scale is None else min(entry_scale, s)
-            continue
-        counted_scales.append(s)
-    if entry_scale is not None:
-        counted_scales.append(entry_scale)
-    counted_prod = float(math.prod(counted_scales)) if counted_scales else 1.0
-    counted_prod = max(0.0, min(1.0, counted_prod))
+    combined = _strongest_soften_scale(factors)
+    # 하한 검사는 직교 태그를 뺀 가장 강한 배율만 본다.
+    counted_floor = _strongest_soften_scale(factors, skip_tags=orthogonal)
 
     try:
         score = float(getattr(c, "score", 0.0) or 0.0)
     except (TypeError, ValueError):
         score = 0.0
-    if counted_prod < min_combined:
+    if counted_floor < min_combined:
         return False, combined, "MIN_COMBINED_SCALE"
     if soften_count > max_flags:
         if score >= hard_skip_below and combined >= min_combined:
@@ -1577,7 +1584,12 @@ async def cascade_orders(
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
                 _note_cap(c, alloc, scaled, "COMBINED_SCALE")
                 labels = "·".join(dict.fromkeys(c.soften_reasons or [])) or "감액 사유"
-                _size_step(c, "복합감액", int(scaled), f"{labels} 배율 {combined_scale:g}")
+                _size_step(
+                    c,
+                    "복합감액",
+                    int(scaled),
+                    f"{labels} 중 가장 강한 배율 {combined_scale:g}",
+                )
                 alloc = scaled
         strat_min = min_order
         if resolve_min_order_override_krw is not None:
