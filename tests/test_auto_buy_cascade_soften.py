@@ -61,7 +61,7 @@ class EvaluateCompoundSoftenTest(unittest.TestCase):
         allowed, combined, code = evaluate_compound_soften(c, _cfg())
         self.assertFalse(allowed)
         self.assertEqual(code, "COMPOUND_SOFTEN_LIMIT")
-        self.assertAlmostEqual(combined, 0.81)
+        self.assertAlmostEqual(combined, 0.9)
 
     def test_duplicate_same_reason_not_double_counted(self) -> None:
         c = _cand()
@@ -74,16 +74,16 @@ class EvaluateCompoundSoftenTest(unittest.TestCase):
         self.assertEqual(code, "")
 
     def test_combined_scale_below_floor_rejected(self) -> None:
-        # max_flags 를 넓혀 배율 하한만 검증
+        # max_flags 를 넓혀 배율 하한만 검증. 곱이 아니라 가장 강한 배율을 본다.
         c = _cand()
-        _record_soften(c, "STALE_SIGNAL", 0.5)
-        _record_soften(c, "SECTOR_CROWD", 0.5)
+        _record_soften(c, "STALE_SIGNAL", 0.20)
+        _record_soften(c, "SECTOR_CROWD", 0.50)
         allowed, combined, code = evaluate_compound_soften(
             c, _cfg(max_soften_flags=2)
         )
         self.assertFalse(allowed)
         self.assertEqual(code, "MIN_COMBINED_SCALE")
-        self.assertAlmostEqual(combined, 0.25)
+        self.assertAlmostEqual(combined, 0.20)
 
     def test_invalid_scale_clamped(self) -> None:
         c = _cand()
@@ -142,7 +142,7 @@ class EvaluateCompoundSoftenTest(unittest.TestCase):
         allowed, combined, code = evaluate_compound_soften(c, _cfg())
         self.assertTrue(allowed)
         self.assertEqual(code, "")
-        self.assertAlmostEqual(combined, 0.25)  # 배정은 0.5×0.5
+        self.assertAlmostEqual(combined, 0.5)  # 배정은 곱하지 않고 가장 강한 0.5
         labels = _format_soften_labels(c)
         self.assertTrue(any(ENTRY_SOFT_TAG in x for x in labels))
         self.assertTrue(any("GEMINI_BORDER" in x for x in labels))
@@ -156,8 +156,8 @@ class EvaluateCompoundSoftenTest(unittest.TestCase):
         allowed, combined, code = evaluate_compound_soften(c, _cfg())
         self.assertTrue(allowed)
         self.assertEqual(code, "")
-        # 배정 곱은 레거시 scale_factors 곱(0.125)이지만 하한은 ENTRY 접힘 min 기준
-        self.assertAlmostEqual(combined, 0.125)
+        # 레거시 NEAR_MISS_* 도 곱하지 않고 가장 강한 배율 하나
+        self.assertAlmostEqual(combined, 0.5)
 
     def test_gemini_plus_entry_plus_stale_still_rejected(self) -> None:
         c = _cand()
@@ -167,7 +167,18 @@ class EvaluateCompoundSoftenTest(unittest.TestCase):
         allowed, combined, code = evaluate_compound_soften(c, _cfg())
         self.assertFalse(allowed)
         self.assertIn(code, ("COMPOUND_SOFTEN_LIMIT", "MIN_COMBINED_SCALE"))
-        self.assertAlmostEqual(combined, 0.125)
+        self.assertAlmostEqual(combined, 0.5)
+
+    def test_stacked_half_scales_keep_half_when_flags_allow(self) -> None:
+        c = _cand(score=57)
+        _record_soften(c, "GEMINI_BORDER", 0.5)
+        _record_entry_soft(c, 0.5, ["NEAR_MISS_LIQ"])
+        allowed, combined, code = evaluate_compound_soften(
+            c, _cfg(max_soften_flags=4, min_combined_scale=0.20)
+        )
+        self.assertTrue(allowed)
+        self.assertEqual(code, "")
+        self.assertAlmostEqual(combined, 0.5)
 
 
 class MinOrderAndReallocTest(unittest.TestCase):

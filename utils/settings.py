@@ -497,19 +497,22 @@ def get_auto_buy_settings() -> dict:
     buy_timing = str(merged.get("buy_timing", "confirm") or "off").strip().lower()
     if buy_timing not in ("off", "advisory", "confirm"):
         buy_timing = "confirm"
-    # 이전 기본값(플래그 1 · 누적배율 0.35)이 settings.json 에 남아 있으면 과잉필터 완화 기본값으로 승격
+    # 이전 기본값(플래그 1·2 · 누적배율 0.35·0.30)이 settings.json 에 남아 있으면 완화 기본값으로 승격
     raw_ab = (load_settings().get("auto_buy") or {}) if SETTINGS_FILE.exists() else {}
     migrated_ab: dict = {}
     try:
-        if "max_soften_flags" in raw_ab and int(raw_ab.get("max_soften_flags")) == 1:
-            merged["max_soften_flags"] = 2
-            migrated_ab["max_soften_flags"] = 2
+        if "max_soften_flags" in raw_ab and int(raw_ab.get("max_soften_flags")) in (1, 2):
+            merged["max_soften_flags"] = 4
+            migrated_ab["max_soften_flags"] = 4
     except (TypeError, ValueError):
         pass
     try:
-        if "min_combined_scale" in raw_ab and abs(float(raw_ab.get("min_combined_scale")) - 0.35) < 1e-9:
-            merged["min_combined_scale"] = 0.30
-            migrated_ab["min_combined_scale"] = 0.30
+        if "min_combined_scale" in raw_ab and (
+            abs(float(raw_ab.get("min_combined_scale")) - 0.35) < 1e-9
+            or abs(float(raw_ab.get("min_combined_scale")) - 0.30) < 1e-9
+        ):
+            merged["min_combined_scale"] = 0.20
+            migrated_ab["min_combined_scale"] = 0.20
     except (TypeError, ValueError):
         pass
     if _is_legacy_auto_buy_cond_seq(raw_ab.get("cond_seq")):
@@ -593,10 +596,10 @@ def get_auto_buy_settings() -> dict:
         # 복합 완화 상한 · cascade 재배분
         "max_soften_flags": (
             999
-            if int(merged.get("max_soften_flags", 2)) < 0
-            else max(0, int(merged.get("max_soften_flags", 2)))
+            if int(merged.get("max_soften_flags", 4)) < 0
+            else max(0, int(merged.get("max_soften_flags", 4)))
         ),
-        "min_combined_scale": max(0.0, min(1.0, float(merged.get("min_combined_scale", 0.30)))),
+        "min_combined_scale": max(0.0, min(1.0, float(merged.get("min_combined_scale", 0.20)))),
         "soften_hard_skip_score_below": max(
             0.0, float(merged.get("soften_hard_skip_score_below", 72.0))
         ),
@@ -606,7 +609,7 @@ def get_auto_buy_settings() -> dict:
             else []
         ),
         "skip_outcome_log_enabled": bool(merged.get("skip_outcome_log_enabled", True)),
-        # 플래그 개수·배율 하한에서 제외(배정 곱에는 포함). 기본: Gemini 경계
+        # 플래그 개수·배율 하한에서 제외(배정 배율에는 포함). 기본: Gemini 경계
         "orthogonal_soften_flags": (
             [str(x).strip() for x in merged.get("orthogonal_soften_flags", ["GEMINI_BORDER"]) if str(x).strip()]
             if isinstance(merged.get("orthogonal_soften_flags", ["GEMINI_BORDER"]), (list, tuple))

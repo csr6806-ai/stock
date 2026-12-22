@@ -49,8 +49,8 @@ def _portfolio(assets: int = 100_000_000) -> Portfolio:
 
 
 class FallbackUnifyTest(unittest.TestCase):
-    def test_min_combined_scale_fallback_unified_at_0_30(self) -> None:
-        self.assertEqual(DEFAULT_MIN_COMBINED_SCALE, 0.30)
+    def test_min_combined_scale_fallback_unified_at_0_20(self) -> None:
+        self.assertEqual(DEFAULT_MIN_COMBINED_SCALE, 0.20)
         c = _cand(score=70)
         c.soften_reasons = ["STALE_SIGNAL"]
         c.scale_factors = {"STALE_SIGNAL": 0.32}
