@@ -458,10 +458,17 @@ def get_nextday_pick() -> dict:
     return {
         "enabled": bool(merged.get("enabled", True)),
         "time": str(merged.get("time", "21:00")),
-        "cond_seq": str(merged.get("cond_seq", "0")),
+        "cond_seq": str(merged.get("cond_seq", "0,1,2,3,4,5")),
+        "morning_cond_seq": str(merged.get("morning_cond_seq", "") or ""),
         "top_n": max(1, int(merged.get("top_n", 3))),
         "morning_enabled": bool(merged.get("morning_enabled", True)),
         "morning_time": str(merged.get("morning_time", "09:30")),
+        "max_scan_stocks": max(1, int(merged.get("max_scan_stocks", 60) or 60)),
+        "per_seq_min_quota": max(0, int(merged.get("per_seq_min_quota", 4) or 0)),
+        "multi_cond_bonus_per_extra": float(merged.get("multi_cond_bonus_per_extra", 2.0) or 0),
+        "multi_cond_bonus_cap": float(merged.get("multi_cond_bonus_cap", 6.0) or 0),
+        "morning_history_log_enabled": bool(merged.get("morning_history_log_enabled", True)),
+        "morning_continuity_tag_enabled": bool(merged.get("morning_continuity_tag_enabled", True)),
     }
 
 

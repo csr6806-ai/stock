@@ -1,7 +1,7 @@
 """내일의 매수 후보 — 장 마감 후 조건검색 종목 전체에 analyze(주포 60일 평단가 지지선 포함)를 적용해 상위 N개 선정.
 
 순위: 주포 지지선 가점(+) 종목 우선 → 종합 점수 → 주포 지지선 점수.
-조건검색 결과가 MAX_STOCKS 를 넘으면 앞에서부터 MAX_STOCKS 종목만 분석한다 (종목당 TR 7회 · 약 5초).
+조건검색 결과가 max_scan_stocks(기본 60)를 넘으면 검색식별 최소 쿼터와 다중 포착 우선으로 공정 선별한다 (종목당 TR 7회 · 약 5초).
 시초가 갭 필터는 익일 장전(morning)에서 적용 — 장 마감 리포트에는 후보·교체 현황만 요약한다.
 
 추천 슬롯: 보유 종목·섹터 한도·이벤트 캘린더·약세/패닉 시황을 pick_filter 로 반영한다.
@@ -24,7 +24,7 @@ from trading.swap_rebalance import BuyRow, holdings_from_portfolio, propose_reba
 from utils.condition_names import condition_label, condition_name
 from utils.tg_format import POSITIVE_MIN, bold, esc, italic, level_icon, under
 
-MAX_STOCKS = 40
+MAX_STOCKS = 60
 _OTHERS_SHOWN = 7
 _EVENT_CALENDAR = Path(__file__).resolve().parent.parent / "config" / "data" / "event_calendar.json"
 _PICK_FILTER_DEFAULTS = {
@@ -46,6 +46,12 @@ _RANK_DEFAULTS = {
     "min_avg_value_krw": 0,
     "stock_event_warn_penalty": 0,
     "pick_history_log_enabled": True,
+    "max_scan_stocks": 60,
+    "per_seq_min_quota": 4,
+    "multi_cond_bonus_per_extra": 2.0,
+    "multi_cond_bonus_cap": 6.0,
+    "morning_history_log_enabled": True,
+    "morning_continuity_tag_enabled": True,
 }
 _HISTORY_PATH = Path(__file__).resolve().parent.parent / "logs" / "nextday_pick" / "pick_history.jsonl"
 _HISTORY_LOCK = threading.Lock()
@@ -78,6 +84,13 @@ class PickResult:
     stock_event_flags: dict[str, list[str]] = field(default_factory=dict)
     strategy_tags: dict[str, str] = field(default_factory=dict)
     primary_cond: dict[str, str] = field(default_factory=dict)
+    seqs: list[str] = field(default_factory=list)
+    seq_stats: list[dict] = field(default_factory=list)
+    unique_n: int = 0
+    analyzed_n: int = 0
+    dropped_by_cap: int = 0
+    multi_hit_n: int = 0
+    hit_seqs: dict[str, list[str]] = field(default_factory=dict)
 
 
 def _nextday_cfg() -> dict:
@@ -100,7 +113,28 @@ def _leader_pts(score: SmartScore) -> int:
         return 0
 
 
-def _compute_rank_score(score: SmartScore, cfg: dict | None = None, *, event_penalty: float = 0.0) -> float:
+def _multi_cond_bonus(hit_count: int, cfg: dict | None = None) -> float:
+    """2개 이상 검색식 동시 포착 가점. 원점수·OK 기준에는 쓰지 않는다."""
+    cfg = cfg or _nextday_cfg()
+    try:
+        per = max(0.0, float(cfg.get("multi_cond_bonus_per_extra", 2.0)))
+    except (TypeError, ValueError):
+        per = 2.0
+    try:
+        cap = max(0.0, float(cfg.get("multi_cond_bonus_cap", 6.0)))
+    except (TypeError, ValueError):
+        cap = 6.0
+    extra = max(0, int(hit_count or 0) - 1)
+    return min(extra * per, cap)
+
+
+def _compute_rank_score(
+    score: SmartScore,
+    cfg: dict | None = None,
+    *,
+    event_penalty: float = 0.0,
+    hit_count: int = 1,
+) -> float:
     cfg = cfg or _nextday_cfg()
     try:
         per = max(0.0, float(cfg.get("leader_bonus_per_pt", 1.0)))
@@ -115,7 +149,7 @@ def _compute_rank_score(score: SmartScore, cfg: dict | None = None, *, event_pen
         pen = max(0.0, float(event_penalty or 0.0))
     except (TypeError, ValueError):
         pen = 0.0
-    return float(score.total) + bonus - pen
+    return float(score.total) + bonus - pen + _multi_cond_bonus(hit_count, cfg)
 
 
 def _rank_key(
@@ -123,13 +157,14 @@ def _rank_key(
     *,
     cfg: dict | None = None,
     event_penalty: float = 0.0,
+    hit_count: int = 1,
 ) -> tuple:
     score = item[1]
     leader_pts = _leader_pts(score)
     cfg = cfg or _nextday_cfg()
     if not bool(cfg.get("use_composite_rank_key", True)):
         return (leader_pts > 0, score.total, leader_pts)
-    rank_score = _compute_rank_score(score, cfg, event_penalty=event_penalty)
+    rank_score = _compute_rank_score(score, cfg, event_penalty=event_penalty, hit_count=hit_count)
     return (rank_score, float(score.total), leader_pts)
 
 
@@ -398,8 +433,35 @@ def _match_stock_events(ranked, events, *, dates: set[date] | None = None) -> di
     return flags
 
 
-def _scan_condition_hits(cond_seq: str) -> tuple[list[tuple[str, str]], int, int, dict[str, str], dict[str, str]]:
-    """(targets unique ordered, raw, unique, strategy_tags, primary_cond)."""
+def _seq_name(seq: str) -> str:
+    try:
+        return condition_name(seq) or f"조건식 {seq}번"
+    except Exception:
+        return f"조건식 {seq}번"
+
+
+def _label_for_seqs(cond_seq: str, seqs: list[str]) -> str:
+    try:
+        from api.condition_catalog import condition_labels
+
+        return condition_labels(seqs)
+    except Exception:
+        return str(cond_seq)
+
+
+def _scan_condition_hits(cond_seq: str) -> tuple[
+    list[tuple[str, str, list[str]]],
+    int,
+    int,
+    dict[str, str],
+    dict[str, str],
+    list[str],
+    list[dict],
+]:
+    """식별 조회. 한 식이 실패해도 나머지는 계속한다.
+
+    반환: (ordered hits, raw, unique, strategy_tags, primary_cond, seqs, seq_stats)
+    """
     try:
         from api.condition_catalog import parse_cond_seq_list
 
@@ -411,13 +473,47 @@ def _scan_condition_hits(cond_seq: str) -> tuple[list[tuple[str, str]], int, int
         seqs = [text]
     tags: dict[str, str] = {}
     primary: dict[str, str] = {}
-    if len(seqs) == 1:
-        stocks = fetch_condition_stocks(seqs[0])
-        hits = [(code, name, [seqs[0]]) for code, name in stocks]
-        raw_n = len(stocks)
-    else:
-        hits = fetch_condition_hits(seqs)
-        raw_n = len(hits)
+    seq_stats: list[dict] = []
+    by_code: dict[str, tuple[str, list[str]]] = {}
+    order: list[str] = []
+    raw_n = 0
+    for seq in seqs:
+        try:
+            rows = fetch_condition_stocks(seq)
+        except Exception as exc:
+            seq_stats.append(
+                {
+                    "seq": seq,
+                    "name": _seq_name(seq),
+                    "status": "FAIL",
+                    "count": 0,
+                    "error": str(exc)[:80],
+                }
+            )
+            print(f"[pick] 조건식 {seq} 조회 실패 — 나머지 계속: {exc}", flush=True)
+            continue
+        count = len(rows)
+        raw_n += count
+        seq_stats.append(
+            {
+                "seq": seq,
+                "name": _seq_name(seq),
+                "status": "OK" if count else "EMPTY",
+                "count": count,
+                "error": "",
+            }
+        )
+        for code, name in rows:
+            if code not in by_code:
+                by_code[code] = (name, [seq])
+                order.append(code)
+                continue
+            prev_name, hit_seqs = by_code[code]
+            if seq not in hit_seqs:
+                hit_seqs.append(seq)
+            if name and not prev_name:
+                by_code[code] = (name, hit_seqs)
+    hits = [(code, by_code[code][0], list(by_code[code][1])) for code in order]
     unique_n = len(hits)
     ordered = list(hits)
     try:
@@ -433,8 +529,113 @@ def _scan_condition_hits(cond_seq: str) -> tuple[list[tuple[str, str]], int, int
         ordered = [(code, name, seq_list) for _rank, _idx, code, name, seq_list in decorated]
     except Exception:
         ordered = list(hits)
-    stocks = [(code, name) for code, name, _seqs in ordered]
-    return stocks, raw_n, unique_n, tags, primary
+    return ordered, raw_n, unique_n, tags, primary, seqs, seq_stats
+
+
+def _select_fair_candidates(
+    hits: list[tuple[str, str, list[str]]],
+    *,
+    seqs: list[str],
+    max_scan: int,
+    quota: int,
+) -> tuple[list[tuple[str, str, list[str]]], int]:
+    """상한 초과 시 다중 포착 우선 + 검색식별 최소 쿼터 + 잔여 우선순위 채움."""
+    max_scan = max(1, int(max_scan))
+    quota = max(0, int(quota))
+    if len(hits) <= max_scan:
+        return list(hits), 0
+    selected: list[tuple[str, str, list[str]]] = []
+    seen: set[str] = set()
+
+    def _add(row: tuple[str, str, list[str]]) -> bool:
+        if len(selected) >= max_scan or row[0] in seen:
+            return False
+        seen.add(row[0])
+        selected.append(row)
+        return True
+
+    multi = [row for row in hits if len(row[2]) >= 2]
+    multi.sort(key=lambda row: (-len(row[2]), hits.index(row)))
+    for row in multi:
+        if len(selected) >= max_scan:
+            break
+        _add(row)
+
+    by_seq: dict[str, list[tuple[str, str, list[str]]]] = {seq: [] for seq in seqs}
+    for row in hits:
+        for seq in row[2]:
+            if seq in by_seq:
+                by_seq[seq].append(row)
+    taken = {seq: 0 for seq in seqs}
+    progressed = True
+    while progressed and len(selected) < max_scan:
+        progressed = False
+        for seq in seqs:
+            if taken[seq] >= quota or len(selected) >= max_scan:
+                continue
+            for row in by_seq.get(seq, []):
+                if row[0] in seen:
+                    continue
+                if _add(row):
+                    taken[seq] += 1
+                    progressed = True
+                    break
+
+    for row in hits:
+        if len(selected) >= max_scan:
+            break
+        _add(row)
+    return selected, max(0, len(hits) - len(selected))
+
+
+def format_seq_scan_summary(result, *, title: str, when: str = "") -> list[str]:
+    """검색식별 포착 현황 블록. 이모지 없음."""
+    seqs = list(getattr(result, "seqs", None) or [])
+    stats = list(getattr(result, "seq_stats", None) or [])
+    span = f"{seqs[0]}~{seqs[-1]}" if len(seqs) >= 2 else (seqs[0] if seqs else "")
+    stamp = f" ({when})" if when else ""
+    lines = [
+        "====================",
+        f"[{title}] 조건검색식 {span} 전수 조회{stamp}".rstrip(),
+        "====================",
+        f"[1] 검색식별 포착 현황 (총 {len(stats) or len(seqs)}개)",
+    ]
+    ok_n = empty_n = fail_n = 0
+    for row in stats:
+        seq = row.get("seq", "")
+        name = row.get("name") or seq
+        status = str(row.get("status") or "")
+        count = int(row.get("count") or 0)
+        if status == "FAIL":
+            fail_n += 1
+            err = str(row.get("error") or "실패")
+            lines.append(f"* {seq}({name}): FAIL ({err})")
+        elif status == "EMPTY":
+            empty_n += 1
+            lines.append(f"* {seq}({name}): EMPTY 0건")
+        else:
+            ok_n += 1
+            lines.append(f"* {seq}({name}): OK {count}건")
+    unique_n = int(getattr(result, "unique_n", 0) or getattr(result, "cond_hits_unique", 0) or 0)
+    multi_n = int(getattr(result, "multi_hit_n", 0) or 0)
+    analyzed = int(getattr(result, "analyzed_n", 0) or 0)
+    dropped = int(getattr(result, "dropped_by_cap", 0) or 0)
+    cap_note = f" (상한 초과 제외 {dropped}건)" if dropped else ""
+    lines.append(
+        f"- 중복 제거 후 고유 종목: {unique_n}건 / 다중 포착(2식+): {multi_n}건 / 분석 대상: {analyzed}건{cap_note}"
+    )
+    responded = ok_n + empty_n
+    lines.append(
+        f"> 요약: {len(stats)}개 검색식 중 {responded}개 응답"
+        f"(성공 {ok_n}, 빈결과 {empty_n}, 실패 {fail_n}), 고유 {unique_n}건 분석 대상 {analyzed}건."
+    )
+    lines.append("====================")
+    return lines
+
+
+def hit_tag(seq_list: list[str] | None) -> str:
+    seqs = [str(s) for s in (seq_list or []) if str(s)]
+    return f"[{'+'.join(seqs)}]" if seqs else ""
 
 
 def _append_pick_history_jsonl(result: PickResult, *, path: Path | None = None, cfg: dict | None = None) -> None:
@@ -459,6 +660,7 @@ def _append_pick_history_jsonl(result: PickResult, *, path: Path | None = None, 
                         event_penalty=float(cfg.get("stock_event_warn_penalty", 0) or 0)
                         if result.stock_event_flags.get(code)
                         else 0.0,
+                        hit_count=len(result.hit_seqs.get(data.stk_cd, []) or []) or 1,
                     ),
                     "leader_pts": _leader_pts(score),
                     "strategy_key": result.strategy_tags.get(data.stk_cd, ""),
@@ -547,17 +749,36 @@ def run_pick(
 ) -> PickResult:
     """조건검색 → 종목별 analyze → 순위. require_today 면 첫 종목에 오늘 시세가 없을 때 MarketClosedError.
     pick_mode: nextday(익일 이벤트 창) | morning(당일 이벤트)."""
-    stocks, raw_n, unique_n, strategy_tags, primary_cond = _scan_condition_hits(cond_seq)
-    label_name = condition_name(cond_seq) if str(cond_seq).strip().isdigit() else str(cond_seq)
-    result = PickResult(cond_seq, label_name, found=len(stocks))
+    hits, raw_n, unique_n, strategy_tags, primary_cond, seqs, seq_stats = _scan_condition_hits(cond_seq)
+    label_name = _label_for_seqs(cond_seq, seqs)
+    rank_cfg = _nextday_cfg()
+    scan_cap = max_stocks
+    if max_stocks == MAX_STOCKS:
+        try:
+            scan_cap = max(1, int(rank_cfg.get("max_scan_stocks", MAX_STOCKS) or MAX_STOCKS))
+        except (TypeError, ValueError):
+            scan_cap = MAX_STOCKS
+    try:
+        quota = max(0, int(rank_cfg.get("per_seq_min_quota", 4) or 0))
+    except (TypeError, ValueError):
+        quota = 4
+    selected, dropped = _select_fair_candidates(hits, seqs=seqs, max_scan=scan_cap, quota=quota)
+    stocks = [(code, name) for code, name, _seq_list in selected]
+    hit_seqs = {code: list(seq_list) for code, _name, seq_list in hits}
+    result = PickResult(cond_seq, label_name, found=len(hits))
     result.cond_hits_raw = raw_n
     result.cond_hits_unique = unique_n
     result.strategy_tags = strategy_tags
     result.primary_cond = primary_cond
-    result.skipped = max(0, len(stocks) - max_stocks)
-    targets = stocks[:max_stocks]
+    result.seqs = list(seqs)
+    result.seq_stats = list(seq_stats)
+    result.unique_n = unique_n
+    result.hit_seqs = hit_seqs
+    result.multi_hit_n = sum(1 for _c, _n, seq_list in hits if len(seq_list) >= 2)
+    result.dropped_by_cap = dropped
+    result.skipped = dropped
+    targets = stocks
     today = datetime.now().strftime("%Y%m%d")
-    rank_cfg = _nextday_cfg()
 
     scored: list[tuple[FlowData, SmartScore]] = []
     for idx, (code, name) in enumerate(targets, 1):
@@ -611,11 +832,13 @@ def run_pick(
             return rank_key(item)
         code = _norm_code(item[0].stk_cd)
         pen = penalty if result.stock_event_flags.get(code) else 0.0
-        return _rank_key(item, cfg=rank_cfg, event_penalty=pen)
+        hit_n = len(result.hit_seqs.get(item[0].stk_cd, []) or result.hit_seqs.get(code, []) or []) or 1
+        return _rank_key(item, cfg=rank_cfg, event_penalty=pen, hit_count=hit_n)
 
     scored = sorted(scored, key=_keyed, reverse=True)
     scored, result.excluded_liquidity = _filter_liquidity(scored, rank_cfg)
     result.ranked = scored
+    result.analyzed_n = len(scored)
 
     held, sector_counts, sector_pct, pf = _portfolio_snapshot(host)
     sector_max, hard_pct = _sector_limits()
@@ -667,17 +890,23 @@ def candidate_block(
     stock_events: list[str] | None = None,
     rank_score: float | None = None,
     leader_bonus: float | None = None,
+    hit_label: str = "",
+    continuity_tag: str = "",
+    multi_bonus: float | None = None,
 ) -> str:
     """후보 1종목 (HTML). Design Language: [N] / * / - / >.
     종목 요약(총점·주포 위치) → [점수 구성] 계산식 + 영역별 소계·항목 전부(항목 → 점수) → 체크 포인트."""
     tag = f" [{esc(strategy_key)}]" if strategy_key else ""
+    hit = f" {esc(hit_label)}" if hit_label else ""
+    cont = f" [{esc(continuity_tag)}]" if continuity_tag else ""
     lines = [
-        f"[{rank}위] {bold(data.label)}{tag}",
+        f"[{rank}위] {bold(data.label)}{hit}{tag}{cont}",
         f"* {level_icon(score.total)} {bold(f'{score.total}점 · {score.conclusion}')}",
     ]
     if rank_score is not None:
         bonus_txt = f" (주포 가점 {leader_bonus:+.1f})" if leader_bonus else ""
-        lines.append(f"* 순위점수 {rank_score:.1f}점{bonus_txt}")
+        multi_txt = f" (다중가점 {multi_bonus:+.1f} 포함)" if multi_bonus else ""
+        lines.append(f"* 순위점수 {rank_score:.1f}점{bonus_txt}{multi_txt}")
     events = stock_events or []
     if events:
         lines.append(f"* 주의: 개별 HIGH 이벤트 ({esc(events[0])})")
@@ -730,8 +959,16 @@ def pick_blocks(result: PickResult, top_n: int) -> list[str]:
     if effective_n is None:
         effective_n = effective_top_n(top_n, cfg, event_warnings=result.event_warnings, bear=bear)
 
-    head = _filter_header_lines(result, title="장후 익일 추천", effective_n=effective_n)
+    scan = format_seq_scan_summary(result, title="장후추천", when=f"{result.run_at:%H:%M}")
+    head = scan + _filter_header_lines(result, title="장후 익일 추천", effective_n=effective_n)
     head.append(italic(f"{result.run_at:%m/%d %H:%M}"))
+    if str(result.cond_seq).strip() == "0":
+        head.append(
+            esc(
+                '확인: 기존 config/data/settings.json에 "cond_seq": "0"이 저장되어 있으면 '
+                '"0,1,2,3,4,5"로 갱신해야 즉시 반영된다'
+            )
+        )
     if not result.found:
         return ["\n".join(head + ["조건검색 결과 종목이 없습니다."])]
     support = sum(1 for _, s in result.ranked if s.points("leader") > 0)
@@ -769,11 +1006,14 @@ def pick_blocks(result: PickResult, top_n: int) -> list[str]:
                 event_penalty=float(rank_cfg.get("stock_event_warn_penalty", 0) or 0)
                 if result.stock_event_flags.get(_norm_code(data.stk_cd))
                 else 0.0,
+                hit_count=len(result.hit_seqs.get(data.stk_cd, []) or []) or 1,
             ),
             leader_bonus=min(
                 _leader_pts(score) * float(rank_cfg.get("leader_bonus_per_pt", 1.0) or 0),
                 float(rank_cfg.get("leader_bonus_cap", 8.0) or 0),
             ),
+            hit_label=hit_tag(result.hit_seqs.get(data.stk_cd, [])),
+            multi_bonus=_multi_cond_bonus(len(result.hit_seqs.get(data.stk_cd, []) or []) or 1, rank_cfg),
         )
         for rank, (data, score) in enumerate(top, 1)
     ]

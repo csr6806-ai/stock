@@ -99,8 +99,17 @@ class RunPickRankingTest(unittest.TestCase):
 
         scores = {code: _score(80 - i) for i, (code, _name, _seqs) in enumerate(hits)}
 
+        by_seq: dict[str, list[tuple[str, str]]] = {}
+        for code, name, seqs in hits:
+            for seq in seqs:
+                by_seq.setdefault(str(seq), []).append((code, name))
+
+        def fake_stocks(seq):
+            return list(by_seq.get(str(seq), []))
+
         return calls, mock.patch.multiple(
             "trading.nextday_pick",
+            fetch_condition_stocks=fake_stocks,
             fetch_condition_hits=mock.Mock(return_value=hits),
             fetch_flow_data=fake_flow,
             calculate_smart_score=lambda data: scores[data.stk_cd],

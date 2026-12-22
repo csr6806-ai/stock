@@ -42,7 +42,7 @@ def execute_pick(cond_seq: str, top_n: int, *, scheduled: bool = False) -> None:
         send_message("[pick] 다른 분석이 진행 중이라 실행하지 못했습니다.")
         return
     try:
-        result = run_pick(host, cond_seq, require_today=scheduled, progress=send_message)
+        result = run_pick(host, cond_seq, require_today=scheduled, progress=send_message, top_n=top_n)
         send_html_blocks(pick_blocks(result, top_n))
     except MarketClosedError as exc:
         send_message(f"[pick] 휴장일로 보여 건너뜁니다. ({exc})")
@@ -53,7 +53,7 @@ def execute_pick(cond_seq: str, top_n: int, *, scheduled: bool = False) -> None:
         release_analysis_lock()
 
 
-def execute_morning(*, scheduled: bool = False) -> None:
+def execute_morning(*, scheduled: bool = False, cond_seq: str | None = None) -> None:
     """오전 매수 후보: 조건검색 종목을 지금 시세·당일 수급으로 새로 채점해 전송 (전날 목록과 비교 없음)."""
     host = _login_host()
     if not host:
@@ -65,7 +65,8 @@ def execute_morning(*, scheduled: bool = False) -> None:
         return
     try:
         cfg = get_nextday_pick()
-        result = run_morning(host, cfg["cond_seq"], cfg["top_n"], require_today=scheduled, progress=send_message)
+        seq = (cond_seq or "").strip() or (cfg.get("morning_cond_seq") or "").strip() or cfg["cond_seq"]
+        result = run_morning(host, seq, cfg["top_n"], require_today=scheduled, progress=send_message)
         send_html_blocks(morning_blocks(result))
     except MarketClosedError as exc:
         send_message(f"[morning] 휴장일로 보여 건너뜁니다. ({exc})")
@@ -83,10 +84,12 @@ def _status() -> str:
     return (
         f"내일의 매수 후보 자동 실행: {state}\n"
         f"  평일 {cfg['time']} · {condition_label(cfg['cond_seq'])} · 후보 {cfg['top_n']}개 "
-        f"(최대 {MAX_STOCKS}종목 분석)\n"
+        f"(최대 {cfg.get('max_scan_stocks', MAX_STOCKS)}종목 분석)\n"
         f"오전 매수 후보: {morning}\n"
         f"  평일 {cfg['morning_time']} · 그 시점 시세·당일 수급으로 조건검색 종목 새로 채점 (전날 목록 비교 없음)\n"
-        "  변경: config/data/settings.json 의 nextday_pick (morning_enabled·morning_time)"
+        "  변경: config/data/settings.json 의 nextday_pick (morning_enabled·morning_time)\n"
+        '  확인: 기존 config/data/settings.json에 "cond_seq": "0"이 저장되어 있으면 '
+        '"0,1,2,3,4,5"로 갱신해야 즉시 반영된다'
     )
 
 
@@ -95,13 +98,21 @@ def _handle_morning(args: list[str]) -> str:
     if sub in ("on", "off") and len(args) == 1:
         set_nextday_pick_enabled(sub == "on", "morning_enabled")
         return _status()
+    cond_arg = ""
     if args:
-        return USAGE
+        if len(args) != 1:
+            return USAGE
+        cond_arg = args[0]
     if not _login_host():
         return "로그인이 필요합니다."
     if analysis_lock.locked():
         return "이미 분석이 진행 중입니다. 완료 후 다시 시도해 주세요."
-    threading.Thread(target=execute_morning, name="morning-pick", daemon=True).start()
+    threading.Thread(
+        target=execute_morning,
+        kwargs={"cond_seq": cond_arg or None},
+        name="morning-pick",
+        daemon=True,
+    ).start()
     return (
         f"[morning] 오전 매수 후보 분석을 시작합니다. (지금 시세 기준 새로 선정 · 종목당 약 5초 · 최대 {MAX_STOCKS}종목)"
     )

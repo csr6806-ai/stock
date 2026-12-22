@@ -10,9 +10,12 @@
 
 from __future__ import annotations
 
+import json
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
+from pathlib import Path
 
 from trading.gap_queue import classify_by_gap, enqueue, format_gap_filter_report, gap_pct
 from trading.kiwoom_tr_manager import FlowData
@@ -24,6 +27,8 @@ from trading.nextday_pick import (
     candidate_block,
     effective_ok_min_score,
     effective_top_n,
+    format_seq_scan_summary,
+    hit_tag,
     run_pick,
 )
 from trading.smart_score import SmartScore
@@ -39,6 +44,8 @@ class MorningItem:
     gap_pct: float = 0.0
     gap_deferred: bool = False
     ok_min_score: int = POSITIVE_MIN
+    continuity_tag: str = ""
+    hit_seqs: list[str] = field(default_factory=list)
 
     @property
     def verdict(self) -> tuple[str, str]:
@@ -77,10 +84,118 @@ class MorningResult:
     regime_note: str = ""
     ok_min_score: int = POSITIVE_MIN
     markets: dict = field(default_factory=dict)
+    seqs: list[str] = field(default_factory=list)
+    seq_stats: list[dict] = field(default_factory=list)
+    unique_n: int = 0
+    analyzed_n: int = 0
+    dropped_by_cap: int = 0
+    multi_hit_n: int = 0
+    hit_seqs: dict[str, list[str]] = field(default_factory=dict)
+    cond_hits_raw: int = 0
+    cond_hits_unique: int = 0
 
 
 def _sort_key(item: MorningItem) -> tuple:
     return (item.recommended, *_rank_key((item.data, item.score)))
+
+
+_HISTORY_DIR = Path(__file__).resolve().parent.parent / "logs" / "nextday_pick"
+_PICK_HISTORY = _HISTORY_DIR / "pick_history.jsonl"
+_MORNING_HISTORY = _HISTORY_DIR / "morning_history.jsonl"
+_MORNING_LOCK = threading.Lock()
+
+
+def _morning_cfg() -> dict:
+    try:
+        from trading.nextday_pick import _nextday_cfg
+
+        return _nextday_cfg()
+    except Exception:
+        return {}
+
+
+def _recent_nextday_codes(*, path: Path | None = None, now: datetime | None = None) -> set[str] | None:
+    """최근 3일 이내 마지막 nextday 스냅샷 종목코드. 없거나 실패하면 None."""
+    target = path or _PICK_HISTORY
+    now = now or datetime.now()
+    try:
+        if not target.is_file():
+            return None
+        latest = None
+        for line in target.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            mode = str(row.get("mode") or "nextday")
+            if mode not in ("nextday", ""):
+                continue
+            latest = row
+        if not latest:
+            return None
+        raw_at = str(latest.get("run_at") or "")
+        try:
+            run_at = datetime.fromisoformat(raw_at)
+        except ValueError:
+            return None
+        if now - run_at > timedelta(days=3):
+            return None
+        codes = set()
+        for item in latest.get("picks") or []:
+            if isinstance(item, dict) and item.get("code"):
+                codes.add(str(item["code"]).strip())
+        return codes
+    except Exception as exc:
+        print(f"[morning] 전일 장후 스냅샷 조회 실패: {exc}", flush=True)
+        return None
+
+
+def _attach_continuity_tags(items: list[MorningItem], *, enabled: bool = True, path: Path | None = None) -> None:
+    if not enabled:
+        return
+    codes = _recent_nextday_codes(path=path)
+    if codes is None:
+        return
+    for item in items:
+        code = str(item.data.stk_cd or "").strip()
+        item.continuity_tag = "전일연속" if code in codes else "신규포착"
+
+
+def _append_morning_history(result: MorningResult, *, path: Path | None = None, cfg: dict | None = None) -> None:
+    cfg = cfg or _morning_cfg()
+    if not bool(cfg.get("morning_history_log_enabled", True)):
+        return
+    target = path or _MORNING_HISTORY
+    try:
+        row = {
+            "ts": result.run_at.isoformat(timespec="seconds"),
+            "mode": "morning",
+            "seqs": list(result.seqs),
+            "seq_stats": list(result.seq_stats),
+            "unique_n": result.unique_n,
+            "items": [
+                {
+                    "code": i.data.stk_cd,
+                    "name": i.data.stk_nm,
+                    "total": i.score.total,
+                    "continuity_tag": i.continuity_tag,
+                    "hit_seqs": list(i.hit_seqs),
+                }
+                for i in result.items
+            ],
+        }
+        target.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(row, ensure_ascii=False)
+        with _MORNING_LOCK:
+            with target.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+    except Exception as exc:
+        print(f"[morning] 장전 이력 기록 실패: {exc}", flush=True)
 
 
 def gap_from_flow(data: FlowData) -> float:
@@ -128,9 +243,24 @@ def run_morning(
         regime_note=pick.regime_note,
         ok_min_score=ok_min,
         markets=dict(pick.markets or {}),
+        seqs=list(getattr(pick, "seqs", None) or []),
+        seq_stats=list(getattr(pick, "seq_stats", None) or []),
+        unique_n=int(getattr(pick, "unique_n", 0) or pick.cond_hits_unique or 0),
+        analyzed_n=int(getattr(pick, "analyzed_n", 0) or len(pick.ranked)),
+        dropped_by_cap=int(getattr(pick, "dropped_by_cap", 0) or 0),
+        multi_hit_n=int(getattr(pick, "multi_hit_n", 0) or 0),
+        hit_seqs=dict(getattr(pick, "hit_seqs", None) or {}),
+        cond_hits_raw=int(getattr(pick, "cond_hits_raw", 0) or 0),
+        cond_hits_unique=int(getattr(pick, "cond_hits_unique", 0) or 0),
     )
     raw = [
-        MorningItem(d, s, gap_pct=gap_from_flow(d), ok_min_score=ok_min)
+        MorningItem(
+            d,
+            s,
+            gap_pct=gap_from_flow(d),
+            ok_min_score=ok_min,
+            hit_seqs=list((getattr(pick, "hit_seqs", None) or {}).get(d.stk_cd, [])),
+        )
         for d, s in pick.ranked
     ]
     # [OK] 후보만 갭 분류 — 과열은 대기 큐 (약세장 시 ok_min 상향 반영)
@@ -154,6 +284,15 @@ def run_morning(
     result.items = sorted(raw, key=_sort_key, reverse=True)
     result.gap_deferred = [(i, i.gap_pct) for i in result.items if i.gap_deferred]
     result.swap_lines = _swap_lines_for_morning(host, result)
+    mcfg = _morning_cfg()
+    try:
+        _attach_continuity_tags(
+            result.items,
+            enabled=bool(mcfg.get("morning_continuity_tag_enabled", True)),
+        )
+    except Exception as exc:
+        print(f"[morning] 연속성 태그 실패: {exc}", flush=True)
+    _append_morning_history(result, cfg=mcfg)
     return result
 
 
@@ -195,8 +334,17 @@ def morning_blocks(result: MorningResult) -> list[str]:
         regime_note=result.regime_note,
         ok_min_score=result.ok_min_score,
         effective_top_n=result.top_n,
+        seqs=list(result.seqs),
+        seq_stats=list(result.seq_stats),
+        unique_n=result.unique_n,
+        analyzed_n=result.analyzed_n,
+        dropped_by_cap=result.dropped_by_cap,
+        multi_hit_n=result.multi_hit_n,
+        cond_hits_raw=result.cond_hits_raw,
+        cond_hits_unique=result.cond_hits_unique,
     )
-    head = _filter_header_lines(adapter, title="장전 오전 추천", effective_n=result.top_n)
+    head = format_seq_scan_summary(result, title="장전추천", when=f"{result.run_at:%H:%M}")
+    head += _filter_header_lines(adapter, title="장전 오전 추천", effective_n=result.top_n)
     head.append(italic(f"{result.run_at:%m/%d %H:%M} 기준 · {condition_label(result.cond_seq, result.cond_name)}"))
     if not result.found:
         return ["\n".join(head + ["조건검색 결과 종목이 없습니다."])]
@@ -231,7 +379,16 @@ def morning_blocks(result: MorningResult) -> list[str]:
     )
     blocks = ["\n".join(head), esc(gap_report)]
     if picks:
-        blocks += [candidate_block(rank, i.data, i.score) for rank, i in enumerate(picks, 1)]
+        blocks += [
+            candidate_block(
+                rank,
+                i.data,
+                i.score,
+                hit_label=hit_tag(i.hit_seqs),
+                continuity_tag=i.continuity_tag,
+            )
+            for rank, i in enumerate(picks, 1)
+        ]
     else:
         blocks.append(esc("> 지금 즉시 진입 추천 종목이 없습니다. (관망·갭 대기·제외)"))
 
@@ -240,7 +397,12 @@ def morning_blocks(result: MorningResult) -> list[str]:
         tail.append(bold("관망·갭 대기·제외"))
         for i in rest:
             icon, verdict = i.verdict
-            tail.append(f"{icon} {esc(i.data.label)} {bold(f'{i.score.total}점')} · {esc(verdict)}")
+            tag = f" [{i.continuity_tag}]" if i.continuity_tag else ""
+            hits = hit_tag(i.hit_seqs)
+            hit_txt = f" {hits}" if hits else ""
+            tail.append(
+                f"{icon} {esc(i.data.label)}{hit_txt}{tag} {bold(f'{i.score.total}점')} · {esc(verdict)}"
+            )
     if result.failed:
         tail.append(f"[ERR] 조회 실패: {esc(', '.join(result.failed))}")
     tail.append(
