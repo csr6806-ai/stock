@@ -5,7 +5,7 @@
   1) 당일 손실 한도  kt00004 당일투자손익(tdy_lspft) ≤ −(총자산 × daily_loss_pct%) → 당일 매수 전면 중단
   2) 연속 손절       최근 매도 결과가 loss_streak 회 연속 손실 → 마지막 손실 후 loss_streak_pause_min 분 중단
                     (중단 시간이 지나면 연속 횟수를 0부터 다시 세고, warmup_trades회·warmup_scale 비중 워밍업)
-  3) 지수 급락       소속 시장 당일 등락 ≤ index_drop_pct, 또는 코스피·코스닥 중 하나라도 ≤ index_drop_any_pct
+  3) 지수 급락       소속 시장 당일 등락 ≤ index_drop_pct(기본 -3%), 또는 코스피·코스닥 중 하나라도 ≤ index_drop_any_pct(기본 -4%)
   4) 종목 이상       거래정지·정리매매 / 당일 등락 ≥ stock_surge_pct / 현재가 ≥ 상한가 × upper_limit_pct%
                     / VI 발동 중이거나 해제 후 vi_cooldown_min 분 이내 (ka10054)
   5) 일일 매수 한도  누적 주문 금액 총자산 × max_daily_buy_pct% (횟수 한도는 쓰지 않음)

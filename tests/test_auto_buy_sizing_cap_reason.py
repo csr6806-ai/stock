@@ -176,9 +176,9 @@ class CapReasonTest(unittest.TestCase):
         self.assertIn("[1] 자동매수 배정금액 및 상한사유 요약", text)
         self.assertIn("* 기준 예산:", text)
         self.assertIn("- 일일 한도:", text)
-        self.assertIn("- 1위 005930:", text)
-        self.assertIn("ROOM_20PCT -> 1R_CAP 6%", text)
-        self.assertIn("> 요약: 3종목 동시 손절(-6%) 시 계좌 손실 -3.0% 이내 통제 정상 작동", text)
+        self.assertIn("- 1위 삼성전자(005930): 최종", text)
+        self.assertIn("계좌 20% 한도 → 1회 손절 한도 6%", text)
+        self.assertIn("> 요약: 종목마다 요청액에서 20% 여력·분할·리스크·감액을 차례로 적용한 최종 금액", text)
         self.assertIsNone(_EMOJI.search(text))
 
 
