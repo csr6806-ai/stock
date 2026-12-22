@@ -16,6 +16,9 @@ recm_sell_scoring 의 듀얼 트랙 합산 구조는 그대로 두고 evaluate_s
 
 from __future__ import annotations
 
+import math
+import threading
+import time
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -59,36 +62,137 @@ class IntradayEstimate:
 
     @property
     def time(self) -> str:
-        return f"{self.tm[:2]}:{self.tm[2:4]}"
+        digits = "".join(ch for ch in str(self.tm or "") if ch.isdigit())
+        if len(digits) < 4:
+            return ""
+        if len(digits) < 6:
+            digits = digits.zfill(6)
+        return f"{digits[:2]}:{digits[2:4]}"
 
 
 def _signed(raw) -> int:
-    text = str(raw or "0").replace(",", "").strip().replace("--", "-").replace("+", "")
-    try:
-        return int(float(text))
-    except ValueError:
+    if raw is None or isinstance(raw, bool):
         return 0
+    text = str(raw).replace(",", "").strip().replace("--", "-").replace("+", "")
+    if not text:
+        return 0
+    try:
+        val = float(text)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(val):
+        return 0
+    return int(val)
 
 
-def load_intraday_estimate(host: str, stock_code: str) -> IntradayEstimate | None:
-    """가장 최근 추정 시점 1건 (집계 전이면 None)."""
-    body = fn_ka10064(host, stock_code)
+_est_lock = threading.RLock()
+_est_cache: dict[str, tuple[float, IntradayEstimate | None]] = {}
+_EST_TTL_SEC = 15.0
+_EST_CACHE_MAX = 256
+
+
+def clear_intraday_estimate_cache() -> None:
+    with _est_lock:
+        _est_cache.clear()
+
+
+def _tm_sort_key(raw) -> int:
+    digits = "".join(ch for ch in str(raw or "") if ch.isdigit())
+    if not digits:
+        return -1
+    try:
+        return int(digits)
+    except ValueError:
+        return -1
+
+
+def _cache_get(code: str, ttl_sec: float) -> tuple[bool, IntradayEstimate | None]:
+    now = time.monotonic()
+    with _est_lock:
+        hit = _est_cache.get(code)
+        if hit is None:
+            return False, None
+        ts, value = hit
+        if now - ts < ttl_sec:
+            return True, value
+        _est_cache.pop(code, None)
+        return False, None
+
+
+def _cache_put(code: str, value: IntradayEstimate | None) -> None:
+    now = time.monotonic()
+    with _est_lock:
+        _est_cache[code] = (now, value)
+        if len(_est_cache) <= _EST_CACHE_MAX:
+            return
+        expired = [k for k, (ts, _) in _est_cache.items() if now - ts >= _EST_TTL_SEC]
+        for key in expired:
+            _est_cache.pop(key, None)
+        while len(_est_cache) > _EST_CACHE_MAX:
+            oldest = min(_est_cache.items(), key=lambda item: item[1][0])[0]
+            _est_cache.pop(oldest, None)
+
+
+def load_intraday_estimate(
+    host: str,
+    stock_code: str,
+    *,
+    ttl_sec: float = _EST_TTL_SEC,
+) -> IntradayEstimate | None:
+    """가장 최근 추정 시점 1건 (집계 전이면 None). 짧은 TTL 캐시와 예외 폴백."""
+    code = str(stock_code or "").strip()
+    if not code:
+        return None
+    code = code.zfill(6)
+    try:
+        ttl = float(ttl_sec)
+    except (TypeError, ValueError):
+        ttl = _EST_TTL_SEC
+    if not math.isfinite(ttl) or ttl < 0:
+        ttl = _EST_TTL_SEC
+    hit, cached = _cache_get(code, ttl)
+    if hit:
+        return cached
+    try:
+        body = fn_ka10064(host, code)
+    except Exception:
+        return None
+    if not isinstance(body, dict):
+        return None
     if body.get("return_code") not in (0, "0", None):
-        raise RuntimeError(body.get("return_msg") or "ka10064 조회 실패")
-    rows = pd.DataFrame(body.get("opmr_invsr_trde_chart") or [], columns=["tm", "frgnr_invsr", "orgn"])
-    if rows.empty:
         return None
-    rows["f"] = rows["frgnr_invsr"].map(_signed)
-    rows["o"] = rows["orgn"].map(_signed)
-    rows = rows[(rows["f"] != 0) | (rows["o"] != 0)].sort_values("tm")
-    if rows.empty:
+    rows = body.get("opmr_invsr_trde_chart") or []
+    if not isinstance(rows, list) or not rows:
+        _cache_put(code, None)
         return None
-    last = rows.iloc[-1]
-    prev = rows.iloc[-2] if len(rows) > 1 else None
-    return IntradayEstimate(
-        str(last["tm"]), int(last["f"]), int(last["o"]),
-        str(prev["tm"]) if prev is not None else "", int(prev["f"] + prev["o"]) if prev is not None else None,
+
+    best: tuple[int, str, int, int] | None = None
+    prev: tuple[int, str, int, int] | None = None
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        foreign = _signed(row.get("frgnr_invsr"))
+        institution = _signed(row.get("orgn"))
+        if foreign == 0 and institution == 0:
+            continue
+        item = (_tm_sort_key(row.get("tm")), str(row.get("tm") or ""), foreign, institution)
+        if best is None or item[0] > best[0]:
+            prev = best
+            best = item
+        elif prev is None or item[0] > prev[0]:
+            prev = item
+    if best is None:
+        _cache_put(code, None)
+        return None
+    estimate = IntradayEstimate(
+        best[1],
+        best[2],
+        best[3],
+        prev[1] if prev is not None else "",
+        (prev[2] + prev[3]) if prev is not None else None,
     )
+    _cache_put(code, estimate)
+    return estimate
 
 
 # ---------------------------------------------------------------------------
@@ -132,25 +236,45 @@ def compute_windows(supply: pd.DataFrame | None, est: IntradayEstimate | None = 
     if supply is None or supply.empty:
         return None
     df = supply.iloc[::-1].reset_index(drop=True)  # 최신→과거
-    flows = df[["foreign", "institution"]].astype("int64")
+    flows = pd.DataFrame(
+        {
+            "foreign": pd.to_numeric(df.get("foreign"), errors="coerce").fillna(0).astype("int64"),
+            "institution": pd.to_numeric(df.get("institution"), errors="coerce").fillna(0).astype("int64"),
+        }
+    )
     latest = df.iloc[0]
     day = day_label(latest["date"])
-    if bool(latest["provisional"]):
+    provisional = False
+    try:
+        provisional = bool(latest["provisional"])
+    except Exception:
+        provisional = False
+    if provisional:
         if est is not None:
             flows.iloc[0] = [est.foreign, est.institution]
-            basis = f"{day} {est.time} 추정"
+            basis = f"{day} {est.time} 추정" if est.time else f"{day} 추정"
         else:
             basis = f"{day} 추정"
     else:
         basis = f"{day} 확정"
     sizes = np.minimum(np.array(WINDOWS), len(flows))
     picked = flows.cumsum().iloc[sizes - 1]
-    confirmed = df.loc[~df["provisional"].astype(bool), "trade_value"]
+    trade_value = pd.to_numeric(df.get("trade_value"), errors="coerce")
+    confirmed_mask = ~df["provisional"].fillna(False).astype(bool) if "provisional" in df.columns else pd.Series(True, index=df.index)
+    confirmed = trade_value.loc[confirmed_mask]
+    avg_value = 0.0
+    if not confirmed.empty:
+        raw_mean = confirmed.head(AVG_VALUE_DAYS).mean()
+        try:
+            mean_f = float(raw_mean)
+        except (TypeError, ValueError):
+            mean_f = 0.0
+        avg_value = mean_f if math.isfinite(mean_f) and mean_f > 0 else 0.0
     return SupplyWindows(
         foreign=dict(zip(WINDOWS, picked["foreign"].astype(int).tolist())),
         institution=dict(zip(WINDOWS, picked["institution"].astype(int).tolist())),
         days=dict(zip(WINDOWS, sizes.tolist())),
-        avg_value=float(confirmed.head(AVG_VALUE_DAYS).mean() or 0) if not confirmed.empty else 0.0,
+        avg_value=avg_value,
         basis=basis,
     )
 
