@@ -135,6 +135,7 @@ def analyze_external_account_kis(
                 atr = float(m.get("atr_pct") or 0)
             except (TypeError, ValueError):
                 atr = 0.0
+        atr_arg = atr if atr > 0 else None
         action = apply_winner_protect(
             action,
             p.return_pct,
@@ -145,14 +146,18 @@ def analyze_external_account_kis(
         )
         action = enrich_protect_note(action, avg_price=float(h.avg_price), atr_pct=atr)
         days = holding_days(h)
-        if stagnant_base_eligible(action, p.return_pct, days, rules):
+        stagnant_kw = dict(
+            total_score=total_score,
+            partial_stage=partial_stage,
+            mfe_pct=peak_f,
+        )
+        if stagnant_base_eligible(action, p.return_pct, days, rules, mfe_pct=peak_f):
             after = apply_stagnant_overlay(
                 action,
                 p.return_pct,
                 days,
                 rules,
-                total_score=total_score,
-                partial_stage=partial_stage,
+                **stagnant_kw,
             )
             if after.kind != STAGNANT_EXIT and (
                 (total_score is not None and total_score >= rules.stagnant_protect_min_score)
@@ -166,8 +171,7 @@ def analyze_external_account_kis(
                 p.return_pct,
                 days,
                 rules,
-                total_score=total_score,
-                partial_stage=partial_stage,
+                **stagnant_kw,
             )
         weight = pf.weight_pct(p)
         action = apply_concentration_overlay(action, weight, rules=rules)
@@ -186,7 +190,7 @@ def analyze_external_account_kis(
             rules=rules,
         )
         guide = None
-        hard = effective_hard_stop_pct(rules, market_state)
+        hard = effective_hard_stop_pct(rules, market_state, atr_arg)
         if p.return_pct <= hard:
             guide = build_missed_stop_guide(
                 return_pct=p.return_pct,
