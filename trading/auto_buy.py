@@ -290,6 +290,254 @@ def _clamp_scale(scale: float | None) -> float:
     return max(0.0, min(1.0, v))
 
 
+def _tiered_soften_enabled(cfg: dict | None) -> bool:
+    if not cfg:
+        return True
+    return bool(cfg.get("tiered_soften_enabled", True))
+
+
+def _soften_tier_scales(cfg: dict | None) -> tuple[float, float, float]:
+    """경미/보통/심각 배율. 타입·NaN 이면 (0.75, 0.50, 0.25)."""
+    cfg = cfg or {}
+    fallback = (0.75, 0.50, 0.25)
+    keys = ("soften_tier_mild", "soften_tier_mid", "soften_tier_severe")
+    out: list[float] = []
+    for key, default in zip(keys, fallback):
+        try:
+            raw = float(cfg.get(key, default))
+        except (TypeError, ValueError):
+            return fallback
+        if math.isnan(raw) or math.isinf(raw):
+            return fallback
+        clamped = _clamp_scale(raw)
+        out.append(max(0.1, min(1.0, clamped if clamped > 0 else default)))
+    return out[0], out[1], out[2]
+
+
+def _cfg_float(cfg: dict | None, key: str, default: float) -> float:
+    try:
+        value = float((cfg or {}).get(key, default))
+    except (TypeError, ValueError):
+        return default
+    if math.isnan(value) or math.isinf(value):
+        return default
+    return value
+
+
+def _append_soften_detail(c: BuyCandidate, detail: str) -> None:
+    text = str(detail or "").strip()
+    if text and text not in c.soften_details:
+        c.soften_details.append(text)
+
+
+def _entry_soft_detail_tags(details: list[str] | None) -> list[str]:
+    """등급 라벨을 빼고 실제 진입 soft 사유만 남긴다."""
+    clean: list[str] = []
+    for raw in details or []:
+        tag = str(raw or "").strip()
+        if not tag or tag in clean:
+            continue
+        head = tag.split(":", 1)[0]
+        if head.startswith(("ENTRY_SOFT_", "GEMINI_", "STALE_", "CROWD_")):
+            continue
+        clean.append(tag)
+    return clean
+
+
+def _resolve_gemini_border_scale(verdict: str, score: float, min_score: float, cfg: dict) -> float:
+    """CAUTION/REJECT 경중에 따라 GEMINI_BORDER 배율을 고른다."""
+    cfg = cfg or {}
+    mild, mid, severe = _soften_tier_scales(cfg)
+    label = str(verdict or "").upper().strip()
+    try:
+        sc = float(score)
+    except (TypeError, ValueError):
+        sc = 0.0
+    try:
+        floor = float(min_score)
+    except (TypeError, ValueError):
+        floor = 0.0
+    if not _tiered_soften_enabled(cfg):
+        if label in ("CAUTION", "REJECT"):
+            return 0.5
+        return 1.0
+    if label == "CAUTION":
+        high = _cfg_float(cfg, "gemini_caution_high_score", 75.0)
+        return mild if sc >= high else mid
+    if label == "REJECT":
+        if not bool(cfg.get("gemini_reject_soften", True)) or sc < floor:
+            return 1.0
+        mid_score = _cfg_float(cfg, "gemini_reject_mid_score", 70.0)
+        return mid if sc >= mid_score else severe
+    return 1.0
+
+
+def _gemini_border_grade(verdict: str, score: float, min_score: float, cfg: dict) -> str:
+    scale = _resolve_gemini_border_scale(verdict, score, min_score, cfg)
+    label = str(verdict or "").upper().strip()
+    if not _tiered_soften_enabled(cfg):
+        return f"GEMINI_FLAT:{scale:g}"
+    if label == "CAUTION":
+        high = _cfg_float(cfg, "gemini_caution_high_score", 75.0)
+        name = "GEMINI_CAUTION_HIGH" if float(score) >= high else "GEMINI_CAUTION_MID"
+        return f"{name}:{scale:g}"
+    if label == "REJECT":
+        mid_score = _cfg_float(cfg, "gemini_reject_mid_score", 70.0)
+        name = "GEMINI_REJECT_MID" if float(score) >= mid_score else "GEMINI_REJECT_LOW"
+        return f"{name}:{scale:g}"
+    return f"GEMINI_NONE:{scale:g}"
+
+
+def _resolve_stale_signal_scale(age_sec: float, max_age_sec: float, cfg: dict) -> float:
+    """신호 노후 배수에 따라 STALE_SIGNAL 배율을 고른다."""
+    cfg = cfg or {}
+    try:
+        age = float(age_sec)
+        max_age = float(max_age_sec)
+    except (TypeError, ValueError):
+        return 1.0
+    if math.isnan(age) or math.isinf(age) or age < 0:
+        return 1.0
+    if max_age <= 0 or age <= max_age:
+        return 1.0
+    if not _tiered_soften_enabled(cfg):
+        return max(0.1, min(1.0, _cfg_float(cfg, "buy_stale_scale", 0.5)))
+    mild, mid, severe = _soften_tier_scales(cfg)
+    ratio = age / max_age
+    mild_max = _cfg_float(cfg, "stale_mild_ratio_max", 1.5)
+    mid_max = _cfg_float(cfg, "stale_mid_ratio_max", 2.5)
+    if ratio <= mild_max:
+        return mild
+    if ratio <= mid_max:
+        return mid
+    return severe
+
+
+def _stale_signal_grade(age_sec: float, max_age_sec: float, cfg: dict) -> str:
+    scale = _resolve_stale_signal_scale(age_sec, max_age_sec, cfg)
+    if scale >= 1.0:
+        return f"STALE_FRESH:{scale:g}"
+    if not _tiered_soften_enabled(cfg):
+        return f"STALE_FLAT:{scale:g}"
+    try:
+        ratio = float(age_sec) / float(max_age_sec)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return f"STALE_FRESH:1"
+    mild_max = _cfg_float(cfg, "stale_mild_ratio_max", 1.5)
+    mid_max = _cfg_float(cfg, "stale_mid_ratio_max", 2.5)
+    if ratio <= mild_max:
+        name = "STALE_MILD"
+    elif ratio <= mid_max:
+        name = "STALE_MID"
+    else:
+        name = "STALE_SEVERE"
+    return f"{name}:{scale:g}"
+
+
+def _resolve_sector_crowd_scale(rank_over: int, cfg: dict) -> float:
+    """섹터 유지 순위를 넘긴 칸 수에 따라 SECTOR_CROWD 배율을 고른다."""
+    cfg = cfg or {}
+    try:
+        over = int(rank_over)
+    except (TypeError, ValueError):
+        return 1.0
+    if over <= 0:
+        return 1.0
+    if not _tiered_soften_enabled(cfg):
+        return 0.5
+    mild, mid, severe = _soften_tier_scales(cfg)
+    if over == 1:
+        return mild
+    if over == 2:
+        return mid
+    return severe
+
+
+def _sector_crowd_grade(rank_over: int, cfg: dict) -> str:
+    scale = _resolve_sector_crowd_scale(rank_over, cfg)
+    if scale >= 1.0:
+        return f"CROWD_KEEP:{scale:g}"
+    if not _tiered_soften_enabled(cfg):
+        return f"CROWD_FLAT:{scale:g}"
+    try:
+        over = int(rank_over)
+    except (TypeError, ValueError):
+        over = 0
+    if over <= 1:
+        name = "CROWD_OVER_1"
+    elif over == 2:
+        name = "CROWD_OVER_2"
+    else:
+        name = "CROWD_OVER_3+"
+    return f"{name}:{scale:g}"
+
+
+def _resolve_entry_soft_scale(
+    details: list[str],
+    *,
+    drift_pct: float | None = None,
+    preflight_max_drift_pct: float | None = None,
+    cfg: dict | None = None,
+) -> float:
+    """세부 사유 건수와 드리프트 비율로 ENTRY_SOFT 배율을 고른다."""
+    cfg = cfg or {}
+    clean = _entry_soft_detail_tags(details)
+    if not clean:
+        return 1.0
+    if not _tiered_soften_enabled(cfg):
+        if any(tag == "PREFLIGHT_DRIFT" or tag.startswith("PREFLIGHT") for tag in clean) and not any(
+            tag.startswith("NEAR_MISS_") for tag in clean
+        ):
+            return max(0.1, min(1.0, _cfg_float(cfg, "preflight_soft_scale", 0.5)))
+        return max(0.1, min(1.0, _cfg_float(cfg, "near_miss_scale", 0.5)))
+    mild, mid, severe = _soften_tier_scales(cfg)
+    severe_n = int(_cfg_float(cfg, "entry_soft_severe_count", 3))
+    if len(clean) >= max(3, severe_n):
+        return severe
+    if len(clean) == 2:
+        return mid
+    if len(clean) == 1 and clean[0] == "PREFLIGHT_DRIFT":
+        try:
+            drift = abs(float(drift_pct)) if drift_pct is not None else None
+            limit = float(preflight_max_drift_pct) if preflight_max_drift_pct is not None else None
+        except (TypeError, ValueError):
+            drift = None
+            limit = None
+        ratio_cut = _cfg_float(cfg, "entry_soft_drift_mid_ratio", 0.7)
+        if drift is not None and limit is not None and limit > 0 and (drift / limit) >= ratio_cut:
+            return mid
+    return mild
+
+
+def _entry_soft_grade(
+    details: list[str],
+    *,
+    drift_pct: float | None = None,
+    preflight_max_drift_pct: float | None = None,
+    cfg: dict | None = None,
+) -> str:
+    scale = _resolve_entry_soft_scale(
+        details,
+        drift_pct=drift_pct,
+        preflight_max_drift_pct=preflight_max_drift_pct,
+        cfg=cfg,
+    )
+    clean = _entry_soft_detail_tags(details)
+    if not clean:
+        return f"ENTRY_SOFT_NONE:{scale:g}"
+    if not _tiered_soften_enabled(cfg):
+        return f"ENTRY_SOFT_FLAT:{scale:g}"
+    if len(clean) >= 3:
+        name = "ENTRY_SOFT_MULTI_3+"
+    elif len(clean) == 2:
+        name = "ENTRY_SOFT_MULTI_2"
+    elif clean == ["PREFLIGHT_DRIFT"] and abs(scale - _soften_tier_scales(cfg)[1]) < 1e-9:
+        name = "ENTRY_SOFT_DRIFT_MID"
+    else:
+        name = "ENTRY_SOFT_SINGLE"
+    return f"{name}:{scale:g}"
+
+
 def _record_soften(c: BuyCandidate, reason: str, scale: float) -> None:
     """Append unique soften reason and store clamped scale_factors[reason]."""
     tag = str(reason or "").strip()
@@ -1498,14 +1746,18 @@ async def cascade_orders(
 
             from trading.entry_guard import recover_bull_soft_scale
 
-            soft_scale = max(0.1, min(1.0, float(get_entry_guard().get("near_miss_scale", 0.5))))
-            regime = str(getattr(c.market, "state", "") or "")
-            soft_scale = recover_bull_soft_scale(
-                soft_scale, regime=regime, score=c.score, cfg=get_entry_guard()
-            )
+            eg_now = get_entry_guard()
+            soft_cfg = {**buy_cfg, **eg_now}
             labels = "·".join(x.label for x in c.guard.soft_passes)
             details = [_soft_detail_tag(sp) for sp in c.guard.soft_passes]
+            soft_scale = _resolve_entry_soft_scale(details, cfg=soft_cfg)
+            regime = str(getattr(c.market, "state", "") or "")
+            soft_scale = recover_bull_soft_scale(
+                soft_scale, regime=regime, score=c.score, cfg=eg_now
+            )
+            soft_scale = max(0.1, min(1.0, soft_scale))
             _record_entry_soft(c, soft_scale, details)
+            _append_soften_detail(c, _entry_soft_grade(c.soften_details, cfg=soft_cfg))
             note = f"근접완화 {labels} 배정×{soft_scale:g}({ENTRY_SOFT_TAG})"
             c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             c.gemini_scale = min(c.gemini_scale, soft_scale)
@@ -1532,13 +1784,33 @@ async def cascade_orders(
                 c.qty = 0
                 continue
             if pf.soft_passes:
-                pf_scale = max(0.1, min(1.0, float(eg_cfg.get("preflight_soft_scale", 0.5))))
                 labels = "·".join(x.label for x in pf.soft_passes)
                 details = [_soft_detail_tag(sp) for sp in pf.soft_passes]
                 if "PREFLIGHT_DRIFT" not in details:
                     details.append("PREFLIGHT_DRIFT")
-                # ENTRY_SOFT 에 합류 — 별도 PREFLIGHT 배율 곱 없음
+                drift_pct = None
+                if price > 0 and fresh_px > 0:
+                    drift_pct = abs(fresh_px - price) / price * 100.0
+                soft_cfg = {**buy_cfg, **eg_cfg}
+                merged = _entry_soft_detail_tags(list(c.soften_details) + details)
+                pf_scale = _resolve_entry_soft_scale(
+                    merged,
+                    drift_pct=drift_pct,
+                    preflight_max_drift_pct=_cfg_float(eg_cfg, "preflight_max_drift_pct", 1.0),
+                    cfg=soft_cfg,
+                )
+                pf_scale = max(0.1, min(1.0, pf_scale))
+                # ENTRY_SOFT 에 합류 — 별도 PREFLIGHT 배율 곱 없음. 더 강한 배율만 유지
                 _record_entry_soft(c, pf_scale, details)
+                _append_soften_detail(
+                    c,
+                    _entry_soft_grade(
+                        c.soften_details,
+                        drift_pct=drift_pct,
+                        preflight_max_drift_pct=_cfg_float(eg_cfg, "preflight_max_drift_pct", 1.0),
+                        cfg=soft_cfg,
+                    ),
+                )
                 note = f"preflight근접 {labels} ×{pf_scale:g}({ENTRY_SOFT_TAG})"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             if fresh_px > 0:
@@ -1772,17 +2044,22 @@ def apply_buy_gemini_gate(
             approved += 1
         elif v.verdict == "CAUTION":
             caution += 1
-            c.gemini_scale = 0.5
-            _record_soften(c, "GEMINI_BORDER", 0.5)
+            scale = _resolve_gemini_border_scale("CAUTION", float(c.score), float(min_score), cfg)
+            c.gemini_scale = scale
+            _record_soften(c, "GEMINI_BORDER", scale)
+            _append_soften_detail(c, _gemini_border_grade("CAUTION", float(c.score), float(min_score), cfg))
         elif v.verdict == "REJECT":
-            # 매수 하한 이상이면 심각 위험이 아니면 ½. 하한 미만만 SKIP.
+            # 매수 하한 이상이면 심각 위험이 아니면 감액. 하한 미만만 SKIP.
             soften = bool(cfg.get("gemini_reject_soften", True)) and int(c.score) >= min_score
             if soften:
                 caution += 1
-                scale = min(c.gemini_scale, 0.5)
+                scale = _resolve_gemini_border_scale("REJECT", float(c.score), float(min_score), cfg)
                 c.gemini_scale = scale
                 _record_soften(c, "GEMINI_BORDER", scale)
-                note = f"AI REJECT→½ — {v.summary or '보류 권고'}"
+                _append_soften_detail(
+                    c, _gemini_border_grade("REJECT", float(c.score), float(min_score), cfg)
+                )
+                note = f"AI REJECT→×{scale:g} — {v.summary or '보류 권고'}"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             else:
                 rejected += 1
@@ -2171,10 +2448,74 @@ def skip_bucket(skip: str) -> str:
     return "기타"
 
 
+def _detail_value(details: list[str], prefix: str) -> str:
+    for item in details or []:
+        text = str(item or "")
+        if text.startswith(prefix):
+            return text.split(":", 1)[-1] if ":" in text else text
+    return ""
+
+
+def _grade_token(details: list[str], prefixes: tuple[str, ...]) -> str:
+    for item in details or []:
+        head = str(item or "").split(":", 1)[0]
+        if head.startswith(prefixes):
+            return head
+    return ""
+
+
+def format_tiered_soften_report(candidates: list[BuyCandidate], cfg: dict | None = None) -> str:
+    """복합 감액 등급 적용 내역. 이모지 없음."""
+    from trading.report_format import SEP
+
+    cfg = cfg or {}
+    rows = [c for c in candidates if c.scale_factors]
+    if not rows:
+        return ""
+    lines = [SEP, "[1] 복합 감액 등급 적용 내역", SEP]
+    for c in rows:
+        combined = _strongest_soften_scale(c.scale_factors or {})
+        pct = int(round(combined * 100))
+        lines.append(f"* {c.name}({c.code}): 최종 배율 {pct}% ({combined:g})")
+        details = list(c.soften_details or [])
+        for tag, scale in (c.scale_factors or {}).items():
+            if tag == "GEMINI_BORDER":
+                grade = _grade_token(details, ("GEMINI_",)) or "GEMINI_BORDER"
+                lines.append(f"  - GEMINI_BORDER: {scale:g} ({grade}, 점수 {int(c.score)}점)")
+            elif tag == "ENTRY_SOFT" or _is_entry_soft_family(tag):
+                grade = _grade_token(details, ("ENTRY_SOFT_",)) or "ENTRY_SOFT"
+                extras = [d for d in _entry_soft_detail_tags(details)]
+                extra = f", {extras[0]}" if extras else ""
+                lines.append(f"  - ENTRY_SOFT: {float(scale):g} ({grade}{extra})")
+            elif tag == "SECTOR_CROWD":
+                grade = _grade_token(details, ("CROWD_",)) or "SECTOR_CROWD"
+                rank = _detail_value(details, "CROWD_RANK:")
+                rank_bit = f", 섹터 {rank}위" if rank else ""
+                lines.append(f"  - SECTOR_CROWD: {float(scale):g} ({grade}{rank_bit})")
+            elif tag == "STALE_SIGNAL":
+                grade = _grade_token(details, ("STALE_",)) or "STALE_SIGNAL"
+                age_raw = _detail_value(details, "STALE_AGE_SEC:")
+                age_bit = ""
+                try:
+                    if age_raw:
+                        age_bit = f", 경과 {max(1, int(round(int(age_raw) / 60)))}분"
+                except (TypeError, ValueError):
+                    age_bit = ""
+                lines.append(f"  - STALE_SIGNAL: {float(scale):g} ({grade}{age_bit})")
+            else:
+                lines.append(f"  - {tag}: {float(scale):g}")
+    enabled = _tiered_soften_enabled(cfg) if cfg else True
+    state = "활성" if enabled else "비활성"
+    lines.append(f"> 요약: 비곱셈 최소 배율 원칙 적용 (0.75/0.50/0.25 세분화 {state})")
+    lines.append(SEP)
+    return "\n".join(lines)
+
+
 def format_compound_soften_summary(candidates: list[BuyCandidate]) -> str:
     """복합감액·고확신 재배분 텔레그램 요약 (이모지 없음)."""
     from trading.report_format import SEP
 
+    tiered = format_tiered_soften_report(candidates)
     soft_n = sum(1 for c in candidates if c.soften_reasons and not c.ordered)
     compound_skips = [
         c for c in candidates
@@ -2182,7 +2523,7 @@ def format_compound_soften_summary(candidates: list[BuyCandidate]) -> str:
     ]
     boosted = [c for c in candidates if "고확신재배분" in (c.note or "")]
     if not soft_n and not compound_skips and not boosted:
-        return ""
+        return tiered
     by_pair: dict[str, int] = {}
     for c in compound_skips:
         if "복합감액" in (c.skip or ""):
@@ -2214,7 +2555,10 @@ def format_compound_soften_summary(candidates: list[BuyCandidate]) -> str:
         lines.append(f"- 복합감액 조합: {len(by_pair)}종목 ({pair_bits})")
     lines.append("> 요약: 다중 감액 저품질 후보 선제 스킵 및 고확신 후보 예산 우선 배정")
     lines.append(SEP)
-    return "\n".join(lines)
+    body = "\n".join(lines)
+    if tiered:
+        return tiered + "\n" + body
+    return body
 
 
 def format_anti_overfilter_summary(candidates: list[BuyCandidate]) -> str:
@@ -2315,10 +2659,13 @@ def apply_cascade_sector_crowd(result: AutoBuyResult, cfg: dict | None = None) -
                 continue
             tag = f"섹터과밀 CROWD({sector}·{rank}/{len(ordered)}·keep{keep_n})"
             if soften:
-                scale = 0.5
+                rank_over = rank - keep_n
+                scale = _resolve_sector_crowd_scale(rank_over, cfg)
                 c.gemini_scale = min(c.gemini_scale, scale)
                 _record_soften(c, "SECTOR_CROWD", scale)
-                note = f"{tag}→½"
+                _append_soften_detail(c, _sector_crowd_grade(rank_over, cfg))
+                _append_soften_detail(c, f"CROWD_RANK:{rank}")
+                note = f"{tag}→×{scale:g}"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             else:
                 c.skip = tag
@@ -2342,15 +2689,18 @@ def apply_buy_signal_freshness(result: AutoBuyResult, cfg: dict | None = None, *
     result.signal_stale = True
     if not bool(cfg.get("buy_stale_demote", True)):
         return
-    scale = max(0.1, min(1.0, float(cfg.get("buy_stale_scale", 0.5))))
+    scale = _resolve_stale_signal_scale(age, float(max_age), cfg)
     stale_soften = bool(cfg.get("buy_stale_soften", True))
+    grade = _stale_signal_grade(age, float(max_age), cfg)
     for c in result.ranked:
         if c.skip:
             continue
         if stale_soften and not c.adding and c.held_qty <= 0:
             c.gemini_scale = min(c.gemini_scale, scale)
             _record_soften(c, "STALE_SIGNAL", scale)
-            note = f"STALE→½ ({age:.0f}s)"
+            _append_soften_detail(c, grade)
+            _append_soften_detail(c, f"STALE_AGE_SEC:{int(age)}")
+            note = f"STALE→×{scale:g} ({age:.0f}s)"
             c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             continue
         if c.held_qty <= 0:
@@ -2359,6 +2709,8 @@ def apply_buy_signal_freshness(result: AutoBuyResult, cfg: dict | None = None, *
         else:
             c.gemini_scale = min(c.gemini_scale, scale)
             _record_soften(c, "STALE_SIGNAL", scale)
+            _append_soften_detail(c, grade)
+            _append_soften_detail(c, f"STALE_AGE_SEC:{int(age)}")
             note = f"STALE추매×{scale:g}({int(age)}s)"
             c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
 

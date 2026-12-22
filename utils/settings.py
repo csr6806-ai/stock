@@ -617,6 +617,16 @@ def get_auto_buy_settings() -> dict:
         ),
         "min_order_amount_krw": max(0, int(merged.get("min_order_amount_krw", 100000))),
         "cascade_reallocate_unused": bool(merged.get("cascade_reallocate_unused", True)),
+        "tiered_soften_enabled": bool(merged.get("tiered_soften_enabled", True)),
+        "soften_tier_mild": float(merged.get("soften_tier_mild", 0.75)),
+        "soften_tier_mid": float(merged.get("soften_tier_mid", 0.50)),
+        "soften_tier_severe": float(merged.get("soften_tier_severe", 0.25)),
+        "gemini_caution_high_score": float(merged.get("gemini_caution_high_score", 75.0)),
+        "gemini_reject_mid_score": float(merged.get("gemini_reject_mid_score", 70.0)),
+        "stale_mild_ratio_max": float(merged.get("stale_mild_ratio_max", 1.5)),
+        "stale_mid_ratio_max": float(merged.get("stale_mid_ratio_max", 2.5)),
+        "entry_soft_severe_count": max(1, int(merged.get("entry_soft_severe_count", 3))),
+        "entry_soft_drift_mid_ratio": float(merged.get("entry_soft_drift_mid_ratio", 0.7)),
     }
 
 
