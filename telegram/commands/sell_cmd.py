@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+import html
+import re
 import threading
 
 from telegram.commands.recm_cmd import start_locked
@@ -37,6 +39,46 @@ from utils.stock_lookup import resolve_stk_cd_query
 from utils.tg_format import bold, esc, fold
 
 _DIVIDER = "===================="
+_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_ACCOUNT = re.compile(r"\d{8,}")
+_BEARER = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
+
+
+def _safe_html(text: object, max_len: int = 300) -> str:
+    raw = _CTRL.sub("", str(text or ""))
+    if max_len > 0 and len(raw) > max_len:
+        raw = raw[: max(0, max_len - 3)] + "..."
+    return html.escape(raw, quote=False)
+
+
+def _mask_sensitive(text: object) -> str:
+    raw = str(text or "")
+    raw = _BEARER.sub("***", raw)
+    return _ACCOUNT.sub("***", raw)
+
+
+def _safe_icon(step: int) -> str:
+    try:
+        n = int(step)
+    except (TypeError, ValueError):
+        n = 0
+    icon = auto_sell.SELL_ICONS.get(n)
+    if icon:
+        return icon
+    return f"[{max(0, n)}/{MAX_STEP}]"
+
+
+def _supply_positive(opp: SellOpportunity) -> bool | None:
+    net = getattr(opp, "supply_net", None)
+    if net is not None:
+        try:
+            return float(net) > 0
+        except (TypeError, ValueError):
+            return None
+    line = str(getattr(opp, "supply_line", "") or "")
+    if not line:
+        return None
+    return bool(re.search(r"\+\d", line))
 
 # ---------------------------------------------------------------------------
 # 명령 처리
@@ -259,13 +301,52 @@ def _detail_lines(opp: SellOpportunity) -> list[str]:
 def _stock_block(h: auto_sell.Holding, opp: SellOpportunity, blocked: str = "") -> str:
     """HTML 블록: 요약 + 접기 인용(상세)."""
     verdict = opp.verdict
+    name = _CTRL.sub("", _mask_sensitive(h.name))
+    code = _CTRL.sub("", _mask_sensitive(h.code))
+    if len(name) > 40:
+        name = name[:37] + "..."
+    label = f"{name}({code})" if name else code
+    blocked = _CTRL.sub("", _mask_sensitive(blocked))
+    if len(blocked) > 80:
+        blocked = blocked[:77] + "..."
     if verdict == "데이터 오류":
-        return f"{bold(f'[ERR] 데이터 오류 — {h.label}')}\n{esc(f'* 사유: {opp.error} -> 진단 스킵')}"
+        return (
+            f"{bold(f'[ERR] 데이터 오류 — {label}')}\n"
+            f"{_safe_html('* 사유: ' + _mask_sensitive(opp.error) + ' -> 진단 스킵')}"
+        )
     if verdict == "진단 실패":
-        return f"{bold(f'[ERR] 진단 실패 — {h.label}')}\n{esc(f'* 사유: {opp.error} -> 매도 대상 제외')}"
-    head = {"매도 강력 권장": "[FULL] 매도 강력 권장", "안정 보유": "[HOLD] 안정 보유"}.get(verdict) or (
-        f"{auto_sell.SELL_ICONS[opp.sell_thirds]} 비중 축소 · 누적 {opp.sell_thirds}/{MAX_STEP} 목표"
-    )
+        return (
+            f"{bold(f'[ERR] 진단 실패 — {label}')}\n"
+            f"{_safe_html('* 사유: ' + _mask_sensitive(opp.error) + ' -> 매도 대상 제외')}"
+        )
+    plan = None
+    if verdict == "매도 강력 권장":
+        head = f"[FULL] 전량 매도 권장 ({h.qty:,}주)"
+    elif verdict == "안정 보유":
+        head = f"[HOLD] 안정 보유 ({h.qty:,}주 유지)"
+    elif verdict == "비중 축소":
+        try:
+            plan = auto_sell.plan_for(h, opp)
+        except Exception:
+            plan = None
+        if plan is not None and (plan.base_qty <= 0 or plan.qty < 0):
+            plan = None
+        if blocked:
+            head = f"[보류] 비중 축소 대기 ({blocked} · 잔량 {h.qty:,}주 유지)"
+        elif plan is not None and plan.satisfied:
+            head = (
+                f"[유지·달성] 추가 매도 없음 "
+                f"(기존 {plan.step_from}/{MAX_STEP} 완료 · {h.qty:,}주 보유)"
+            )
+        elif plan is not None:
+            head = (
+                f"[매도예정] 추가 {plan.qty:,}주 매도 "
+                f"({plan.step_from}/{MAX_STEP}->{plan.step_to}/{MAX_STEP} 목표)"
+            )
+        else:
+            head = f"{_safe_icon(getattr(opp, 'sell_thirds', 0))} 비중 축소"
+    else:
+        head = f"{_safe_icon(getattr(opp, 'sell_thirds', 0))} {verdict}"
     lines = [_eval_line(opp)]
     if opp.sector_line:
         lines.append(f"* 섹터 동향: {opp.sector_line}")
@@ -274,45 +355,49 @@ def _stock_block(h: auto_sell.Holding, opp: SellOpportunity, blocked: str = "") 
     lines.append(_return_line(h, opp).replace("- ", "* ", 1))
     if opp.strong:
         lines.append(f"* 판정: {opp.sell_type} ({opp.trigger_text}) -> 3/3 전량 {h.qty:,}주 매도")
-    elif verdict == "비중 축소":
-        p = auto_sell.plan_for(h, opp)
-        done = (
-            f"누적 {p.step_from}/{MAX_STEP} 매도 완료(기준 {p.base_qty:,}주 중 {p.sold_qty:,}주) -> "
-            if p.step_from
-            else ""
-        )
-        if p.satisfied:
-            plan = (
-                f"{done}목표 {p.target}/{MAX_STEP} 이미 달성 -> 추가 매도 없음 "
-                f"(잔량 {h.qty:,}주 유지 · 점수가 올라 목표가 커지면 다음 회차 매도)"
+    elif verdict == "비중 축소" and plan is not None:
+        if blocked:
+            lines.append(f"* 이번 회차 조치: 매도 보류 ({blocked}) — 잔량 {h.qty:,}주 유지")
+        elif plan.satisfied:
+            lines.append(
+                f"* 이번 회차 조치: 추가 매도 없음 "
+                f"(기존에 매도 완료되어 현재 {h.qty:,}주 그대로 보유)"
             )
-        elif not p.full:
-            plan = (
-                f"{done}이번 {p.step_to}차 {p.qty:,}주 매도 -> 누적 {p.step_to}/{MAX_STEP} · "
-                f"잔량 {p.remaining:,}주 집중 모니터링"
+            lines.append(
+                f"* 누적 진행률: {plan.step_from}/{MAX_STEP} 매도 완료 "
+                f"(기준 {plan.base_qty:,}주 중 {plan.sold_qty:,}주 기매도)"
             )
-        elif p.step_from:
-            plan = f"{done}마지막 회차 -> 잔량 {p.qty:,}주 전부 매도"
+            if plan.target >= MAX_STEP or plan.step_from >= MAX_STEP:
+                nxt = "추가 분할 목표 없음"
+            else:
+                nxt = (
+                    f"익절/위험 점수가 올라 목표 비중이 {min(plan.target + 1, MAX_STEP)}/{MAX_STEP} "
+                    "이상이 되거나 손절선 도달 시 실행"
+                )
+            lines.append(f"* 다음 추가 매도 조건: {nxt}")
         else:
-            plan = f"보유 {h.qty:,}주라 1/{MAX_STEP} 이 전량 -> {p.qty:,}주 매도"
-        if opp.sector_capped:
-            why = f" (위험 {opp.risk_score}점이나 섹터 동반 하락 -> 비중 축소 관점)"
-        elif opp.top_score < WATCH and opp.event_exit:
-            why = f" (재료 소멸: {opp.event_exit})"
-        elif opp.top_score < WATCH and opp.time_stop:
-            why = " (시간 손절)"
-        else:
-            why = (
-                f" ({opp.top_score}점"
-                f"{' · 손실 구간 2/3' if opp.loss_zone else ''}"
-                f"{' · 시간 손절' if opp.time_stop else ''}"
-                f"{' · 재료 소멸' if opp.event_exit else ''})"
+            remain = max(0, h.qty - plan.qty)
+            lines.append(
+                f"* 이번 회차 조치: {plan.qty:,}주 추가 매도 예정 (매도 후 잔량 {remain:,}주 예상)"
             )
-        lines.append(f"* 판정: 비중 축소{why} -> {plan}")
-    if blocked:
+            lines.append(
+                f"* 누적 진행률: {plan.step_from}/{MAX_STEP} -> {plan.step_to}/{MAX_STEP} 목표 "
+                f"(기준 {plan.base_qty:,}주)"
+            )
+    if blocked and verdict != "비중 축소":
         lines.append(f"* 매매 차단으로 대기 제외: {blocked}")
+    if opp.event_exit:
+        lines.append(f"* 재료 소멸: {opp.event_exit}")
     lines += _reason_lines(opp)
-    return f"{bold(f'{head} — {h.label}')}\n{esc(chr(10).join(lines))}\n{fold(_detail_lines(opp))}"
+    supply_ok = _supply_positive(opp)
+    thirds = getattr(opp, "event_exit_thirds", 0) or 0
+    if opp.event_exit and opp.risk_score == 0 and supply_ok is True and thirds:
+        lines.append(
+            f"- 참고: 위험 0점 및 수급 양호 상태이나, 재료 소멸 규칙에 따라 "
+            f"최소 {thirds}/{MAX_STEP} 목표가 유지됩니다."
+        )
+    body = "\n".join(_safe_html(line, max_len=300) for line in lines)
+    return f"{bold(f'{head} — {label}')}\n{body}\n{fold(_detail_lines(opp))}"
 
 
 def format_diagnosis(result: DiagnosisResult) -> list[str]:
@@ -360,9 +445,44 @@ def format_diagnosis(result: DiagnosisResult) -> list[str]:
             esc("* 종목별 인용 박스를 누르면 상세 근거가 펼쳐집니다."),
         ]
     )
+    blocked_n = 0
+    satisfied_n = 0
+    exec_n = 0
+    for h, opp in result.items:
+        blocked = result.blocked.get(h.code, "")
+        if blocked:
+            blocked_n += 1
+            continue
+        if h.code in result.satisfied or opp.verdict == "안정 보유":
+            satisfied_n += 1
+            continue
+        if opp.verdict in ("매도 강력 권장", "비중 축소"):
+            exec_n += 1
+    header = header + "\n" + _safe_html(
+        f"> 진단 요약: 매도 예정 {exec_n}종목 / 보류 {blocked_n}종목 / 기달성·유지 {satisfied_n}종목"
+    )
     order = {"매도 강력 권장": 0, "비중 축소": 1, "안정 보유": 2, "데이터 오류": 3, "진단 실패": 4}
+
+    def _group(item: tuple) -> tuple:
+        h, opp = item
+        if result.blocked.get(h.code):
+            group = 1
+        elif h.code in result.satisfied or opp.verdict == "안정 보유":
+            group = 2
+        elif opp.verdict in ("매도 강력 권장", "비중 축소"):
+            group = 0
+        else:
+            group = 3
+        return (group, order.get(opp.verdict, 9), -opp.top_score)
+
     blocks = [market_panel_html(result.markets, "sell"), header]
-    for h, opp in sorted(result.items, key=lambda t: (order[t[1].verdict], -t[1].top_score)):
+    last_group = None
+    group_title = {0: "[매도 예정]", 1: "[보류]", 2: "[기달성·유지]", 3: "[기타]"}
+    for h, opp in sorted(result.items, key=_group):
+        group = _group((h, opp))[0]
+        if group != last_group:
+            blocks.append(_safe_html(group_title.get(group, "[기타]")))
+            last_group = group
         blocks.append(_stock_block(h, opp, result.blocked.get(h.code, "")))
 
     lines = [_DIVIDER, "[승인 대기]"]
@@ -426,7 +546,7 @@ def format_diagnosis(result: DiagnosisResult) -> list[str]:
                 selection_hint(len(result.pending), "매도"),
                 f"* {minutes}분 안에 입력하지 않거나 다른 명령을 입력하면 자동 취소됩니다.",
             ]
-    blocks.append(esc("\n".join(lines)))
+    blocks.append(esc(_mask_sensitive("\n".join(lines))))
     return blocks
 
 
