@@ -10,9 +10,13 @@ auto_stop(자동 청산) 감시 종목은 그쪽이 트레일링까지 맡으므
 
 from __future__ import annotations
 
+import json
+import math
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
 
 from utils.account import get_api_account_number
 from realtime.dostk_ws_engine import get_engine
@@ -38,8 +42,16 @@ class _Position:
     trailing_armed: bool = False
     atr_pct: float = 0.0  # 0 = ATR 미확인 (settings 고정값 사용)
     breach_at: float = 0.0
+    recover_at: float = 0.0
+    hysteresis_holds: int = 0
+    low_water: float = 0.0
+    exit_reason: str = ""
     retry_after: float = 0.0  # 매도 실패 백오프 해제 시각
     in_flight: bool = False  # 매도 주문 진행 중 (성공 확정 전)
+
+
+_OUTCOME_PATH = Path(__file__).resolve().parent.parent / "logs" / "trailing_stop" / "exit_outcomes.jsonl"
+_outcome_lock = threading.Lock()
 
 
 _positions: dict[str, _Position] = {}
@@ -115,6 +127,10 @@ def _reload_holdings() -> None:
             trailing_armed=prev.trailing_armed if prev else False,
             atr_pct=prev.atr_pct if prev else (exit_policy.load_atr_pct(host, stk_cd) or 0.0),
             breach_at=prev.breach_at if prev else 0.0,
+            recover_at=prev.recover_at if prev else 0.0,
+            hysteresis_holds=prev.hysteresis_holds if prev else 0,
+            low_water=prev.low_water if prev else avg,
+            exit_reason=prev.exit_reason if prev else "",
             retry_after=prev.retry_after if prev else 0.0,
             in_flight=prev.in_flight if prev else False,
         )
@@ -151,6 +167,7 @@ def _restore_after_sell_fail(stk_cd: str, backoff_sec: float) -> None:
         pos.in_flight = False
         pos.breach_at = 0.0
         pos.retry_after = time.time() + max(0.0, float(backoff_sec))
+        # low_water · recover_at · hysteresis_holds 는 복구 후에도 보존
 
 
 def _finalize_sold(stk_cd: str) -> None:
@@ -186,6 +203,9 @@ def _on_quote(stk_cd: str, price: float) -> None:
         if pos.retry_after and now < pos.retry_after:
             return
 
+        if price > 0:
+            pos.low_water = price if pos.low_water <= 0 else min(pos.low_water, price)
+
         profit = _profit_pct(pos.avg_prc, price)
         if not pos.trailing_armed:
             arm_pct = exit_policy.tp1_pct(pos.atr_pct) if pos.atr_pct else fixed_min_profit
@@ -213,13 +233,19 @@ def _on_quote(stk_cd: str, price: float) -> None:
             pos.high_water, pos.avg_prc, pos.atr_pct, drawdown_pct, floor_cfg
         )
         drop_from_high = (pos.high_water - price) / pos.high_water * 100.0
-        if exit_policy.in_open_guard() or price > floor_price:
-            pos.breach_at = 0.0
-            return
-        if not pos.breach_at:
-            pos.breach_at = now
-            return
-        if now - pos.breach_at < exit_policy.confirm_sec():
+        triggered, pos.breach_at, pos.recover_at, pos.hysteresis_holds = exit_policy.step_breach_timer(
+            price=float(price),
+            floor_price=float(floor_price),
+            now=now,
+            breach_at=pos.breach_at,
+            recover_at=pos.recover_at,
+            confirm_sec=exit_policy.confirm_sec(),
+            hysteresis_pct=exit_policy.recover_hysteresis_pct(),
+            recover_grace_sec=exit_policy.recover_grace_sec(),
+            in_open_guard=exit_policy.in_open_guard(),
+            hysteresis_holds=pos.hysteresis_holds,
+        )
+        if not triggered:
             return
 
         be_price = float(exit_policy.breakeven(int(round(pos.avg_prc))))
@@ -235,6 +261,8 @@ def _on_quote(stk_cd: str, price: float) -> None:
         avg = pos.avg_prc
         profit_at_sell = profit
         pos.in_flight = True
+        pos.exit_reason = reason
+        breach_elapsed = round(max(0.0, now - pos.breach_at), 1) if pos.breach_at > 0 else 0.0
         sell_args = (
             stk_cd,
             stk_nm,
@@ -248,6 +276,11 @@ def _on_quote(stk_cd: str, price: float) -> None:
             floor_price,
             reason,
             float(tr_cfg.get("sell_retry_backoff_sec", 10)),
+            float(pos.low_water),
+            breach_elapsed,
+            int(pos.hysteresis_holds),
+            float(pos.atr_pct),
+            float(exit_policy.confirm_sec()),
         )
 
     if sell_args is None:
@@ -274,6 +307,11 @@ def _execute_sell(
     floor_price: float,
     reason: str,
     backoff_sec: float,
+    low_water: float = 0.0,
+    breach_elapsed_sec: float = 0.0,
+    hysteresis_holds: int = 0,
+    atr_pct: float = 0.0,
+    confirm_sec: float = 60.0,
 ) -> bool:
     from api.kt10001 import fn_kt10001
     from utils import session
@@ -289,6 +327,7 @@ def _execute_sell(
 
     peak_pct = _profit_pct(avg, high)
     exit_pct = _profit_pct(avg, price)
+    metrics = _exit_metrics(avg, price, high, low_water)
     if reason == "breakeven":
         reason_text = (
             f"본절 하한 보호 발동 (고점 {peak_pct:+.2f}% -> 청산가 기준 {exit_pct:+.2f}%)"
@@ -308,6 +347,15 @@ def _execute_sell(
                 qty=qty,
                 stk_nm=stk_nm,
                 reason=f"트레일링 스탑: {reason_text}",
+                scores={
+                    "MFE": metrics["mfe_pct"],
+                    "MAE": metrics["mae_pct"],
+                    "Giveback": metrics["giveback_pct"],
+                    "Capture": metrics["capture_ratio"],
+                    "BreachSec": breach_elapsed_sec,
+                    "HystHolds": int(hysteresis_holds),
+                    "Reason": reason,
+                },
             )
             result = fn_kt10001(host, stk_cd, qty, fill_priority=True)
     except Exception as exc:
@@ -347,18 +395,44 @@ def _execute_sell(
     except Exception as exc:
         print(f"[trst] auto_stop.remove_stop 동기화 실패: {exc}", flush=True)
 
+    _append_exit_outcome(
+        {
+            "ts": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+            "code": stk_cd,
+            "name": stk_nm,
+            "reason": reason,
+            "qty": qty,
+            "entry_price": avg,
+            "exit_price": price,
+            "peak_price": high,
+            "low_water_price": low_water,
+            "mfe_pct": metrics["mfe_pct"],
+            "mae_pct": metrics["mae_pct"],
+            "exit_pct": metrics["exit_pct"],
+            "giveback_pct": metrics["giveback_pct"],
+            "capture_ratio": metrics["capture_ratio"],
+            "breach_elapsed_sec": breach_elapsed_sec,
+            "confirm_sec": confirm_sec,
+            "hysteresis_holds": int(hysteresis_holds),
+            "atr_pct": atr_pct,
+        }
+    )
+
     ord_no = result.get("ord_no", "-")
     send_message(
-        "\n".join(
-            [
-                "====================",
-                "[1] 트레일링 스탑 청산 및 보호 결과",
-                f"* 종목: {stk_nm} ({stk_cd})",
-                f"* 청산 사유: {reason_text}",
-                f"* 체결 수량: {qty:,}주 (시장가) / 주문번호: {ord_no}",
-                "> 요약: 수익권 종목 손실 전환 차단 및 감시 큐 동기화 완료",
-                "====================",
-            ]
+        format_trailing_exit_notice(
+            stk_nm=stk_nm,
+            stk_cd=stk_cd,
+            reason=reason,
+            qty=qty,
+            exit_price=price,
+            peak_price=high,
+            low_water=low_water,
+            metrics=metrics,
+            breach_elapsed_sec=breach_elapsed_sec,
+            hysteresis_holds=hysteresis_holds,
+            ord_no=str(ord_no),
+            reason_text=reason_text,
         )
     )
     from trading.safety_guard import record_trade_result
@@ -493,6 +567,210 @@ def stop_trailing_stop() -> str:
     _codes_cache = []
     print("[trst] 완전 종료", flush=True)
     return "트레일링 스탑 감시를 중지했습니다."
+
+
+def _finite(value: float) -> bool:
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def _exit_metrics(entry: float, exit_price: float, peak: float, low_water: float) -> dict:
+    """MFE/MAE/반납/포획률. 0 나누기·비정상 값은 0으로 방어."""
+    entry_f = float(entry or 0.0)
+    exit_f = float(exit_price or 0.0)
+    peak_f = float(peak or 0.0)
+    low_f = float(low_water or 0.0)
+    mfe = mae = exit_pct = 0.0
+    if entry_f > 0 and _finite(entry_f):
+        if _finite(peak_f):
+            mfe = round((peak_f - entry_f) / entry_f * 100.0, 2)
+        if low_f > 0 and _finite(low_f):
+            mae = round((low_f - entry_f) / entry_f * 100.0, 2)
+        if _finite(exit_f):
+            exit_pct = round((exit_f - entry_f) / entry_f * 100.0, 2)
+    giveback = round(max(0.0, mfe - exit_pct), 2)
+    capture = round(exit_pct / mfe, 4) if mfe > 0 else 0.0
+    return {
+        "mfe_pct": mfe,
+        "mae_pct": mae,
+        "exit_pct": exit_pct,
+        "giveback_pct": giveback,
+        "capture_ratio": capture,
+    }
+
+
+def format_trailing_exit_notice(
+    *,
+    stk_nm: str,
+    stk_cd: str,
+    reason: str,
+    qty: int,
+    exit_price: float,
+    peak_price: float,
+    low_water: float,
+    metrics: dict,
+    breach_elapsed_sec: float,
+    hysteresis_holds: int,
+    ord_no: str,
+    reason_text: str,
+) -> str:
+    capture_pct = round(float(metrics.get("capture_ratio") or 0.0) * 100.0, 1)
+    return "\n".join(
+        [
+            "====================",
+            f"[트레일링 청산] {stk_nm} ({stk_cd})",
+            "====================",
+            "[1] 체결 및 구간 성과",
+            (
+                f"* 사유: {reason} / 수량: {qty:,}주 / 체결가: {exit_price:,.0f}원 "
+                f"({metrics.get('exit_pct', 0):+.2f}%)"
+            ),
+            (
+                f"* 최고가(MFE): {peak_price:,.0f}원 ({metrics.get('mfe_pct', 0):+.2f}%) / "
+                f"최저가(MAE): {low_water:,.0f}원 ({metrics.get('mae_pct', 0):+.2f}%)"
+            ),
+            (
+                f"  - 고점 대비 반납: {metrics.get('giveback_pct', 0):.2f}%p / "
+                f"MFE 포획률: {capture_pct:.1f}%"
+            ),
+            (
+                f"  - 이탈 확인: {breach_elapsed_sec:.1f}초 경과 "
+                f"(약한 반등 유지 {int(hysteresis_holds)}회)"
+            ),
+            f"* 주문번호: {ord_no} / {reason_text}",
+            f"> 요약: {reason} 청산 완료, 수익 포획률 {capture_pct:.1f}% 기록.",
+            "====================",
+        ]
+    )
+
+
+def _outcome_log_enabled() -> bool:
+    try:
+        cfg = get_trailing_stop_settings()
+        return bool(cfg.get("outcome_log_enabled", True))
+    except Exception:
+        return True
+
+
+def _append_exit_outcome(row: dict) -> None:
+    if not _outcome_log_enabled():
+        return
+    try:
+        _OUTCOME_PATH.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(row, ensure_ascii=False)
+        with _outcome_lock:
+            with _OUTCOME_PATH.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+    except Exception as exc:
+        print(f"[trst] 청산 복기 로그 실패: {exc}", flush=True)
+
+
+def summarize_trailing_outcomes(days: int = 7) -> dict:
+    """최근 days일 trail/breakeven 청산 성과. 파일 없음·손상 줄은 건너뛴다."""
+    empty = {
+        "total": 0,
+        "by_reason": {},
+        "hysteresis_used_count": 0,
+    }
+    try:
+        span = max(0, int(days))
+    except (TypeError, ValueError):
+        span = 7
+    if not _OUTCOME_PATH.exists():
+        return empty
+    cutoff = time.time() - span * 86400
+    buckets: dict[str, list[dict]] = {}
+    hyst_used = 0
+    total = 0
+    try:
+        lines = _OUTCOME_PATH.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return empty
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        ts = str(row.get("ts") or "")
+        try:
+            when = datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S").timestamp()
+        except ValueError:
+            continue
+        if span and when < cutoff:
+            continue
+        reason = str(row.get("reason") or "trail")
+        buckets.setdefault(reason, []).append(row)
+        total += 1
+        try:
+            if int(row.get("hysteresis_holds") or 0) > 0:
+                hyst_used += 1
+        except (TypeError, ValueError):
+            pass
+
+    def _avg(rows: list[dict], key: str) -> float:
+        vals = []
+        for row in rows:
+            try:
+                vals.append(float(row.get(key) or 0.0))
+            except (TypeError, ValueError):
+                continue
+        return round(sum(vals) / len(vals), 4) if vals else 0.0
+
+    by_reason = {}
+    for reason, rows in buckets.items():
+        by_reason[reason] = {
+            "count": len(rows),
+            "avg_mfe_pct": _avg(rows, "mfe_pct"),
+            "avg_exit_pct": _avg(rows, "exit_pct"),
+            "avg_giveback_pct": _avg(rows, "giveback_pct"),
+            "avg_capture_ratio": _avg(rows, "capture_ratio"),
+            "avg_mae_pct": _avg(rows, "mae_pct"),
+            "hysteresis_used_count": sum(
+                1 for row in rows if int(row.get("hysteresis_holds") or 0) > 0
+            ),
+        }
+    return {"total": total, "by_reason": by_reason, "hysteresis_used_count": hyst_used}
+
+
+def format_trailing_outcomes_report(days: int = 7) -> str:
+    summary = summarize_trailing_outcomes(days)
+    lines = [
+        "====================",
+        f"[트레일링 복기 집계] 최근 {int(days)}일",
+        "====================",
+        "[1] 사유별 성과 비교",
+    ]
+    by_reason = summary.get("by_reason") or {}
+    if not by_reason:
+        lines.append("* 집계할 청산 기록이 없습니다.")
+    for reason in ("trail", "breakeven"):
+        row = by_reason.get(reason)
+        if not row:
+            continue
+        capture = round(float(row.get("avg_capture_ratio") or 0.0) * 100.0, 1)
+        lines.append(
+            f"* {reason}: {row['count']}건 / 평균 MFE {row['avg_mfe_pct']:+.1f}% / "
+            f"청산 {row['avg_exit_pct']:+.1f}% / 반납 {row['avg_giveback_pct']:.1f}%p / "
+            f"포획률 {capture:.1f}%"
+        )
+    lines.append(f"- 히스테리시스 유지 작동: {summary.get('hysteresis_used_count', 0)}건 (1틱 리셋 지연 방지)")
+    be = by_reason.get("breakeven") or {}
+    if be and float(be.get("avg_giveback_pct") or 0) >= 5.0:
+        lines.append(
+            f"> 요약: breakeven 청산 {be.get('count', 0)}건의 평균 반납이 "
+            f"{float(be.get('avg_giveback_pct') or 0):.1f}%p로 높음. 본절 보호폭 및 1차 익절 연동 검토 필요."
+        )
+    else:
+        lines.append("> 요약: 최근 청산의 사유별 포획률과 반납을 비교했습니다.")
+    lines.append("====================")
+    return "\n".join(lines)
 
 
 def is_running() -> bool:

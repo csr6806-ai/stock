@@ -463,6 +463,83 @@ def confirm_sec(cfg: dict | None = None) -> float:
     return float(_cfg(cfg).get("confirm_sec", 60))
 
 
+def recover_hysteresis_pct(cfg: dict | None = None) -> float:
+    try:
+        return max(0.0, float(_cfg(cfg).get("recover_hysteresis_pct", 0.4)))
+    except (TypeError, ValueError):
+        return 0.4
+
+
+def recover_grace_sec(cfg: dict | None = None) -> float:
+    try:
+        return max(0.0, float(_cfg(cfg).get("recover_grace_sec", 8)))
+    except (TypeError, ValueError):
+        return 8.0
+
+
+def step_breach_timer(
+    *,
+    price: float,
+    floor_price: float,
+    now: float,
+    breach_at: float,
+    recover_at: float,
+    confirm_sec: float,
+    hysteresis_pct: float = 0.4,
+    recover_grace_sec: float = 8.0,
+    in_open_guard: bool = False,
+    hysteresis_holds: int = 0,
+) -> tuple[bool, float, float, int]:
+    """이탈 확인 타이머. (triggered, next_breach_at, next_recover_at, next_hysteresis_holds).
+
+    약한 반등(하한 바로 위, 회복폭·유지시간 미달)은 타이머를 지우지 않는다.
+    hysteresis_pct=0 이고 recover_grace_sec=0 이면 하한 위로만 올라와도 즉시 리셋한다.
+    """
+    try:
+        price_f = float(price)
+        floor_f = float(floor_price)
+        now_f = float(now)
+        breach_f = float(breach_at or 0.0)
+        recover_f = float(recover_at or 0.0)
+        confirm_f = float(confirm_sec or 0.0)
+        hyst = max(0.0, float(hysteresis_pct))
+        grace = max(0.0, float(recover_grace_sec))
+        holds = max(0, int(hysteresis_holds or 0))
+    except (TypeError, ValueError):
+        return False, 0.0, 0.0, 0
+
+    if in_open_guard:
+        return False, 0.0, 0.0, 0
+    if (
+        not math.isfinite(price_f)
+        or not math.isfinite(floor_f)
+        or price_f <= 0
+        or floor_f <= 0
+    ):
+        return False, 0.0, 0.0, 0
+
+    if price_f <= floor_f:
+        next_breach = breach_f if breach_f > 0 else now_f
+        elapsed = now_f - next_breach
+        triggered = confirm_f <= 0 or elapsed >= confirm_f
+        return triggered, next_breach, 0.0, holds
+
+    if breach_f <= 0:
+        return False, 0.0, 0.0, 0
+
+    if hyst <= 0 and grace <= 0:
+        return False, 0.0, 0.0, 0
+
+    recover_price = floor_f * (1.0 + hyst / 100.0)
+    if price_f >= recover_price:
+        return False, 0.0, 0.0, 0
+
+    next_recover = recover_f if recover_f > 0 else now_f
+    if grace > 0 and (now_f - next_recover) >= grace:
+        return False, 0.0, 0.0, 0
+    return False, breach_f, next_recover, holds + 1
+
+
 def tp_confirm_sec(cfg: dict | None = None) -> float:
     """A12: 익절선(tp1/tp2) 터치 유지 확인 초. 0이면 즉시."""
     try:
