@@ -278,6 +278,35 @@ def _cash_balance(result: dict, deposit: dict | None) -> int:
     return abs_int(d2) if d2 else abs_int(entr)
 
 
+def _strategy_badge(code: str, meta_map: dict) -> tuple[str, str]:
+    """보유 종목의 전략 배지와 집계용 전략명. 메타가 없으면 미지정."""
+    from utils.formatters import normalize_stk_cd
+
+    norm = normalize_stk_cd(code)
+    meta = None
+    if isinstance(meta_map, dict):
+        for key in (norm, str(code or ""), f"A{norm}" if norm else ""):
+            if key and isinstance(meta_map.get(key), dict):
+                meta = meta_map.get(key)
+                break
+    if not isinstance(meta, dict):
+        return "[전략: 미지정]", "미지정"
+    name = str(meta.get("strategy_name") or meta.get("label") or meta.get("strategy_key") or "").strip()
+    if name in ("", "default", "미지정"):
+        return "[전략: 미지정]", "미지정"
+    if name not in ("단타", "스윙", "역매공파"):
+        name = "미지정"
+        return "[전략: 미지정]", name
+    seq_raw = meta.get("primary_cond_seq")
+    seq = "" if seq_raw is None else str(seq_raw).strip()
+    if not seq:
+        matched = meta.get("matched_cond_seqs") or []
+        if isinstance(matched, (list, tuple)) and matched and matched[0] is not None:
+            seq = str(matched[0]).strip()
+    badge = f"[전략: {name} #{seq}]" if seq else f"[전략: {name}]"
+    return badge, name
+
+
 def build_report_message(
     result: dict, host_url: str, *, deposit: dict | None = None
 ) -> str:
@@ -300,6 +329,17 @@ def build_report_message(
                 f"* 참고: 비중 = 종목평가 ÷ 전체자산(주식 {int(round(stock_total)):,} + 현금 {cash:,})"
                 f" · 현금잔고 비중 {cash / account_total * 100:.1f}%"
             )
+        try:
+            from trading.condition_strategy import load_position_strategy_meta
+
+            meta_map = load_position_strategy_meta()
+        except Exception:
+            meta_map = {}
+        if not isinstance(meta_map, dict):
+            meta_map = {}
+        strategy_order = ("단타", "스윙", "역매공파", "미지정")
+        strategy_count = {name: 0 for name in strategy_order}
+        strategy_value = {name: 0.0 for name in strategy_order}
         for idx, (item, value) in enumerate(ranked, 1):
             stk_nm = pick_field(item, "stk_nm") or "-"
             stk_cd = pick_field(item, "stk_cd")
@@ -315,10 +355,26 @@ def build_report_message(
                 weight = f" [비중: {value / stock_total * 100:.2f}%]"
             else:
                 weight = ""
-            info.append(f"{idx}. {stk_nm} ({stk_cd}){weight}")
+            try:
+                badge, strategy_name = _strategy_badge(stk_cd, meta_map)
+            except Exception:
+                badge, strategy_name = "[전략: 미지정]", "미지정"
+            strategy_count[strategy_name] = strategy_count.get(strategy_name, 0) + 1
+            strategy_value[strategy_name] = strategy_value.get(strategy_name, 0.0) + float(value or 0)
+            info.append(f"{idx}. {stk_nm} ({stk_cd}){weight} {badge}")
             info.append(f" - 보유 수량: {qty}주 / 매입가: {avg}원" if avg != "-" else f" - 보유 수량: {qty}주")
             evlt_part = f" / 평가 {_format_number(evlt)}원" if evlt else ""
             info.append(f" - 현재가: {cur}원 / 손익: {pl}원 / 수익률: {rt}%{evlt_part}")
+        base = account_total if account_total > 0 else stock_total
+        bits = []
+        for name in strategy_order:
+            count = int(strategy_count.get(name) or 0)
+            if count <= 0:
+                continue
+            pct = (strategy_value.get(name, 0.0) / base * 100.0) if base > 0 else 0.0
+            bits.append(f"{name} {count}종목({pct:.1f}%)")
+        if bits:
+            info.append("> 전략별 보유: " + " / ".join(bits))
 
     info.extend(_format_unsettled_section(host_url))
     return "\n".join(info)

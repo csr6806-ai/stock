@@ -32,7 +32,8 @@ class HoldingsWeightTest(unittest.TestCase):
         self.assertIn(f"2. 한국가스공사 (A036460) [계좌비중: {1116747 / total * 100:.2f}%]", text)
         self.assertIn(f"3. 삼성에스디에스 (A018260) [계좌비중: {594352 / total * 100:.2f}%]", text)
         self.assertIn(f"4. 포스코퓨처엠 (A003670) [계좌비중: {170038 / total * 100:.2f}%]", text)
-        self.assertIn("4. 포스코퓨처엠 (A003670) [계좌비중: 4.09%]\n - 보유 수량: 1주 / 매입가: 177,900원", text)
+        self.assertIn("4. 포스코퓨처엠 (A003670) [계좌비중: 4.09%]", text)
+        self.assertIn(" - 보유 수량: 1주 / 매입가: 177,900원", text)
 
     def test_weight_includes_cash(self) -> None:
         with (
