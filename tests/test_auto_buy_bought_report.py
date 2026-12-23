@@ -46,30 +46,35 @@ def _held(code: str = "207940", name: str = "삼성바이오로직스", step: in
 class BoughtTodayReportTest(unittest.TestCase):
     def test_same_day_fill_is_not_skip_or_unordered(self) -> None:
         text = "\n".join(_rank_lines(_held()))
-        self.assertIn("[당일매수]", text)
-        self.assertIn("당일 1차 매수 완료", text)
-        self.assertIn("* 당일 매수: 1차 완료", text)
+        self.assertIn("[금일 1차 매수 · 추가 미주문]", text)
+        self.assertIn("금일 1차 매수 완료, 이번 실행 추가 주문 없음", text)
+        self.assertIn("* 금일 결과: 1차 매수 완료 · 이번 실행 추가 주문 없음", text)
+        self.assertIn("다음 회차는 다음 거래일", text)
         self.assertIn("보유 1주", text)
         self.assertNotIn("[SKIP]", text)
-        self.assertNotIn("미주문", text)
+        self.assertNotIn("[당일매수]", text)
+        self.assertNotIn("* 미주문:", text)
         self.assertNotIn("2차 추가 매수", text)
 
     def test_real_skip_still_says_unordered(self) -> None:
         c = BuyCandidate(1, "285130", "SK케미칼", 69, 72, 100.0, 50_000, chart_score=70)
         c.skip = "진입 필터 차단 — 장 초반 10:30 전 당일 진입 5/5종목"
         text = "\n".join(_rank_lines(c))
-        self.assertIn("[SKIP]", text)
-        self.assertIn("* 미주문:", text)
+        self.assertIn("[미주문]", text)
+        self.assertIn("* 미주문: 이번 실행 주문 없음", text)
+        self.assertIn("진입 필터 차단", text)
         self.assertNotIn("[당일매수]", text)
+        self.assertNotIn("금일 1차 매수", text)
 
     def test_pending_fill_is_waiting_not_skip(self) -> None:
         c = _held()
         c.skip = "분할 주문 체결 대기 중 (체결 확인 후 다음 회차 진행)"
         text = "\n".join(_rank_lines(c))
-        self.assertIn("[대기]", text)
-        self.assertIn("* 주문 상태:", text)
+        self.assertIn("[주문 접수 · 체결 대기]", text)
+        self.assertIn("* 주문 상태: 접수됨 · 아직 체결 확인 전", text)
         self.assertNotIn("[SKIP]", text)
-        self.assertNotIn("미주문", text)
+        self.assertNotIn("[미주문]", text)
+        self.assertNotIn("* 미주문:", text)
 
     def test_skip_summary_excludes_same_day_buys(self) -> None:
         held = _held()
@@ -93,11 +98,11 @@ class BoughtTodayReportTest(unittest.TestCase):
             "utils.account.get_trading_mode_label", return_value="모의투자"
         ), mock.patch("trading.total_score.weights_text", return_value="차트50 수급50"):
             text = format_report(result)
-        self.assertIn("당일 매수 유지", text)
-        self.assertIn("당일 매수 완료 1", text)
-        self.assertIn("[당일매수]", text)
+        self.assertIn("오늘 산 종목은 추가 주문 없음", text)
+        self.assertIn("금일 매수 후 추가 미주문 1", text)
+        self.assertIn("[금일 1차 매수 · 추가 미주문]", text)
         self.assertNotIn("[SKIP]", text)
-        self.assertNotIn("SKIP 요약", text)
+        self.assertNotIn("미주문 요약", text)
 
     def test_mark_filled_today_overrides_entry_filter_skip(self) -> None:
         c = BuyCandidate(1, "285130", "SK케미칼", 69, 72, 100.0, 50_000)
@@ -111,9 +116,18 @@ class BoughtTodayReportTest(unittest.TestCase):
         self.assertTrue(already_bought_today(c))
         self.assertEqual(c.step, 1)
         text = "\n".join(_rank_lines(c))
-        self.assertIn("[당일매수]", text)
-        self.assertNotIn("미주문", text)
+        self.assertIn("[금일 1차 매수 · 추가 미주문]", text)
+        self.assertNotIn("* 미주문:", text)
         self.assertNotIn("진입 필터 차단", text)
+
+    def test_high_score_morning_buy_says_afternoon_is_next(self) -> None:
+        c = _held()
+        c.score = 71
+        c.skip = "오전 분할 매수 완료 — 총점 70점 초과는 오후 1회 추가"
+        text = "\n".join(_rank_lines(c))
+        self.assertIn("[금일 1차 매수 · 추가 미주문]", text)
+        self.assertIn("다음 회차는 오늘 오후", text)
+        self.assertNotIn("다음 회차는 다음 거래일", text)
 
 
 if __name__ == "__main__":

@@ -2255,7 +2255,7 @@ def format_sizing_cap_summary(
         name = str(getattr(c, "name", "") or "")
         rank = getattr(c, "rank", "")
         label = f"{name}({code})" if name else code
-        lines.append(f"- {rank}위 {label}: 미주문")
+        lines.append(f"- {rank}위 {label}: 이번 실행 주문 없음")
         path = " → ".join(
             f"{step.get('title')} {int(step.get('amount') or 0):,}원" for step in steps
         )
@@ -2854,28 +2854,42 @@ def _cond_source_text(c: BuyCandidate) -> str:
     return base
 
 
+def _bought_step(c: BuyCandidate) -> int:
+    return max(1, int(c.step or 1))
+
+
+def _next_split_note(c: BuyCandidate) -> str:
+    if "오후 1회" in str(c.skip or ""):
+        return "다음 회차는 오늘 오후"
+    return "다음 회차는 다음 거래일"
+
+
 def _rank_tag(c: BuyCandidate) -> str:
     if c.error:
-        return "[ERR]"
+        return "[주문 실패]"
     if c.ordered:
-        return f"[{c.rank}]"
+        return f"[{c.rank} · 이번 주문]"
     if already_bought_today(c):
-        return "[당일매수]"
+        return f"[금일 {_bought_step(c)}차 매수 · 추가 미주문]"
     if pending_buy_wait(c):
-        return "[대기]"
+        return "[주문 접수 · 체결 대기]"
     if c.maxed:
-        return "[완료]"
-    return "[SKIP]"
+        return "[분할 한도 완료 · 추가 매수 없음]"
+    return "[미주문]"
 
 
 def _report_action(c: BuyCandidate) -> str:
     """리포트 제목의 이번 동작. 이미 산 회차는 다음 차수 매수처럼 쓰지 않는다."""
-    if already_bought_today(c) and c.step:
-        return f"당일 {c.step}차 매수 완료"
+    if already_bought_today(c):
+        return f"금일 {_bought_step(c)}차 매수 완료, 이번 실행 추가 주문 없음"
     if pending_buy_wait(c):
-        return "매수 주문 체결 대기"
+        return "매수 주문은 접수됐고 체결 확인 전"
     if c.maxed:
-        return "매수 한도 완료"
+        return "분할 매수 한도 완료, 추가 매수 없음"
+    if c.error:
+        return "주문 실패"
+    if c.skip:
+        return f"{c.label} · 이번 실행 주문 없음"
     return c.label
 
 
@@ -2989,7 +3003,7 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
             lines.append(f"* 비고: {c.note}")
         return lines
     if already_bought_today(c):
-        step = max(1, int(c.step or 1))
+        step = _bought_step(c)
         lines = [
             SEP,
             head,
@@ -2997,7 +3011,10 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
             f"* 상태: {badge(step)} · 타겟 예산 {c.target_budget:,}원",
             *_holding_lines(c),
             f"* 점수: {_score_formula(c)}",
-            f"* 당일 매수: {step}차 완료 — 이번 실행 추가 주문 없음 · 다음 회차는 다음 거래일",
+            (
+                f"* 금일 결과: {step}차 매수 완료 · 이번 실행 추가 주문 없음 · "
+                f"{_next_split_note(c)}"
+            ),
         ]
         cap_line = _cond_cap_report_line(c)
         if cap_line:
@@ -3011,7 +3028,7 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
             *( [f"* 상태: {badge(c.step)} · 타겟 예산 {c.target_budget:,}원"] if c.step else [] ),
             *_holding_lines(c),
             f"* 점수: {_score_formula(c)}",
-            f"* 주문 상태: {c.skip}",
+            f"* 주문 상태: 접수됨 · 아직 체결 확인 전 — {c.skip}",
         ]
         cap_line = _cond_cap_report_line(c)
         if cap_line:
@@ -3030,7 +3047,7 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
             head,
             *src_line,
             f"* 상태: {badge(c.step or cap, max_step=cap)} (MAX 비중 도달)",
-            f"* 사유: {reason}",
+            f"* 이번 실행: 추가 매수 없음 — {reason}",
             *_holding_lines(c),
             f"* 점수: {_score_formula(c)}",
         ]
@@ -3043,7 +3060,7 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
             *progress,
             *_holding_lines(c),
             f"* 점수: {_score_formula(c)}",
-            f"* 오류: {c.error}",
+            f"* 이번 실행: 주문 실패 — {c.error}",
         ]
     if c.weight_locked and c.adding:
         head = head.replace(c.label, "추매 차단 (비중 한도)")
@@ -3054,7 +3071,7 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
         *progress,
         *_holding_lines(c),
         f"* 점수: {_score_formula(c)}",
-        f"* 미주문: {c.skip or '미주문'}",
+        f"* 미주문: 이번 실행 주문 없음 — {c.skip or '사유 없음'}",
         *format_buy_amount_reason(c),
     ]
     cap_line = _cond_cap_report_line(c)
@@ -3093,9 +3110,9 @@ def format_report(result: AutoBuyResult) -> str:
     elif failed:
         title = "자동 매수 주문 실패 (Auto Buy)"
     elif bought_today:
-        title = "자동 매수 없음 · 당일 매수 유지 (Auto Buy)"
+        title = "자동 매수 없음 · 오늘 산 종목은 추가 주문 없음 (Auto Buy)"
     elif pending_buys:
-        title = "자동 매수 체결 대기 (Auto Buy)"
+        title = "자동 매수 주문 접수 · 체결 확인 전 (Auto Buy)"
     else:
         title = "자동 매수 없음 (Auto Buy)"
     spent = result.spent
@@ -3142,15 +3159,15 @@ def format_report(result: AutoBuyResult) -> str:
     if failed:
         target += f" / 실패 {len(failed)}"
     if bought_today:
-        target += f" · 당일 매수 완료 {len(bought_today)}"
+        target += f" · 금일 매수 후 추가 미주문 {len(bought_today)}"
     if pending_buys:
-        target += f" · 체결 대기 {len(pending_buys)}"
+        target += f" · 주문 접수 후 체결 대기 {len(pending_buys)}"
     lines.append(target)
     skip_summary = summarize_skips(result.ranked)
     if skip_summary:
-        lines.append(f"* SKIP 요약: {skip_summary}")
+        lines.append(f"* 미주문 요약: {skip_summary}")
     if bought_today and not ordered:
-        lines.append("> 오늘 이미 산 종목은 다음 거래일에 다음 회차를 진행합니다.")
+        lines.append("> 오늘 이미 산 종목은 이번 실행에서 추가 주문하지 않았습니다. 다음 회차는 종목별 금일 결과에 있습니다.")
     if result.gemini_gate_summary:
         lines.append(f"* AI 매수 게이트: {result.gemini_gate_summary}")
     if result.tranche_gate_summary:
