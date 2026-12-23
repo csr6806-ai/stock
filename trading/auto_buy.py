@@ -784,6 +784,41 @@ _CAP_PLAIN = {
     "TRANCHE_1_3": "분할 매수 1회분",
 }
 
+_CAP_REASON_KO = {
+    "ROOM_20PCT": "1종목 최대 비중(20%) 한도",
+    "TRANCHE_1_3": "분할 매수(1차 비중) 배정",
+    "PORTFOLIO_RISK": "포트폴리오 위험 한도",
+    "1R_CAP": "1회 손실 허용(1R) 한도",
+    "GEMINI_SCALE": "AI(Gemini) 경계 판정 배정",
+    "WARMUP_SCALE": "초기 워밍업 비중 축소",
+    "COMBINED_SCALE": "복합 감액",
+    "DAILY_BUY_CAP": "일일 총 매수 한도",
+    "MIN_ORDER": "최소 주문 금액 미달",
+}
+
+
+def _cap_reason_to_ko(tag: str) -> str:
+    """약어 체인 ROOM_20PCT>1R_CAP 을 쉬운 한글 체인으로 바꾼다."""
+    raw = str(tag or "").strip()
+    if not raw:
+        return ""
+    parts = []
+    for piece in raw.split(">"):
+        item = piece.strip()
+        if not item:
+            continue
+        if item in _CAP_REASON_KO:
+            parts.append(_CAP_REASON_KO[item])
+        elif item.startswith("COND_CAP_"):
+            parts.append("전략별 누적 상한")
+        elif item.startswith("ADV_CAP_"):
+            parts.append("거래대금(ADV) 한도")
+        elif item.startswith("GROUP_CAP_"):
+            parts.append("그룹 누적 한도")
+        else:
+            parts.append(item)
+    return " -> ".join(parts)
+
 
 def _plain_cap_tag(tag: str) -> str:
     raw = str(tag or "").strip()
@@ -2224,7 +2259,7 @@ def _buy_from_total(
     )
     result.risk_sizing_report = format_risk_sizing_report(result.ranked, fitted, cfg)
     result.vi_guard_report = format_vi_guard_report(result.ranked)
-    result.compound_soften_summary = format_compound_soften_summary(result.ranked)
+    result.compound_soften_summary = format_compound_soften_summary(result.ranked, cfg=cfg)
     result.sizing_cap_summary = format_sizing_cap_summary(
         result.ranked, result.budget, portfolio
     )
@@ -2646,11 +2681,11 @@ def format_tiered_soften_report(candidates: list[BuyCandidate], cfg: dict | None
     return "\n".join(lines)
 
 
-def format_compound_soften_summary(candidates: list[BuyCandidate]) -> str:
+def format_compound_soften_summary(candidates: list[BuyCandidate], cfg: dict | None = None) -> str:
     """복합감액·고확신 재배분 텔레그램 요약 (이모지 없음)."""
     from trading.report_format import SEP
 
-    tiered = format_tiered_soften_report(candidates)
+    tiered = format_tiered_soften_report(candidates, cfg=cfg)
     soft_n = sum(1 for c in candidates if c.soften_reasons and not c.ordered)
     compound_skips = [
         c for c in candidates
@@ -2662,7 +2697,9 @@ def format_compound_soften_summary(candidates: list[BuyCandidate]) -> str:
     by_pair: dict[str, int] = {}
     for c in compound_skips:
         if "복합감액" in (c.skip or ""):
-            key = "+".join(list(dict.fromkeys(c.soften_reasons or []))[:2]) or "복합"
+            key = "+".join(
+                soften_reason_label(tag) for tag in list(dict.fromkeys(c.soften_reasons or []))[:2]
+            ) or "복합"
             by_pair[key] = by_pair.get(key, 0) + 1
     pair_bits = ", ".join(f"{k} {n}" for k, n in list(by_pair.items())[:4])
     boost_amt = 0
@@ -2984,6 +3021,172 @@ def _holding_lines(c: BuyCandidate) -> list[str]:
     return lines
 
 
+def _candidate_steps(c: BuyCandidate) -> list[dict]:
+    steps = getattr(c, "sizing_steps", None)
+    if not steps:
+        steps = getattr(c, "size_steps", None)
+    return list(steps or [])
+
+
+def _step_amount(step: dict) -> int:
+    try:
+        return max(0, int(step.get("amount") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def format_size_story_lines(c: BuyCandidate) -> list[str]:
+    """최종 매수금액이 정해진 흐름과 가장 큰 제한을 쉬운 한글로 돌려준다."""
+    try:
+        steps = _candidate_steps(c)
+        lines = ["* 금액 계산 흐름"]
+        if steps:
+            bits = []
+            for step in steps:
+                title = str(step.get("title") or "단계")
+                bits.append(f"{title} {_step_amount(step):,}원")
+            lines.append("* " + " -> ".join(bits))
+        else:
+            amount = int(getattr(c, "requested_alloc", 0) or getattr(c, "alloc", 0) or getattr(c, "amount", 0) or 0)
+            if amount <= 0:
+                qty = int(getattr(c, "qty", 0) or 0)
+                price = int(getattr(c, "price", 0) or getattr(c, "unit", 0) or 0)
+                amount = max(0, qty * price)
+            reason = _cap_reason_to_ko(str(getattr(c, "cap_reason", "") or ""))
+            lines.append(f"* 기본 배정 {amount:,}원" + (f" -> {reason}" if reason else ""))
+        qty = int(getattr(c, "qty", 0) or 0)
+        unit = int(getattr(c, "unit", 0) or getattr(c, "order_price", 0) or getattr(c, "price", 0) or 0)
+        final_amt = int(getattr(c, "amount", 0) or 0)
+        if final_amt <= 0 and qty > 0 and unit > 0:
+            final_amt = qty * unit
+        if qty > 0 and unit > 0:
+            lines.append(f"* 최종 주문: {final_amt:,}원 ({qty:,}주 x {unit:,}원)")
+        elif qty <= 0:
+            skip = str(getattr(c, "skip", "") or "")
+            if "최소주문" in skip or "최소 주문" in skip:
+                lines.append("* 제외 사유: 최소 주문 금액 미달로 제외")
+            elif "누적비중" in skip or "복합감액" in skip:
+                lines.append("* 제외 사유: 복합 감액 하한 미달로 제외")
+            elif skip:
+                lines.append(f"* 제외 사유: {skip}")
+        biggest = None
+        prev = None
+        for step in steps:
+            amt = _step_amount(step)
+            if prev is not None and amt < prev:
+                drop = prev - amt
+                if biggest is None or drop > biggest[0]:
+                    biggest = (drop, str(step.get("title") or "제한"))
+            prev = amt
+        if biggest:
+            lines.append(f"  - 가장 큰 제한: {biggest[1]} (-{biggest[0]:,}원 감소)")
+        room = getattr(c, "cond_room_krw", None)
+        cap = getattr(c, "cond_max_amount_krw", None)
+        reason = str(getattr(c, "cap_reason", "") or "")
+        if room is not None and cap is not None:
+            try:
+                room_i = int(room)
+            except (TypeError, ValueError):
+                room_i = 0
+            if "COND_CAP_" in reason:
+                lines.append(f"  - 전략 한도 여유: {room_i:,}원 (전략 상한이 금액을 줄임)")
+            else:
+                lines.append(f"  - 전략 한도 여유: {room_i:,}원 (전략 상한 때문이 아님)")
+        return lines
+    except Exception:
+        return ["* 금액 계산 흐름", "* 금액 산정 설명을 만들지 못했습니다"]
+
+
+def format_soften_detail_lines(c: BuyCandidate, cfg: dict | None = None) -> list[str]:
+    """복합 감액의 개별 배율과 최종 min() 산출을 쉬운 한글로 돌려준다."""
+    try:
+        if cfg is None:
+            try:
+                from utils.settings import get_auto_buy_settings
+
+                cfg = get_auto_buy_settings()
+            except Exception:
+                cfg = {}
+        cfg = cfg or {}
+        factors = getattr(c, "scale_factors", None) or getattr(c, "soften_factors", None) or {}
+        if not isinstance(factors, dict):
+            factors = {}
+        combined = _strongest_soften_scale(factors) if factors else 1.0
+        if not factors or combined >= 1.0:
+            return ["* 복합감액: 해당 없음 (감액 없이 100% 배정)"]
+        tiered = _tiered_soften_enabled(cfg)
+        mode = "세분화(0.75/0.50/0.25) 활성" if tiered else "기본(0.50) 모드"
+        lines = [f"* 복합 감액 산출 근거 ({mode})"]
+        orthogonal = _orthogonal_soften_flags(cfg)
+        excluded = _soften_count_exclude_tags(cfg)
+        scales: list[float] = []
+        details = list(getattr(c, "soften_details", None) or [])
+        for tag, raw in factors.items():
+            try:
+                scale = float(raw)
+            except (TypeError, ValueError):
+                continue
+            scales.append(scale)
+            label = soften_reason_label(str(tag))
+            extra = ""
+            if str(tag) == ENTRY_SOFT_TAG or _is_entry_soft_family(str(tag)):
+                shown = [soften_reason_label(item) for item in _entry_soft_detail_tags(details)]
+                if shown:
+                    extra = f" ({', '.join(shown)} · 여러 개 걸려도 1건으로 묶어 계산)"
+                else:
+                    extra = " (여러 개 걸려도 1건으로 묶어 계산)"
+            flags = []
+            if str(tag) in orthogonal:
+                flags.append("[직교 분리: 횟수 제외]")
+            elif str(tag) in excluded:
+                flags.append("[횟수 제외]")
+            grade = ""
+            if str(tag) == "GEMINI_BORDER":
+                grade = soften_grade_label(_grade_token(details, ("GEMINI_",)) or "")
+            elif str(tag) == "STALE_SIGNAL":
+                age = _detail_value(details, "STALE_AGE_SEC:")
+                grade = soften_grade_label(_grade_token(details, ("STALE_",)) or "")
+                if age:
+                    grade = f"{grade} · 신호 경과 {age}초" if grade else f"신호 경과 {age}초"
+            elif str(tag) == "SECTOR_CROWD":
+                grade = soften_grade_label(_grade_token(details, ("CROWD_",)) or "")
+            flag_bit = (" " + " ".join(flags)) if flags else ""
+            grade_bit = f" · {grade}" if grade else ""
+            lines.append(f"* {label}: {scale:g}배{extra}{flag_bit}{grade_bit}")
+        if scales:
+            expr = ", ".join(f"{s:g}" for s in scales)
+            pct = int(round(combined * 100))
+            lines.append(
+                f"> 최종 배율: 배율을 서로 곱하지 않고 가장 강한(작은) 배율 1개만 적용 -> min({expr}) = {combined:g}배 ({pct}%만 배정)"
+            )
+        allowed, _combined, code = evaluate_compound_soften(c, cfg)
+        try:
+            min_combined = float(cfg.get("min_combined_scale", DEFAULT_MIN_COMBINED_SCALE))
+        except (TypeError, ValueError):
+            min_combined = DEFAULT_MIN_COMBINED_SCALE
+        _, counted = _bucket_soften_reasons(
+            list(getattr(c, "soften_reasons", None) or []),
+            orthogonal | excluded,
+        )
+        if code == "SOFTEN_OVERRIDE_HIGH_SCORE":
+            lines.append(f"* 판정: 고확신(72점+) 예외 통과 · 적용 플래그 {len(counted)}개")
+        elif not allowed and code == "MIN_COMBINED_SCALE":
+            lines.append(f"* 판정: 하한({min_combined:.2f}배) 미달로 제외")
+        elif not allowed:
+            lines.append(f"* 판정: 적용 플래그 {len(counted)}개로 제외")
+        else:
+            lines.append(f"* 판정: 적용 플래그 {len(counted)}개 / 하한({min_combined:.2f}배) 이상 통과")
+        return lines
+    except Exception:
+        return ["* 복합감액: 산출 근거를 만들지 못했습니다"]
+
+
+def _buy_explain_lines(c: BuyCandidate, cfg: dict | None = None) -> list[str]:
+    lines = format_size_story_lines(c)
+    lines.extend(format_soften_detail_lines(c, cfg))
+    return lines
+
+
 def _cond_cap_report_line(c: BuyCandidate) -> str:
     """전략 설정상한 vs 실효 구속 1줄. 해당 없으면 빈 문자열."""
     from trading.condition_strategy import format_manwon
@@ -2998,7 +3201,7 @@ def _cond_cap_report_line(c: BuyCandidate) -> str:
     if room is not None:
         bits.append(f"잔여한도 {format_manwon(room)}")
     if reason:
-        bits.append(f"구속: {reason}")
+        bits.append(f"구속: {_cap_reason_to_ko(reason) or reason}")
         if "ROOM_20PCT" in reason and cap is not None:
             bits.append("계좌 비중 한도가 전략 설정상한보다 먼저 구속될 수 있음")
     return f"* 전략상한[{key}]: {' / '.join(bits)}"
@@ -3066,6 +3269,7 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
         cap_line = _cond_cap_report_line(c)
         if cap_line:
             lines.append(cap_line)
+        lines.extend(_buy_explain_lines(c))
         if c.note:
             lines.append(f"* 비고: {c.note}")
         return lines
@@ -3086,6 +3290,7 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
         cap_line = _cond_cap_report_line(c)
         if cap_line:
             lines.append(cap_line)
+        lines.extend(_buy_explain_lines(c))
         return lines
     if pending_buy_wait(c):
         lines = [
@@ -3100,6 +3305,7 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
         cap_line = _cond_cap_report_line(c)
         if cap_line:
             lines.append(cap_line)
+        lines.extend(_buy_explain_lines(c))
         return lines
     if c.maxed:
         cap = max(1, int(c.buy_step_cap or MAX_STEP))
@@ -3144,6 +3350,7 @@ def _rank_lines(c: BuyCandidate) -> list[str]:
     cap_line = _cond_cap_report_line(c)
     if cap_line:
         lines.append(cap_line)
+    lines.extend(_buy_explain_lines(c))
     if c.note and "손익비" in c.note:
         lines.append(c.note)
     return lines
