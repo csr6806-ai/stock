@@ -31,7 +31,8 @@
     "drawdown_pct": 3.5,
     "min_profit_pct": 5.0,
     "enforce_breakeven": true,
-    "sell_retry_backoff_sec": 10
+    "sell_retry_backoff_sec": 10,
+    "outcome_log_enabled": true
   },
   "buy_time": {
     "timeout_sec": 20,
@@ -501,6 +502,8 @@
     "trail_min_pct": 2.0,
     "trail_max_pct": 6.0,
     "confirm_sec": 60,
+    "recover_hysteresis_pct": 0.4,
+    "recover_grace_sec": 8,
     "tp_confirm_sec": 15,
     "open_guard_until": "09:10",
     "pre_tp1_protect_enabled": true,

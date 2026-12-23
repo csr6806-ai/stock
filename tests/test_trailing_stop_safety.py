@@ -253,7 +253,7 @@ class TrailingStopSellRetryTest(unittest.TestCase):
         self.assertNotIn("005930", trst._positions)
         rem.assert_called_once_with("005930")
         text = msg.call_args[0][0]
-        self.assertIn("[1] 트레일링 스탑 청산 및 보호 결과", text)
+        self.assertIn("[트레일링 청산]", text)
         self.assertIn("본절 하한 보호 발동", text)
         self.assertNotRegex(text, r"[\U0001F300-\U0001FAFF]")
 

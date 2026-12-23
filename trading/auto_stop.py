@@ -70,6 +70,8 @@ class StopEntry:
     pre_tp1_armed: bool = False  # Pre-TP1 방어 손절 상향 발동 여부
     atr_pct: float = 0.0
     breach_at: float = 0.0  # 손절가 첫 이탈 시각 (확인 대기)
+    recover_at: float = 0.0  # 약한 반등 유지 시작 시각
+    hysteresis_holds: int = 0  # 약한 반등으로 타이머를 보존한 횟수
     tp_breach_at: float = 0.0  # A12: tp1/tp2 첫 터치 시각 (confirm 대기)
     source: str = ""  # auto_buy · telegram · jggs · sync 등
 
@@ -119,6 +121,8 @@ def _apply_plan(entry: StopEntry, plan: exit_policy.ExitPlan) -> None:
     entry.initial_stop = plan.stop
     entry.pre_tp1_armed = False
     entry.breach_at = 0.0
+    entry.recover_at = 0.0
+    entry.hysteresis_holds = 0
     entry.tp_breach_at = 0.0
 
 
@@ -403,18 +407,42 @@ def decide(entry: StopEntry, price: int, held_qty: int, now: float, opening: boo
 
         ratchet = align_krx_price(int(floor))
         entry.stop_price = max(entry.stop_price, ratchet)
+    hyst = exit_policy.recover_hysteresis_pct(cfg)
+    grace = exit_policy.recover_grace_sec(cfg)
+    need = exit_policy.confirm_sec(cfg)
     if price <= entry.stop_price:
         entry.tp_breach_at = 0.0
-        if opening:
-            entry.breach_at = 0.0
-            return None
-        if not entry.breach_at:
-            entry.breach_at = now
-            return None
-        if now - entry.breach_at < exit_policy.confirm_sec(cfg):
+        triggered, entry.breach_at, entry.recover_at, entry.hysteresis_holds = (
+            exit_policy.step_breach_timer(
+                price=float(price),
+                floor_price=float(entry.stop_price),
+                now=now,
+                breach_at=entry.breach_at,
+                recover_at=entry.recover_at,
+                confirm_sec=need,
+                hysteresis_pct=hyst,
+                recover_grace_sec=grace,
+                in_open_guard=opening,
+                hysteresis_holds=entry.hysteresis_holds,
+            )
+        )
+        if not triggered:
             return None
         return ("trail" if entry.stage >= 1 else "stop"), qty
-    entry.breach_at = 0.0
+    _triggered, entry.breach_at, entry.recover_at, entry.hysteresis_holds = (
+        exit_policy.step_breach_timer(
+            price=float(price),
+            floor_price=float(entry.stop_price),
+            now=now,
+            breach_at=entry.breach_at,
+            recover_at=entry.recover_at,
+            confirm_sec=need,
+            hysteresis_pct=hyst,
+            recover_grace_sec=grace,
+            in_open_guard=opening,
+            hysteresis_holds=entry.hysteresis_holds,
+        )
+    )
     third = max(1, (entry.base_qty or qty) // 3)
     if entry.stage == 0 and entry.tp1 and price >= entry.tp1:
         if not _tp_ready(entry, now, cfg):
