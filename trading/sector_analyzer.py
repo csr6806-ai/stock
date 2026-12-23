@@ -13,15 +13,15 @@ Rule Matrix (calculate_sector_score / buy_fit)
 
 from __future__ import annotations
 
+import json
+import math
 import re
 import threading
+import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
-
-from utils.file_io import load_json
 
 from api.ka10051 import fn_ka10051
 from api.ka20006 import INDS_KOSDAQ, INDS_KOSPI, fetch_index_daily
@@ -83,6 +83,11 @@ _SECTOR_CODE = re.compile(r"\d{3}")
 _TR_MARKET = {"0": "0", "10": "1"}
 _MARKET_INDS = {"0": INDS_KOSPI, "10": INDS_KOSDAQ}
 _MAP_FILE = Path(__file__).resolve().parent.parent / "config" / "data" / "sector_map.json"
+_MAX_CACHE_ENTRIES = 64
+_INFLIGHT_WAIT_SEC = 10.0
+_overrides_lock = threading.Lock()
+_overrides_cache: tuple[str, int, dict[str, str]] | None = None
+_overrides_warned = False
 
 
 def weighted_sector_net(foreign: int | float, institution: int | float) -> float:
@@ -191,9 +196,33 @@ class SectorStatus:
 
 
 def _load_overrides() -> dict[str, str]:
-    data = load_json(_MAP_FILE, {})
-    raw = data.get("overrides", {}) if isinstance(data, dict) else {}
-    return {str(k).zfill(6): str(v).strip() for k, v in raw.items() if str(v).strip()}
+    """sector_map.json overrides. mtime_ns 가 같으면 디스크를 다시 읽지 않는다."""
+    global _overrides_cache, _overrides_warned
+    path = str(_MAP_FILE)
+    try:
+        mtime = _MAP_FILE.stat().st_mtime_ns
+    except OSError:
+        with _overrides_lock:
+            _overrides_cache = None
+        return {}
+    with _overrides_lock:
+        hit = _overrides_cache
+        if hit is not None and hit[0] == path and hit[1] == mtime:
+            return dict(hit[2])
+    parsed: dict[str, str] = {}
+    try:
+        data = json.loads(_MAP_FILE.read_text(encoding="utf-8"))
+        raw = data.get("overrides", {}) if isinstance(data, dict) else {}
+        if isinstance(raw, dict):
+            parsed = {str(k).zfill(6): str(v).strip() for k, v in raw.items() if str(v).strip()}
+    except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        if not _overrides_warned:
+            print(f"[sector] sector_map.json 읽기 실패: {exc}", flush=True)
+            _overrides_warned = True
+        parsed = {}
+    with _overrides_lock:
+        _overrides_cache = (path, mtime, parsed)
+    return dict(parsed)
 
 
 def _index_value_frame(host: str, inds_cd: str) -> pd.DataFrame:
@@ -216,33 +245,72 @@ def _index_value_frame(host: str, inds_cd: str) -> pd.DataFrame:
 
 class SectorAnalyzer:
     def __init__(self, cache_min: float = CACHE_MIN) -> None:
-        self.ttl = timedelta(minutes=cache_min)
+        self.ttl_sec = float(cache_min) * 60.0
         self._lock = threading.Lock()
-        self._flows: dict[str, tuple[datetime, dict[str, dict]]] = {}
-        self._index: dict[str, tuple[datetime, dict]] = {}
+        self._flows: dict[tuple[str, str], tuple[float, dict[str, dict]]] = {}
+        self._index: dict[tuple[str, str], tuple[float, dict]] = {}
+        self._inflight: dict[tuple, threading.Event] = {}
 
-    def _fresh(self, at: datetime) -> bool:
-        return datetime.now() - at < self.ttl
+    def _fresh(self, at: float) -> bool:
+        return (time.monotonic() - float(at)) < self.ttl_sec
 
-    def _sector_rows(self, host: str, mrkt_tp: str) -> dict[str, dict]:
-        hit = self._flows.get(mrkt_tp)
-        if hit and self._fresh(hit[0]):
-            return hit[1]
+    def _evict_if_needed(self, cache: dict) -> None:
+        if len(cache) <= _MAX_CACHE_ENTRIES:
+            return
+        expired = [key for key, (at, _val) in cache.items() if not self._fresh(at)]
+        for key in expired:
+            cache.pop(key, None)
+        while len(cache) > _MAX_CACHE_ENTRIES:
+            oldest = min(cache.items(), key=lambda item: item[1][0])[0]
+            cache.pop(oldest, None)
+
+    def _get_or_fetch(self, cache: dict, key: tuple, fetcher):
+        """캐시 hit 는 즉시 반환. miss 는 키별 singleflight 로 락 밖에서 조회한다."""
+        while True:
+            with self._lock:
+                hit = cache.get(key)
+                if hit and self._fresh(hit[0]):
+                    return hit[1]
+                event = self._inflight.get(key)
+                owner = event is None
+                if owner:
+                    event = threading.Event()
+                    self._inflight[key] = event
+            if not owner:
+                event.wait(timeout=_INFLIGHT_WAIT_SEC)
+                continue
+            try:
+                value = fetcher()
+            except Exception:
+                with self._lock:
+                    stale = cache.get(key)
+                    self._inflight.pop(key, None)
+                event.set()
+                if stale is not None:
+                    return stale[1]
+                raise
+            with self._lock:
+                cache[key] = (time.monotonic(), value)
+                self._evict_if_needed(cache)
+                self._inflight.pop(key, None)
+            event.set()
+            return value
+
+    def _fetch_sector_rows(self, host: str, mrkt_tp: str) -> dict[str, dict]:
         body = fn_ka10051(host, mrkt_tp)
         if body.get("return_code") not in (0, "0", None):
             raise RuntimeError(body.get("return_msg") or "ka10051 조회 실패")
-        rows = {
+        return {
             str(r.get("inds_nm", "")).strip(): r
             for r in body.get("inds_netprps") or []
             if _SECTOR_CODE.fullmatch(str(r.get("inds_cd", "")).split("_")[0])
         }
-        self._flows[mrkt_tp] = (datetime.now(), rows)
-        return rows
 
-    def _index_bundle(self, host: str, inds_cd: str) -> dict:
-        hit = self._index.get(inds_cd)
-        if hit and self._fresh(hit[0]):
-            return hit[1]
+    def _sector_rows(self, host: str, mrkt_tp: str) -> dict[str, dict]:
+        key = (str(host or ""), str(mrkt_tp))
+        return self._get_or_fetch(self._flows, key, lambda: self._fetch_sector_rows(host, mrkt_tp))
+
+    def _fetch_index_bundle(self, host: str, inds_cd: str) -> dict:
         frame = _index_value_frame(host, inds_cd)
         if frame.empty or len(frame) < 2:
             raise RuntimeError(f"업종/지수 {inds_cd} 일봉 부족")
@@ -252,57 +320,64 @@ class SectorAnalyzer:
         change = float(close.iloc[-1] / close.iloc[-2] - 1) * 100 if close.iloc[-2] else 0.0
         today_v = float(val.iloc[-1])
         avg20 = float(val.iloc[-21:-1].mean()) if len(val) >= 21 else today_v
-        bundle = {
+        return {
             "ret5": ret5,
             "change": change,
             "value": today_v,
             "value_avg20": avg20,
             "value_ratio": today_v / avg20 if avg20 > 0 else 1.0,
         }
-        self._index[inds_cd] = (datetime.now(), bundle)
-        return bundle
+
+    def _index_bundle(self, host: str, inds_cd: str) -> dict:
+        key = (str(host or ""), str(inds_cd))
+        return self._get_or_fetch(self._index, key, lambda: self._fetch_index_bundle(host, inds_cd))
 
     def status(self, host: str, market: str, sector_name: str) -> SectorStatus | None:
         mrkt_tp = _TR_MARKET.get(str(market))
         if mrkt_tp is None or not sector_name:
             return None
-        with self._lock:
-            row = self._sector_rows(host, mrkt_tp).get(sector_name)
-            if row is None:
-                return None
-            code = str(row.get("inds_cd", "")).split("_")[0]
-            foreign = int(to_float(row.get("frgnr_netprps")))
-            institution = int(to_float(row.get("orgn_netprps")))
-            st = SectorStatus(
-                market,
-                code,
-                sector_name,
-                change_pct=to_float(row.get("flu_rt")) / 100,
-                foreign=foreign,
-                institution=institution,
-                net_supply=weighted_sector_net(foreign, institution),
-            )
-            try:
-                sec = self._index_bundle(host, code)
-                st.ret5 = sec["ret5"]
-                st.change_pct = sec["change"]
-                st.value = sec["value"]
-                st.value_avg20 = sec["value_avg20"]
-                st.value_ratio = sec["value_ratio"]
-                m_inds = _MARKET_INDS.get(str(market))
-                if m_inds:
-                    mkt = self._index_bundle(host, m_inds)
-                    st.market_value = mkt["value"]
-                    st.market_value_avg20 = mkt["value_avg20"]
-                    st.focus_ratio = sector_focus_ratio(
-                        st.value, st.market_value, st.value_avg20, st.market_value_avg20
-                    )
-            except Exception as exc:
-                st.error = f"업종 일봉 조회 실패: {exc}"
+        row = self._sector_rows(host, mrkt_tp).get(sector_name)
+        if row is None:
+            return None
+        code = str(row.get("inds_cd", "")).split("_")[0]
+        foreign = int(to_float(row.get("frgnr_netprps")))
+        institution = int(to_float(row.get("orgn_netprps")))
+        st = SectorStatus(
+            market,
+            code,
+            sector_name,
+            change_pct=to_float(row.get("flu_rt")) / 100,
+            foreign=foreign,
+            institution=institution,
+            net_supply=weighted_sector_net(foreign, institution),
+        )
+        try:
+            sec = self._index_bundle(host, code)
+            st.ret5 = sec["ret5"]
+            st.change_pct = sec["change"]
+            st.value = sec["value"]
+            st.value_avg20 = sec["value_avg20"]
+            st.value_ratio = sec["value_ratio"]
+            m_inds = _MARKET_INDS.get(str(market))
+            if m_inds:
+                mkt = self._index_bundle(host, m_inds)
+                st.market_value = mkt["value"]
+                st.market_value_avg20 = mkt["value_avg20"]
+                st.focus_ratio = sector_focus_ratio(
+                    st.value, st.market_value, st.value_avg20, st.market_value_avg20
+                )
+        except Exception as exc:
+            st.error = f"업종 일봉 조회 실패: {exc}"
         return st
 
     def for_stock(self, host: str, code: str) -> SectorStatus | None:
-        meta = lookup_stock_meta(code, host=host)
+        try:
+            meta = lookup_stock_meta(code, host=host)
+        except Exception as exc:
+            print(f"[sector] {code} 종목 메타 조회 실패: {exc}", flush=True)
+            return None
+        if not isinstance(meta, dict):
+            return None
         market = meta.get("market", "")
         override = _load_overrides().get(str(code).zfill(6))
         st = self.status(host, market, override) if override else None
@@ -339,24 +414,69 @@ class StockSectorMetrics:
     stock_strong: bool  # 상승 + MA20 + 대금 1.5×5일
 
 
-def stock_sector_metrics(daily: pd.DataFrame) -> StockSectorMetrics | None:
-    if daily is None or len(daily) < 6:
+def _finite_positive(value) -> float | None:
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
         return None
-    close = daily["close"].astype(float)
-    high = daily["high"].astype(float) if "high" in daily.columns else close
-    low = daily["low"].astype(float) if "low" in daily.columns else close
-    open_ = daily["open"].astype(float) if "open" in daily.columns else close
+    if not math.isfinite(num) or num <= 0:
+        return None
+    return num
+
+
+def stock_sector_metrics(daily: pd.DataFrame) -> StockSectorMetrics | None:
+    if daily is None or getattr(daily, "empty", True) or "close" not in getattr(daily, "columns", []):
+        return None
+    if len(daily) < 6:
+        return None
+    close = pd.to_numeric(daily["close"], errors="coerce")
+    last = _finite_positive(close.iloc[-1])
+    if last is None:
+        return None
+    high = pd.to_numeric(daily["high"], errors="coerce") if "high" in daily.columns else close
+    low = pd.to_numeric(daily["low"], errors="coerce") if "low" in daily.columns else close
+    open_ = pd.to_numeric(daily["open"], errors="coerce") if "open" in daily.columns else close
     # ka10081 trde_prica = 백만원 → 억
-    tv = daily["trade_value"].astype(float) / 100.0 if "trade_value" in daily.columns else pd.Series([0.0] * len(daily))
-    change = (close.iloc[-1] / close.iloc[-2] - 1) * 100 if close.iloc[-2] else 0.0
-    ret5 = (close.iloc[-1] / close.iloc[-6] - 1) * 100 if close.iloc[-6] else 0.0
-    above = bool(close.iloc[-1] >= float(close.tail(20).mean()))
-    today_v = float(tv.iloc[-1])
+    tv = (
+        pd.to_numeric(daily["trade_value"], errors="coerce").fillna(0.0) / 100.0
+        if "trade_value" in daily.columns
+        else pd.Series([0.0] * len(daily))
+    )
+    prev = _finite_positive(close.iloc[-2])
+    base5 = _finite_positive(close.iloc[-6])
+    change = (last / prev - 1) * 100 if prev else 0.0
+    ret5 = (last / base5 - 1) * 100 if base5 else 0.0
+    ma = float(close.tail(20).mean())
+    above = bool(math.isfinite(ma) and last >= ma)
+    try:
+        today_v = float(tv.iloc[-1])
+    except (TypeError, ValueError):
+        today_v = 0.0
+    if not math.isfinite(today_v):
+        today_v = 0.0
     avg5 = float(tv.iloc[-6:-1].mean()) if len(tv) >= 6 else today_v
     avg20 = float(tv.iloc[-21:-1].mean()) if len(tv) >= 21 else avg5
+    if not math.isfinite(avg5):
+        avg5 = today_v
+    if not math.isfinite(avg20):
+        avg20 = avg5
     spike5 = volume_spike_ratio(today_v, avg5)
     spike20 = volume_spike_ratio(today_v, avg20)
-    wick = upper_wick_ratio(float(open_.iloc[-1]), float(high.iloc[-1]), float(low.iloc[-1]), float(close.iloc[-1]))
+
+    def _px(series) -> float:
+        try:
+            num = float(series.iloc[-1])
+        except (TypeError, ValueError, IndexError):
+            return last
+        return num if math.isfinite(num) else last
+
+    wick = upper_wick_ratio(_px(open_), _px(high), _px(low), last)
+    if not math.isfinite(change):
+        change = 0.0
+    if not math.isfinite(ret5):
+        ret5 = 0.0
+    if not math.isfinite(wick):
+        wick = 0.0
     strong = ret5 > 0 and above and spike5 >= STOCK_VOL_SPIKE
     return StockSectorMetrics(
         float(change), float(ret5), above, today_v, avg5, avg20, spike5, spike20, wick, strong
