@@ -486,7 +486,7 @@ def execute_pending(host: str, pending: PanicPending) -> list[PanicExecution]:
             or ("분할 주문 체결 대기 중" if st and st.pending else "")
             or (
                 "당일 분할 매수 완료 — 다음 회차는 다음 거래일"
-                if holding and split_buy_done_today(o.code, st, held=True)
+                if holding and split_buy_done_today(o.code, st, held=True, score=getattr(o, "score", None))
                 else ""
             )
             or trade_block_reason(o.code)

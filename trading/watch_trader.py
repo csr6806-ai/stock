@@ -223,7 +223,7 @@ def format_watch_buy_report(out: WatchBuyResult) -> str:
         return "\n".join(lines + panic_report_lines(result, "보유 종목"))
     if result.max_deposit_mode:
         lines.append(
-            "* 분할 매수: 최대예수금 모드 — 타겟 예산의 1/3씩 · 같은 종목은 하루 1회 · 접수 즉시 자동 손절 감시"
+            "* 분할 매수: 최대예수금 모드 — 타겟 예산의 1/3씩 · 같은 종목은 하루 1회 · 총점 70점 초과는 오전·오후 각 1회 · 접수 즉시 자동 손절 감시"
         )
     else:
         lines.append(

@@ -51,7 +51,7 @@ class SoldOutFilterTest(unittest.TestCase):
         ), mock.patch(
             "trading.auto_buy.buy_block_reason", return_value=""
         ), mock.patch(
-            "trading.fractional_manager._today_buy_codes", return_value={"005930"}
+            "trading.fractional_manager._today_buy_times", return_value={"005930": {"오전"}}
         ):
             apply_filters([c], portfolio)
         self.assertEqual(c.skip, "")
@@ -76,10 +76,40 @@ class SoldOutFilterTest(unittest.TestCase):
         ), mock.patch(
             "trading.auto_buy.buy_block_reason", return_value=""
         ), mock.patch(
-            "trading.fractional_manager._today_buy_codes", return_value=set()
+            "trading.fractional_manager._today_buy_times", return_value={}
         ):
             apply_filters([c], portfolio)
         self.assertIn("당일 분할 매수 완료", c.skip)
+        self.assertEqual(c.step, 1)
+
+    def test_high_score_afternoon_allows_second_split(self) -> None:
+        c = _cand()
+        c.score = 71
+        today = datetime.now().strftime("%Y-%m-%d")
+        st = FractionalState(
+            stock_code="005930",
+            buy_step=1,
+            last_buy_day=today,
+            last_buy_at=f"{today}T09:40:00",
+        )
+        pos = SimpleNamespace(qty=10, avg_price=70000, evaluation=700_000, purchase=700_000, price=70000)
+        portfolio = Portfolio(deposit=10_000_000, total_purchase=700_000, positions={"005930": pos})
+        c.scale_in = SimpleNamespace(held=True, can_buy=True, reason="")
+        afternoon = datetime.now().replace(hour=13, minute=10, second=0, microsecond=0)
+        with mock.patch("trading.auto_buy.auto_stop.registered_codes", return_value=set()), mock.patch(
+            "trading.auto_buy.fractional.snapshot", return_value={"005930": st}
+        ), mock.patch(
+            "trading.auto_buy.get_auto_buy_settings", return_value={"panic_mode": "block"}
+        ), mock.patch(
+            "trading.auto_buy.trade_block_reason", return_value=""
+        ), mock.patch(
+            "trading.auto_buy.buy_block_reason", return_value=""
+        ), mock.patch(
+            "trading.fractional_manager._today_buy_times", return_value={"005930": {"오전"}}
+        ), mock.patch("trading.fractional_manager.datetime", wraps=datetime) as clock:
+            clock.now.return_value = afternoon
+            apply_filters([c], portfolio)
+        self.assertEqual(c.skip, "")
         self.assertEqual(c.step, 1)
 
 

@@ -9,7 +9,7 @@
   1) run_total(조건식) 로 수급55%+차트25%+섹터5%+시황5%+유동성5%+재료5% 가중 통합 점수 → 총점 ≥ min_score 만 후보
      news 옵션: AI 뉴스·공시 점수(±30) 가감, 치명적 악재 종목은 0점으로 차단 (리포트에 차단 사유 표시)
   2) 순위: 총점 → 수급 점수 → 20일 평균 거래대금 (모두 내림차순)
-  3) 매수 불가 종목 제외: 분할 매수 한도 완료(기본 3/3, 평가≤500만원이면 최대 7회)·같은 종목 당일 분할 매수 1회·분할 주문 체결 대기·블랙리스트·매도 쿨다운·체결 대기 중·손절가 없음
+  3) 매수 불가 종목 제외: 분할 매수 한도 완료(기본 3/3, 평가≤500만원이면 최대 7회)·같은 종목 당일 분할 매수 1회(총점 70점 초과는 오전·오후 각 1회)·분할 주문 체결 대기·블랙리스트·매도 쿨다운·체결 대기 중·손절가 없음
      보유 종목은 추매 판정(recm_scoring.evaluate_additional_buy) 통과 시에만 추매 — 물타기 차단·비중 한도는 제외
   4) D+2 추정예수금 ≥ 예산 확인 후 1순위부터 순서대로
        현재가 조회 → 현재가 ≤ 손절가면 건너뜀
@@ -60,7 +60,7 @@ from trading.fractional_manager import (
     buy_cap_for_holding,
     clamp_followup_target,
     is_buy_maxed,
-    split_buy_done_today,
+    split_buy_skip_reason,
     manager as fractional,
     position_notional_krw,
     tranche_amount,
@@ -1281,8 +1281,8 @@ def apply_filters(cands: list[BuyCandidate], portfolio: Portfolio) -> None:
                 else ""
             )
             or (
-                "당일 분할 매수 완료 — 다음 회차는 다음 거래일"
-                if held and split_buy_done_today(c.code, st, held=True)
+                split_buy_skip_reason(c.code, st, held=True, score=c.score)
+                if held
                 else ""
             )
             or (_panic_skip(m.state_name, review_panic) if m is not None and m.panic else "")
@@ -2413,6 +2413,7 @@ def format_condition_amount_cap_report(
 
 
 _TODAY_BUY_DONE = "당일 분할 매수 완료"
+_AM_BUY_DONE = "오전 분할 매수 완료"
 _PENDING_BUY_MARKS = ("체결 대기", "주문 접수됨")
 
 
@@ -2422,7 +2423,8 @@ def already_bought_today(c: BuyCandidate) -> bool:
         return False
     if getattr(c, "filled_today", False):
         return True
-    return _TODAY_BUY_DONE in str(getattr(c, "skip", "") or "")
+    skip = str(getattr(c, "skip", "") or "")
+    return _TODAY_BUY_DONE in skip or _AM_BUY_DONE in skip
 
 
 def pending_buy_wait(c: BuyCandidate) -> bool:
@@ -2459,14 +2461,19 @@ def mark_filled_today(candidates: list[BuyCandidate]) -> None:
         filled = code in bought or (last_buy and (held or step > 0))
         if not filled:
             continue
+        from trading.fractional_manager import split_buy_skip_reason
+
+        done = split_buy_skip_reason(code, st, held=held or step > 0, score=c.score)
+        if not done:
+            continue
         c.filled_today = True
         if step > 0:
             c.step = max(int(c.step or 0), step)
         target = int(getattr(st, "target_budget", 0) or 0)
         if target > 0 and int(c.target_budget or 0) <= 0:
             c.target_budget = target
-        if _TODAY_BUY_DONE not in (c.skip or ""):
-            c.skip = f"{_TODAY_BUY_DONE} — 다음 회차는 다음 거래일"
+        if _TODAY_BUY_DONE not in (c.skip or "") and _AM_BUY_DONE not in (c.skip or ""):
+            c.skip = done
 
 
 def skip_bucket(skip: str) -> str:
@@ -3103,7 +3110,7 @@ def format_report(result: AutoBuyResult) -> str:
     if result.budget_fit_note:
         lines.append(f"* {result.budget_fit_note}")
     if result.max_deposit_mode:
-        lines.append("* 예산 모드: 최대 예수금 (3분할 · 같은 종목 하루 1회)")
+        lines.append("* 예산 모드: 최대 예수금 (3분할 · 같은 종목 하루 1회 · 총점 70점 초과는 오전·오후 각 1회)")
     if result.signal_age_sec or result.signal_stale:
         age_bit = f"신호연령 {result.signal_age_sec}s"
         if result.signal_stale:
@@ -3184,7 +3191,7 @@ def format_report(result: AutoBuyResult) -> str:
     if result.max_deposit_mode:
         lines.append(
             f"* 분할 매수: 최대예수금 모드 — 타겟 예산의 1/{MAX_STEP}씩 · "
-            f"같은 종목은 하루 1회 · 다음 회차는 다음 거래일"
+            f"같은 종목은 하루 1회 · 총점 70점 초과는 오전·오후 각 1회 · 다음 회차는 다음 거래일"
         )
     else:
         lines.append(

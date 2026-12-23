@@ -58,7 +58,7 @@ USAGE = (
     "  watch clear — 전체 초기화\n"
     "  watch recm [그룹명] [news] — 조건검색 통과 종목 recmtotal 추천\n"
     "  watch analyze [그룹명] [news] — 전 종목 채점 (조건 통과 여부 표시)\n"
-    "  watch buy {투자금액} [그룹명] [news] — 순차 매수 + 자동 손절 (3분할 · 같은 종목은 하루 1회 · 예: watch buy 1000000 news)\n"
+    "  watch buy {투자금액} [그룹명] [news] — 순차 매수 + 자동 손절 (3분할 · 같은 종목은 하루 1회 · 총점 70점 초과는 오전·오후 각 1회 · 예: watch buy 1000000 news)\n"
     "  watch sell [그룹명] [news] — 보유 중인 관심종목 매도 진단 → y/n 승인 후 시장가 매도\n"
     "  watch groups — 영웅문 관심그룹 목록 + 그룹별 종목 (실시간 조회)\n"
     "  watch group {그룹명} — 그 그룹 종목 리스트·현재가 (예: watch group 관심종목)\n"
@@ -404,7 +404,7 @@ def _handle_buy(raw: str, group_query: str, news: bool) -> str:
         return busy
     min_score = get_watch_settings()["min_score"]
     split_note = (
-        f"최대예수금 모드 — {MAX_STEP}분할 (타겟의 1/{MAX_STEP}씩, 같은 종목은 하루 1회)"
+        f"최대예수금 모드 — {MAX_STEP}분할 (타겟의 1/{MAX_STEP}씩, 같은 종목은 하루 1회, 총점 70점 초과는 오전·오후 각 1회)"
         if is_max_deposit_mode(budget, deposit)
         else f"{MAX_STEP}분할 순차 매수 (평가 500만원 이하면 최대 7회)"
     )
