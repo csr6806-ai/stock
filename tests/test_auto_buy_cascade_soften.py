@@ -144,8 +144,9 @@ class EvaluateCompoundSoftenTest(unittest.TestCase):
         self.assertEqual(code, "")
         self.assertAlmostEqual(combined, 0.5)  # 배정은 곱하지 않고 가장 강한 0.5
         labels = _format_soften_labels(c)
-        self.assertTrue(any(ENTRY_SOFT_TAG in x for x in labels))
-        self.assertTrue(any("GEMINI_BORDER" in x for x in labels))
+        self.assertTrue(any("진입 필터 근접 완화" in x for x in labels))
+        self.assertTrue(any("AI 매수 경계" in x for x in labels))
+        self.assertFalse(any("ENTRY_SOFT" in x or "GEMINI_BORDER" in x for x in labels))
 
     def test_legacy_near_miss_tags_collapse_to_one_flag(self) -> None:
         """예전에 항목별 기록된 NEAR_MISS_* 도 플래그 1개로 접음."""
