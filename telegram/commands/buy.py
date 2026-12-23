@@ -331,7 +331,15 @@ def _register_exit(host_url: str, stk_cd: str, stk_nm: str, qty: int, price: int
     from trading.entry_guard import record_entry
     from utils.trade_strategy import current_strategy
 
-    record_entry(stk_cd)
+    held = False
+    try:
+        from trading.portfolio_manager import get_portfolio
+
+        pos = get_portfolio(host_url).position(stk_cd)
+        held = pos is not None and int(getattr(pos, "qty", 0) or 0) > 0
+    except Exception:
+        held = False
+    record_entry(stk_cd, new_entry=not held)
     if price <= 0:
         quote = _fetch_current_price(host_url, stk_cd)
         if isinstance(quote, str):

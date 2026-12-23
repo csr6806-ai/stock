@@ -84,6 +84,12 @@ def evaluate_kis_buy_gates(
             markets=markets,
             fail_closed=bool(kis_cfg.get("guard_fail_closed", True)),
             fetch_errors=snap.errors,
+            entry_scope="kis",
+            new_entry=not (
+                portfolio is not None
+                and portfolio.position(code) is not None
+                and int(getattr(portfolio.position(code), "qty", 0) or 0) > 0
+            ),
         )
         out.guard = guard
         out.rr = _rr_from_guard(guard)
@@ -135,9 +141,9 @@ def evaluate_kis_buy_gates(
     return out
 
 
-def note_entry_success(code: str) -> None:
+def note_entry_success(code: str, *, new_entry: bool = True) -> None:
     try:
-        record_entry(code)
+        record_entry(code, scope="kis", new_entry=new_entry)
     except Exception as exc:
         print(f"[kis_buy_guards] record_entry: {exc}", flush=True)
 

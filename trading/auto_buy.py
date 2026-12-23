@@ -1349,7 +1349,7 @@ def _send_buy(host: str, c: BuyCandidate, strategy: str = STRATEGY_TAG) -> None:
         reason=f"종합 {c.score}점 · {kind} · 손절 {c.stop:,}원 ({_score_formula(c)})",
         scores=c.scores,
     )
-    record_entry(c.code)
+    record_entry(c.code, new_entry=not c.adding and int(c.step or 0) <= 0)
     try:
         from datetime import date as _date
 
@@ -1732,6 +1732,7 @@ async def cascade_orders(
         c.guard = await asyncio.to_thread(
             check_entry, host, c.code, price, c.qty,
             source=SOURCE_AUTO, name=c.name, strategy=c.strategy, plan=c.plan or None, upper=upper, portfolio=portfolio,
+            new_entry=not c.adding,
         )
         if c.guard.verdict == "block":
             c.skip = f"진입 필터 차단 — {c.guard.brief}"

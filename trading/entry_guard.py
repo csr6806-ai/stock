@@ -181,23 +181,129 @@ def _load_state() -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def entries_today(now: datetime | None = None) -> list[str]:
+def _norm_code(code: str) -> str:
+    from utils.formatters import normalize_stk_cd
+
+    return normalize_stk_cd(code)
+
+
+def _entry_scope(scope: str | None = None) -> str:
+    if scope:
+        return scope
+    try:
+        from utils.session import get_trading_mode
+
+        mode = get_trading_mode() or "paper"
+    except Exception:
+        mode = "paper"
+    return f"kiwoom:{mode}"
+
+
+def _unique_codes(raw) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw or []:
+        code = _norm_code(str(item))
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        out.append(code)
+    return out
+
+
+def _scope_codes(data: dict, scope: str, today: str) -> list[str]:
+    if data.get("date") != today:
+        return []
+    scopes = data.get("scopes")
+    if isinstance(scopes, dict) and scope in scopes:
+        return _unique_codes(scopes.get(scope))
+    # 예전 파일은 키움 당일 기록만 codes 에 있었다. 한투 한도와는 섞지 않는다.
+    if scope.startswith("kiwoom:"):
+        return _unique_codes(data.get("codes"))
+    return []
+
+
+def _addon_only_codes(day: str) -> set[str]:
+    """오늘 체결이 추매뿐인 종목. 남은 수량이 이번 체결보다 크면 신규 진입이 아니다."""
+    import csv
+
+    from utils.trade_log_paths import log_csv_path
+
+    path = log_csv_path(day)
+    if not path.is_file():
+        return set()
+    saw_buy: set[str] = set()
+    saw_new: set[str] = set()
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as fh:
+            for row in csv.DictReader(fh):
+                if "매수" not in str(row.get("매수매도") or ""):
+                    continue
+                code = _norm_code(str(row.get("종목코드") or ""))
+                if not code:
+                    continue
+                saw_buy.add(code)
+                try:
+                    qty = abs(int(float(str(row.get("수량") or "0").replace(",", ""))))
+                    left = abs(int(float(str(row.get("남은주식수량") or "0").replace(",", ""))))
+                except ValueError:
+                    saw_new.add(code)
+                    continue
+                if left <= qty:
+                    saw_new.add(code)
+    except OSError:
+        return set()
+    return saw_buy - saw_new
+
+
+def _write_scope(data: dict, scope: str, today: str, codes: list[str]) -> None:
+    scopes = data.get("scopes") if data.get("date") == today and isinstance(data.get("scopes"), dict) else {}
+    scopes = dict(scopes)
+    scopes[scope] = codes
+    payload = {"date": today, "scopes": scopes}
+    _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _STATE_FILE.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def entries_today(now: datetime | None = None, *, scope: str | None = None) -> list[str]:
     today = (now or datetime.now()).strftime("%Y%m%d")
+    key = _entry_scope(scope)
     with _state_lock:
         data = _load_state()
-    return list(data.get("codes", [])) if data.get("date") == today else []
+        codes = _scope_codes(data, key, today)
+    if key.startswith("kiwoom:"):
+        addon_only = _addon_only_codes(today)
+        codes = [code for code in codes if code not in addon_only]
+    return codes
 
 
-def record_entry(code: str) -> None:
-    """매수 주문 접수 후 호출 (당일 진입 종목, 중복 제외)."""
+def record_entry(code: str, *, scope: str | None = None, new_entry: bool = True) -> None:
+    """신규 매수 주문 접수 후 호출. 추매는 장 초반·Bear 신규 한도에 넣지 않는다."""
+    if not new_entry:
+        return
     today = datetime.now().strftime("%Y%m%d")
+    key = _entry_scope(scope)
+    norm = _norm_code(code)
+    if not norm:
+        return
     with _state_lock:
         data = _load_state()
-        codes = list(data.get("codes", [])) if data.get("date") == today else []
-        if code not in codes:
-            codes.append(code)
-        _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _STATE_FILE.write_text(json.dumps({"date": today, "codes": codes}, ensure_ascii=False) + "\n", encoding="utf-8")
+        codes = _scope_codes(data, key, today)
+        if norm not in codes:
+            codes.append(norm)
+        _write_scope(data, key, today, codes)
+
+
+def release_entry(code: str, *, scope: str | None = None) -> None:
+    """신규 매수가 한 주도 체결되지 않고 끝났으면 당일 진입 기록에서 뺀다."""
+    today = datetime.now().strftime("%Y%m%d")
+    key = _entry_scope(scope)
+    norm = _norm_code(code)
+    with _state_lock:
+        data = _load_state()
+        codes = [item for item in _scope_codes(data, key, today) if item != norm]
+        if data.get("date") == today:
+            _write_scope(data, key, today, codes)
 
 
 # ---------------------------------------------------------------------------
@@ -1045,10 +1151,10 @@ def check_early(today_codes: list[str], code: str, now: datetime, cfg: dict) -> 
         limit = 5
     limit = max(0, limit)
     if not _before(now, cfg["early_until"]):
-        return GuardCheck("early", "장 초반", True, f"{cfg['early_until']} 이후 (당일 진입 {len(used)}종목)")
+        return GuardCheck("early", "장 초반", True, f"{cfg['early_until']} 이후 (당일 신규 진입 {len(used)}종목)")
     ok = len(used) < limit
     return GuardCheck(
-        "early", "장 초반", ok, f"{cfg['early_until']} 전 당일 진입 {len(used)}/{limit}종목", severe=not ok
+        "early", "장 초반", ok, f"{cfg['early_until']} 전 당일 신규 진입 {len(used)}/{limit}종목", severe=not ok
     )
 
 
@@ -1418,6 +1524,8 @@ def check_entry_from_snapshot(
     fetch_errors: dict[str, str] | None = None,
     fundamentals: dict | None = None,
     credit_info: dict | None = None,
+    new_entry: bool = True,
+    entry_scope: str | None = None,
 ) -> GuardResult:
     """브로커 중립 진입 검증 — 이미 수집한 시세 스냅샷만으로 판정 (키움 TR 미호출).
 
@@ -1446,7 +1554,7 @@ def check_entry_from_snapshot(
         )
         return result
 
-    today_codes = entries_today(now)
+    today_codes = entries_today(now, scope=entry_scope) if new_entry else []
     amount = max(qty, 1) * price
     no_daily = daily is None or (hasattr(daily, "empty") and daily.empty)
     atr_pct = None
@@ -1479,7 +1587,13 @@ def check_entry_from_snapshot(
         ("macd", "MACD", None if no_daily else lambda: check_macd(daily, strategy)),
         ("chase", "추격", None if no_daily else lambda: check_chase(daily, minutes, price, now, cfg)),
         ("plan", "계획", _plan_check),
-        ("early", "장 초반", lambda: check_early(today_codes, code, now, cfg)),
+        (
+            "early",
+            "장 초반",
+            (lambda: check_early(today_codes, code, now, cfg))
+            if new_entry
+            else (lambda: GuardCheck("early", "장 초반", True, "추매 — 신규 진입 한도 제외")),
+        ),
         ("reentry", "재진입", lambda: check_reentry(code, now, cfg)),
         ("upper", "상한가", lambda: check_upper(price, upper, cfg)),
         ("fundamentals", "재무/시총", lambda: check_fundamentals(fundamentals, price, cfg=cfg)),
@@ -1515,6 +1629,7 @@ def check_entry(
     portfolio=None,
     markets: dict | None = None,
     now: datetime | None = None,
+    new_entry: bool | None = None,
 ) -> GuardResult:
     """주문 직전 진입 필터. 어떤 오류도 밖으로 던지지 않는다 (조회 실패는 항목별 '확인 불가')."""
     from api.ka10003 import fetch_trade_strength
@@ -1549,6 +1664,15 @@ def check_entry(
                     credit_info = {"credit_ratio": float(crd), "source": "ka10001"}
     if markets is None:
         markets = _safe(get_market_status, host, default={}) or {}
+    if new_entry is None:
+        held = False
+        if portfolio is not None:
+            try:
+                pos = portfolio.position(code)
+                held = pos is not None and int(getattr(pos, "qty", 0) or 0) > 0
+            except Exception:
+                held = False
+        new_entry = not held
     result = check_entry_from_snapshot(
         code,
         price,
@@ -1568,6 +1692,7 @@ def check_entry(
         fail_closed=False,
         fundamentals=fundamentals if isinstance(fundamentals, dict) else None,
         credit_info=credit_info if isinstance(credit_info, dict) else None,
+        new_entry=bool(new_entry),
     )
     if source == SOURCE_MANUAL and cfg.get("manual_score_check", True) and not result.disabled:
         try:
