@@ -64,7 +64,8 @@ class BuyAmountReasonTest(unittest.TestCase):
         self.assertTrue(cand.sizing_steps)
         text = "\n".join(_rank_lines(cand))
         self.assertIn("최종 매수 금액 선정", text)
-        self.assertIn("주문하지 않음", text)
+        self.assertIn("미주문", text)
+        self.assertNotIn("주문하지 않음", text)
 
 
 class RelaxedIndexCrashTest(unittest.TestCase):
