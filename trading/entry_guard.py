@@ -1824,20 +1824,71 @@ def check_preflight(
 
     max_drift = float(cfg.get("preflight_max_drift_pct", 1.0))
     if guard_price > 0 and max_drift > 0:
-        drift = abs(price - guard_price) / guard_price * 100.0
-        if drift > max_drift:
+        signed = (price - guard_price) / guard_price * 100.0
+        asymmetric = bool(cfg.get("preflight_asymmetric_drift", True))
+        try:
+            max_drop = float(cfg.get("preflight_max_drop_pct", 2.0))
+        except (TypeError, ValueError):
+            max_drop = 2.0
+        if not asymmetric:
+            drift = abs(signed)
+            if drift > max_drift:
+                result.checks.append(
+                    GuardCheck(
+                        "drift",
+                        "드리프트",
+                        False,
+                        f"가드시세 {guard_price:,}→{price:,}원 ({drift:.2f}% > {max_drift:g}%)",
+                        severe=True,
+                        tag="PREFLIGHT_DRIFT",
+                    )
+                )
+            else:
+                result.checks.append(
+                    GuardCheck("drift", "드리프트", True, f"{drift:.2f}% ≤ {max_drift:g}%")
+                )
+        elif signed > max_drift:
             result.checks.append(
                 GuardCheck(
                     "drift",
                     "드리프트",
                     False,
-                    f"가드시세 {guard_price:,}→{price:,}원 ({drift:.2f}% > {max_drift:g}%)",
+                    f"상방 추격 {guard_price:,}→{price:,}원 (+{signed:.2f}% > +{max_drift:g}%)",
                     severe=True,
+                    tag="PREFLIGHT_DRIFT_UP",
+                )
+            )
+        elif signed < -max_drop:
+            drop = abs(signed)
+            result.checks.append(
+                GuardCheck(
+                    "drift",
+                    "드리프트",
+                    False,
+                    f"급락 방어 {guard_price:,}→{price:,}원 (-{drop:.2f}% < -{max_drop:g}%)",
+                    severe=True,
+                    tag="PREFLIGHT_DROP_SHARP",
+                )
+            )
+        elif signed < -max_drift:
+            drop = abs(signed)
+            result.checks.append(
+                GuardCheck(
+                    "drift",
+                    "드리프트",
+                    True,
+                    f"유리한 눌림 -{drop:.2f}% 허용 (한도 -{max_drop:g}%)",
+                    tag="PULLBACK_INFO",
                 )
             )
         else:
             result.checks.append(
-                GuardCheck("drift", "드리프트", True, f"{drift:.2f}% ≤ {max_drift:g}%")
+                GuardCheck(
+                    "drift",
+                    "드리프트",
+                    True,
+                    f"{signed:+.2f}% (상방 {max_drift:g}% · 하방 {max_drop:g}%)",
+                )
             )
 
     keys = cfg.get("preflight_keys") or ["chase", "book", "vwap", "strength"]
