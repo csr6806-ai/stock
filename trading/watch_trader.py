@@ -173,9 +173,9 @@ def format_watch_buy_report(out: WatchBuyResult) -> str:
     elif failed:
         title = "관심종목 자동 매수 주문 실패 (Watch Buy)"
     elif bought_today:
-        title = "관심종목 자동 매수 없음 · 당일 매수 유지 (Watch Buy)"
+        title = "관심종목 자동 매수 없음 · 오늘 산 종목은 추가 주문 없음 (Watch Buy)"
     elif pending_buys:
-        title = "관심종목 자동 매수 체결 대기 (Watch Buy)"
+        title = "관심종목 자동 매수 주문 접수 · 체결 확인 전 (Watch Buy)"
     else:
         title = "관심종목 자동 매수 없음 (Watch Buy)"
     news = "news 옵션 적용됨 (+AI 뉴스 분석)" if result.news else "news 미적용"
@@ -257,9 +257,9 @@ def format_watch_buy_report(out: WatchBuyResult) -> str:
         scale = item.chart.scale_in
         lines += [
             SEP,
-            f"[SKIP] {rank}. {item.chart.name} ({item.chart.code}) — "
-            f"총점 {item.total}점{_news_tag(item.news_pts)} / 매수 스킵",
-            f"* 사유: 관심종목 스크리닝 점수 미달 (기준 {result.min_score}점 미만)",
+            f"[미주문] {rank}. {item.chart.name} ({item.chart.code}) — "
+            f"총점 {item.total}점{_news_tag(item.news_pts)} / 점수 미달, 이번 실행 주문 없음",
+            f"* 미주문: 관심종목 스크리닝 점수 미달 (기준 {result.min_score}점 미만)",
             f"* 점수: {rank_summary(item)}",
         ]
         if scale and scale.held:
