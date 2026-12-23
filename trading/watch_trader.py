@@ -162,12 +162,20 @@ def format_watch_buy_report(out: WatchBuyResult) -> str:
 
     result = out.buy
     screen = out.screen
+    from trading.auto_buy import already_bought_today, pending_buy_wait
+
     ordered = [c for c in result.ranked if c.ordered]
     failed = [c for c in result.ranked if c.error]
+    bought_today = [c for c in result.ranked if already_bought_today(c)]
+    pending_buys = [c for c in result.ranked if pending_buy_wait(c)]
     if ordered:
         title = "관심종목 자동 매수 실행 (Watch Buy)"
     elif failed:
         title = "관심종목 자동 매수 주문 실패 (Watch Buy)"
+    elif bought_today:
+        title = "관심종목 자동 매수 없음 · 당일 매수 유지 (Watch Buy)"
+    elif pending_buys:
+        title = "관심종목 자동 매수 체결 대기 (Watch Buy)"
     else:
         title = "관심종목 자동 매수 없음 (Watch Buy)"
     news = "news 옵션 적용됨 (+AI 뉴스 분석)" if result.news else "news 미적용"
