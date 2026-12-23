@@ -217,7 +217,15 @@
     "traffic_min_ratio": 3.0,
     "traffic_min_z": 2.0,
     "traffic_surge_cap_pct": 15.0,
-    "traffic_half_pct": 5.0
+    "traffic_half_pct": 5.0,
+    "sell_on_news_ignore_minor_regex": true,
+    "sell_on_news_min_base_pts": 4,
+    "sell_on_news_strong_supply_min": 75,
+    "major_upcoming_min_pts": 6,
+    "minor_exhausted_score": 40,
+    "traffic_adverse_drop_pct": -3.0,
+    "traffic_adverse_score": 20,
+    "traffic_peak_min_gain_pct": 3.0
   },
   "portfolio_risk": {
     "enabled": true,
