@@ -82,7 +82,7 @@ class TieredScaleTest(unittest.TestCase):
                 preflight_max_drift_pct=1.0,
                 cfg=_CFG,
             ),
-            0.50,
+            0.75,
         )
         self.assertAlmostEqual(
             _resolve_entry_soft_scale(["NEAR_MISS_LIQ", "NEAR_MISS_RR"], cfg=_CFG),
@@ -93,7 +93,7 @@ class TieredScaleTest(unittest.TestCase):
                 ["NEAR_MISS_LIQ", "NEAR_MISS_RR", "NEAR_MISS_BOOK"],
                 cfg=_CFG,
             ),
-            0.25,
+            0.50,
         )
 
     def test_record_entry_soft_does_not_relax(self) -> None:
@@ -134,8 +134,12 @@ class TieredScaleTest(unittest.TestCase):
         report = format_tiered_soften_report([c], _CFG)
         self.assertIn("[1] 복합 감액 등급 적용 내역", report)
         self.assertIn("최종 배율 75% (0.75)", report)
-        self.assertIn("GEMINI_CAUTION_HIGH", report)
-        self.assertIn("ENTRY_SOFT_SINGLE", report)
+        self.assertIn("AI 매수 경계", report)
+        self.assertIn("진입 필터 근접 완화", report)
+        self.assertIn("AI 주의 · 75점 이상", report)
+        self.assertIn("진입 근접 1개", report)
+        self.assertNotIn("GEMINI_BORDER", report)
+        self.assertNotIn("ENTRY_SOFT", report)
         self.assertIn("비곱셈 최소 배율 원칙 적용", report)
         emoji = re.compile("[\U0001F300-\U0001F9FF\U00002600-\U000027BF\U0001F600-\U0001F64F]+")
         self.assertIsNone(emoji.search(report))

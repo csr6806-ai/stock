@@ -272,6 +272,69 @@ class AutoBuyResult:
 
 # 가드 soft 묶음 태그 — soft_passes / preflight 는 이 한 장으로만 배율 적용
 ENTRY_SOFT_TAG = "ENTRY_SOFT"
+_SOFTEN_LABELS = {
+    "GEMINI_BORDER": "AI 매수 경계",
+    "ENTRY_SOFT": "진입 필터 근접 완화",
+    "STALE_SIGNAL": "매수 신호 지연",
+    "SECTOR_CROWD": "섹터 과밀",
+    "PREFLIGHT_DRIFT": "주문 직전 가격 차이",
+    "NEAR_MISS_RR": "손익비 근접",
+    "NEAR_MISS_LIQ": "유동성 근접",
+    "NEAR_MISS_SPREAD": "호가 차이 근접",
+    "NEAR_MISS_BOOK": "호가 잔량 근접",
+    "NEAR_MISS_VWAP": "VWAP 근접",
+    "NEAR_MISS_VOLUME": "거래량 근접",
+    "NEAR_MISS_RSI": "RSI 근접",
+    "NEAR_MISS_MACD": "MACD 근접",
+    "NEAR_MISS_CHASE": "추격 근접",
+    "NEAR_MISS": "진입 조건 근접",
+}
+_GRADE_LABELS = {
+    "GEMINI_CAUTION_HIGH": "AI 주의 · 75점 이상",
+    "GEMINI_CAUTION_MID": "AI 주의 · 75점 미만",
+    "GEMINI_REJECT_MID": "AI 거절 · 70점 이상",
+    "GEMINI_REJECT_LOW": "AI 거절 · 70점 미만",
+    "GEMINI_NONE": "AI 감액 없음",
+    "GEMINI_FLAT": "AI 일괄 감액",
+    "ENTRY_SOFT_SINGLE": "진입 근접 1개",
+    "ENTRY_SOFT_MULTI_2": "진입 근접 2개",
+    "ENTRY_SOFT_MULTI_3+": "진입 근접 3개 이상",
+    "ENTRY_SOFT_DRIFT_MID": "주문 직전 가격 차이",
+    "ENTRY_SOFT_NONE": "진입 근접 없음",
+    "ENTRY_SOFT_FLAT": "진입 근접 일괄 감액",
+    "STALE_MILD": "신호 지연 가벼움",
+    "STALE_MID": "신호 지연 보통",
+    "STALE_SEVERE": "신호 지연 큼",
+    "STALE_FRESH": "신호 유효",
+    "STALE_FLAT": "신호 지연 일괄 감액",
+    "CROWD_OVER_1": "섹터 유지 순위 1칸 초과",
+    "CROWD_OVER_2": "섹터 유지 순위 2칸 초과",
+    "CROWD_OVER_3+": "섹터 유지 순위 3칸 이상 초과",
+    "CROWD_KEEP": "섹터 유지 순위 안",
+    "CROWD_FLAT": "섹터 과밀 일괄 감액",
+}
+
+
+def soften_reason_label(tag: str) -> str:
+    """리포트에 보이는 감액 사유 이름."""
+    raw = str(tag or "").strip()
+    if not raw:
+        return ""
+    if raw in _SOFTEN_LABELS:
+        return _SOFTEN_LABELS[raw]
+    if raw.startswith("NEAR_MISS_"):
+        return "진입 조건 근접"
+    return raw
+
+
+def soften_grade_label(grade: str) -> str:
+    """등급 토큰을 한글 설명으로 바꾼다. 배율 숫자는 뒤에 남긴다."""
+    text = str(grade or "").strip()
+    if not text:
+        return ""
+    name, _, scale = text.partition(":")
+    label = _GRADE_LABELS.get(name, soften_reason_label(name))
+    return f"{label} · 배율 {scale}" if scale else label
 # 플래그 개수·배율 하한 검사에서 제외 (배정 곱에는 포함) — AI 경계는 가드 soft 와 독립
 _DEFAULT_ORTHOGONAL_SOFTEN = frozenset({"GEMINI_BORDER"})
 # 레거시·세부 태그를 ENTRY_SOFT 버킷으로 접기
@@ -493,8 +556,9 @@ def _resolve_entry_soft_scale(
         return max(0.1, min(1.0, _cfg_float(cfg, "near_miss_scale", 0.5)))
     mild, mid, severe = _soften_tier_scales(cfg)
     severe_n = int(_cfg_float(cfg, "entry_soft_severe_count", 3))
+    # 진입 필터 근접 완화는 심각 배율 0.25까지 내리지 않는다. 3개 이상이어도 0.50.
     if len(clean) >= max(3, severe_n):
-        return severe
+        return mid
     if len(clean) == 2:
         return mid
     if len(clean) == 1 and clean[0] == "PREFLIGHT_DRIFT":
@@ -506,7 +570,7 @@ def _resolve_entry_soft_scale(
             limit = None
         ratio_cut = _cfg_float(cfg, "entry_soft_drift_mid_ratio", 0.7)
         if drift is not None and limit is not None and limit > 0 and (drift / limit) >= ratio_cut:
-            return mid
+            return mild
     return mild
 
 
@@ -650,9 +714,10 @@ def _format_soften_labels(c: BuyCandidate) -> list[str]:
     details = list(dict.fromkeys(c.soften_details or []))
     for r in list(dict.fromkeys(c.soften_reasons or [])):
         if r == ENTRY_SOFT_TAG and details:
-            labels.append(f"{ENTRY_SOFT_TAG}({', '.join(details)})")
+            shown = [soften_reason_label(item) for item in _entry_soft_detail_tags(details)]
+            labels.append(f"{soften_reason_label(r)}({', '.join(shown)})" if shown else soften_reason_label(r))
         else:
-            labels.append(r)
+            labels.append(soften_reason_label(r))
     return labels
 
 
@@ -1760,7 +1825,7 @@ async def cascade_orders(
             soft_scale = max(0.1, min(1.0, soft_scale))
             _record_entry_soft(c, soft_scale, details)
             _append_soften_detail(c, _entry_soft_grade(c.soften_details, cfg=soft_cfg))
-            note = f"근접완화 {labels} 배정×{soft_scale:g}({ENTRY_SOFT_TAG})"
+            note = f"근접완화 {labels} 배정×{soft_scale:g}({soften_reason_label(ENTRY_SOFT_TAG)})"
             c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             c.gemini_scale = min(c.gemini_scale, soft_scale)
         # A10: 주문 직전 preflight — 드리프트·microstructure 재검증
@@ -1813,7 +1878,7 @@ async def cascade_orders(
                         cfg=soft_cfg,
                     ),
                 )
-                note = f"preflight근접 {labels} ×{pf_scale:g}({ENTRY_SOFT_TAG})"
+                note = f"주문직전 근접 {labels} ×{pf_scale:g}({soften_reason_label(ENTRY_SOFT_TAG)})"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
             if fresh_px > 0:
                 c.price = fresh_px
@@ -1857,7 +1922,9 @@ async def cascade_orders(
                 note = f"복합감액×{combined_scale:g} {alloc:,}→{scaled:,}원"
                 c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
                 _note_cap(c, alloc, scaled, "COMBINED_SCALE")
-                labels = "·".join(dict.fromkeys(c.soften_reasons or [])) or "감액 사유"
+                labels = "·".join(
+                    soften_reason_label(tag) for tag in dict.fromkeys(c.soften_reasons or [])
+                ) or "감액 사유"
                 _size_step(
                     c,
                     "복합감액",
@@ -2548,20 +2615,20 @@ def format_tiered_soften_report(candidates: list[BuyCandidate], cfg: dict | None
         details = list(c.soften_details or [])
         for tag, scale in (c.scale_factors or {}).items():
             if tag == "GEMINI_BORDER":
-                grade = _grade_token(details, ("GEMINI_",)) or "GEMINI_BORDER"
-                lines.append(f"  - GEMINI_BORDER: {scale:g} ({grade}, 점수 {int(c.score)}점)")
+                grade = soften_grade_label(_grade_token(details, ("GEMINI_",)) or "GEMINI_BORDER")
+                lines.append(f"  - {soften_reason_label(tag)}: {scale:g} ({grade}, 점수 {int(c.score)}점)")
             elif tag == "ENTRY_SOFT" or _is_entry_soft_family(tag):
-                grade = _grade_token(details, ("ENTRY_SOFT_",)) or "ENTRY_SOFT"
-                extras = [d for d in _entry_soft_detail_tags(details)]
+                grade = soften_grade_label(_grade_token(details, ("ENTRY_SOFT_",)) or "ENTRY_SOFT")
+                extras = [soften_reason_label(d) for d in _entry_soft_detail_tags(details)]
                 extra = f", {extras[0]}" if extras else ""
-                lines.append(f"  - ENTRY_SOFT: {float(scale):g} ({grade}{extra})")
+                lines.append(f"  - {soften_reason_label('ENTRY_SOFT')}: {float(scale):g} ({grade}{extra})")
             elif tag == "SECTOR_CROWD":
-                grade = _grade_token(details, ("CROWD_",)) or "SECTOR_CROWD"
+                grade = soften_grade_label(_grade_token(details, ("CROWD_",)) or "SECTOR_CROWD")
                 rank = _detail_value(details, "CROWD_RANK:")
                 rank_bit = f", 섹터 {rank}위" if rank else ""
-                lines.append(f"  - SECTOR_CROWD: {float(scale):g} ({grade}{rank_bit})")
+                lines.append(f"  - {soften_reason_label(tag)}: {float(scale):g} ({grade}{rank_bit})")
             elif tag == "STALE_SIGNAL":
-                grade = _grade_token(details, ("STALE_",)) or "STALE_SIGNAL"
+                grade = soften_grade_label(_grade_token(details, ("STALE_",)) or "STALE_SIGNAL")
                 age_raw = _detail_value(details, "STALE_AGE_SEC:")
                 age_bit = ""
                 try:
@@ -2569,9 +2636,9 @@ def format_tiered_soften_report(candidates: list[BuyCandidate], cfg: dict | None
                         age_bit = f", 경과 {max(1, int(round(int(age_raw) / 60)))}분"
                 except (TypeError, ValueError):
                     age_bit = ""
-                lines.append(f"  - STALE_SIGNAL: {float(scale):g} ({grade}{age_bit})")
+                lines.append(f"  - {soften_reason_label(tag)}: {float(scale):g} ({grade}{age_bit})")
             else:
-                lines.append(f"  - {tag}: {float(scale):g}")
+                lines.append(f"  - {soften_reason_label(tag)}: {float(scale):g}")
     enabled = _tiered_soften_enabled(cfg) if cfg else True
     state = "활성" if enabled else "비활성"
     lines.append(f"> 요약: 비곱셈 최소 배율 원칙 적용 (0.75/0.50/0.25 세분화 {state})")
@@ -2654,7 +2721,7 @@ def format_anti_overfilter_summary(candidates: list[BuyCandidate]) -> str:
         SEP,
         "[1] 자동매수 과잉필터 완화 및 기회비용 요약",
         f"* 복합감액 판정: 통과 {override_n + kept_n}건 (고확신예외 {override_n}, 배율유지 {kept_n}) / 스킵 {skip_n}건",
-        f"- 이중벌점 제외: SECTOR_CROWD {crowd_n}건 (플래그 카운트 미포함, 배율만 반영)",
+        f"- 이중벌점 제외: 섹터 과밀 {crowd_n}건 (사유 개수에는 넣지 않고 배율만 반영)",
         f"- 섹터 종목수: 저비중 우회 {bypass_n}건 (COUNT_BYPASS)",
         f"- 사후검증 기록: buy_skip_audit.jsonl 누적 {audit_n}건 (스킵 사유별 추적)",
         "> 요약: 과보수 중첩 차단 완화 완료 (하드 리스크·VI·1R 한도 유지)",
@@ -2868,7 +2935,7 @@ def _rank_tag(c: BuyCandidate) -> str:
     if c.error:
         return "[주문 실패]"
     if c.ordered:
-        return f"[{c.rank} · 이번 주문]"
+        return f"[점수 순위 {c.rank}위 · 이번 실행 주문]"
     if already_bought_today(c):
         return f"[금일 {_bought_step(c)}차 매수 · 추가 미주문]"
     if pending_buy_wait(c):
