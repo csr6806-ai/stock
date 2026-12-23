@@ -173,7 +173,12 @@ def run_kis_watch_buy(
                                 spent = qty * pr
                                 left -= spent
                                 pending.append((code, spent))
-                                note_entry_success(code)
+                                held = (
+                                    portfolio is not None
+                                    and portfolio.position(code) is not None
+                                    and int(getattr(portfolio.position(code), "qty", 0) or 0) > 0
+                                )
+                                note_entry_success(code, new_entry=not held)
         except KisSessionError as exc:
             row.error = str(exc)[:100]
         result.ranked.append(row)

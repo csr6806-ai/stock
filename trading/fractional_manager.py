@@ -621,6 +621,13 @@ class FractionalOrderManager:
                     self._apply_fill(code, order.ord_no, abs(held - order.held_before), "잔고 변화 확인")
                 else:
                     self._drop_order(code, order.ord_no)
+                    if order.side == SIDE_BUY and int(order.held_before or 0) <= 0:
+                        try:
+                            from trading.entry_guard import release_entry
+
+                            release_entry(code)
+                        except Exception as exc:
+                            print(f"[fractional] 진입 기록 해제 실패: {exc}", flush=True)
                 continue
             filled, open_qty = self._fill_progress(host, code, order)
             if filled < 0:
@@ -630,6 +637,16 @@ class FractionalOrderManager:
                 continue
             if filled > 0:
                 self._apply_fill(code, order.ord_no, filled, "체결 확인")
+            elif order.side == SIDE_BUY and open_qty == 0:
+                held_before = int(order.held_before or 0)
+                self._drop_order(code, order.ord_no)
+                if held_before <= 0:
+                    try:
+                        from trading.entry_guard import release_entry
+
+                        release_entry(code)
+                    except Exception as exc:
+                        print(f"[fractional] 진입 기록 해제 실패: {exc}", flush=True)
 
     # ------------------------------------------------------------------ 체결 확인 스레드
 
