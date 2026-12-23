@@ -52,7 +52,7 @@ _MAX_BUDGET_TOKENS = frozenset({"max", "all", "전액", "최대"})
 USAGE = (
     "사용법:\n"
     "  auto / auto buy — D+2 추정예수금 전액 · 조건 0 1 2 3 4\n"
-    "  auto buy {투자금액} [조건식번호] [news] — recmtotal 총점 매수하한↑ 종목을 점수 순위대로 매수 (3분할, 같은 종목은 하루 1회)\n"
+    "  auto buy {투자금액} [조건식번호] [news] — recmtotal 총점 매수하한↑ 종목을 점수 순위대로 매수 (3분할, 같은 종목은 하루 1회, 총점 70점 초과는 오전·오후 각 1회)\n"
     "    (Gemini 게이트 + 지정가 follow-up(buy_time) · 매도 U티어 정렬 · 리밸런스 우량보호)\n"
     "    예: auto · auto buy · auto buy 1000000 · auto buy max · auto buy news\n"
     "  auto score — 종합 점수 매수 하한 조회 · auto score {0~100} — 변경 (예: auto score 50)\n"
@@ -251,7 +251,7 @@ def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = Fa
     budget_note = "최대 예수금" if use_max_deposit else f"{budget:,}원"
     max_dep = use_max_deposit or is_max_deposit_mode(budget, deposit, cfg)
     split_note = (
-        f"최대예수금 모드 — {MAX_STEP}분할 (타겟의 1/{MAX_STEP}씩, 같은 종목은 하루 1회)"
+        f"최대예수금 모드 — {MAX_STEP}분할 (타겟의 1/{MAX_STEP}씩, 같은 종목은 하루 1회, 총점 70점 초과는 오전·오후 각 1회)"
         if max_dep
         else f"{MAX_STEP}분할 매수 (종목별 타겟 예산의 1/{MAX_STEP}씩, 평가 500만원 이하면 최대 7회)"
     )

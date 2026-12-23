@@ -104,6 +104,7 @@ class FractionalState:
     sell_base_qty: int = 0
     last_updated: str = ""
     last_buy_day: str = ""  # 마지막 분할 매수 체결일 YYYY-MM-DD. 같은 날 다음 회차 차단
+    last_buy_at: str = ""  # 마지막 분할 매수 체결 시각. 총점 70점 초과 종목의 오전·오후 구분
     pending: list[PendingOrder] = field(default_factory=list)
 
     @property
@@ -239,32 +240,106 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+HIGH_SCORE_SPLIT_OVER = 70  # 총점이 이 점수를 넘으면 오전·오후 각 1회
+SPLIT_PM_HOUR = 12  # 12:00부터 오후
+_SESSION_UNKNOWN = "?"
+
+
+def buy_session(when: datetime | None = None) -> str:
+    """오전은 12:00 전, 오후는 12:00부터."""
+    moment = when or datetime.now()
+    return "오전" if moment.hour < SPLIT_PM_HOUR else "오후"
+
+
+def _session_from_stamp(stamp: str) -> str | None:
+    text = str(stamp or "").strip()
+    if len(text) < 13 or text[10] not in (" ", "T"):
+        return None
+    try:
+        hour = int(text[11:13])
+    except ValueError:
+        return None
+    if hour < 0 or hour > 23:
+        return None
+    return "오전" if hour < SPLIT_PM_HOUR else "오후"
+
+
+def high_score_split(score: int | float | None) -> bool:
+    try:
+        return score is not None and int(score) > HIGH_SCORE_SPLIT_OVER
+    except (TypeError, ValueError):
+        return False
+
+
 def split_buy_done_today(
     code: str,
     state: FractionalState | None = None,
     *,
     today: str | None = None,
     held: bool | None = None,
+    score: int | float | None = None,
+    now: datetime | None = None,
 ) -> bool:
-    """보유 중인 종목의 분할 매수가 오늘 이미 체결됐으면 True. 다음 회차는 다음 날.
+    """보유 중인 종목의 오늘 분할 매수가 이번 회차를 막으면 True.
 
+    기본은 하루 1회. 총점이 70점을 넘으면 오전 1회·오후 1회까지 허용한다.
     전량 매도되어 보유가 없으면(held=False) 당일 재진입을 막지 않는다.
     """
+    return bool(split_buy_skip_reason(code, state, today=today, held=held, score=score, now=now))
+
+
+def split_buy_skip_reason(
+    code: str,
+    state: FractionalState | None = None,
+    *,
+    today: str | None = None,
+    held: bool | None = None,
+    score: int | float | None = None,
+    now: datetime | None = None,
+) -> str:
+    """이번 분할 매수를 막는 사유. 막을 이유가 없으면 빈 문자열."""
     if held is False:
-        return False
-    day = (today or datetime.now().strftime("%Y-%m-%d"))[:10]
+        return ""
+    moment = now or datetime.now()
+    day = (today or moment.strftime("%Y-%m-%d"))[:10]
+    sessions = _today_buy_sessions(code, state, day)
+    if not sessions:
+        return ""
+    if not high_score_split(score):
+        return "당일 분할 매수 완료 — 다음 회차는 다음 거래일"
+    if _SESSION_UNKNOWN in sessions or len(sessions) >= 2:
+        return "당일 분할 매수 완료 — 다음 회차는 다음 거래일"
+    current = buy_session(moment)
+    if current not in sessions:
+        return ""
+    if current == "오전" and "오후" not in sessions:
+        return "오전 분할 매수 완료 — 총점 70점 초과는 오후 1회 추가"
+    return "당일 분할 매수 완료 — 다음 회차는 다음 거래일"
+
+
+def _today_buy_sessions(code: str, state: FractionalState | None, day: str) -> set[str]:
+    """오늘 매수가 있었던 오전·오후. 시각을 모르면 하루 1회로 막기 위해 '?' 를 넣는다."""
+    norm = normalize_stk_cd(code)
+    sessions = set(_today_buy_times(day).get(norm, ()))
     if state is not None and str(state.last_buy_day or "")[:10] == day:
-        return True
-    return normalize_stk_cd(code) in _today_buy_codes(day)
+        last_at = str(getattr(state, "last_buy_at", "") or "")
+        stamped = _session_from_stamp(last_at)
+        if stamped and last_at.startswith(day):
+            sessions.add(stamped)
+        elif not sessions:
+            sessions.add(_SESSION_UNKNOWN)
+    elif not sessions and norm in _today_buy_codes(day):
+        sessions.add(_SESSION_UNKNOWN)
+    return sessions
 
 
-def _today_buy_codes(day: str) -> set[str]:
-    """당일 체결 CSV 의 매수 종목. 재시작·구 상태 파일에도 하루 1회를 맞춘다."""
+def _today_buy_times(day: str) -> dict[str, set[str]]:
+    """당일 체결 CSV 의 종목별 매수 오전·오후."""
     import csv
 
     from utils.trade_log_paths import existing_logs_for_day
 
-    codes: set[str] = set()
+    found: dict[str, set[str]] = {}
     stamp = day.replace("-", "")
     for path in existing_logs_for_day(stamp):
         try:
@@ -274,11 +349,19 @@ def _today_buy_codes(day: str) -> set[str]:
                     if "매수" not in side:
                         continue
                     code = normalize_stk_cd(str(row.get("종목코드") or ""))
-                    if code:
-                        codes.add(code)
+                    session = _session_from_stamp(str(row.get("체결시간") or ""))
+                    if not code:
+                        continue
+                    bucket = found.setdefault(code, set())
+                    bucket.add(session or _SESSION_UNKNOWN)
         except OSError:
             continue
-    return codes
+    return found
+
+
+def _today_buy_codes(day: str) -> set[str]:
+    """당일 체결 CSV 의 매수 종목. 재시작·구 상태 파일에도 하루 1회를 맞춘다."""
+    return set(_today_buy_times(day))
 
 
 def _notify(text: str) -> None:
@@ -322,6 +405,7 @@ class FractionalOrderManager:
                     sell_base_qty=int(raw.get("sell_base_qty") or 0),
                     last_updated=str(raw.get("last_updated") or ""),
                     last_buy_day=str(raw.get("last_buy_day") or "")[:10],
+                    last_buy_at=str(raw.get("last_buy_at") or ""),
                     pending=pending,
                 )
             except (TypeError, ValueError):
@@ -490,7 +574,9 @@ class FractionalOrderManager:
             s.last_updated = _now()
             if order.side == SIDE_BUY:
                 s.buy_step = max(s.buy_step, order.to_step)
-                s.last_buy_day = datetime.now().strftime("%Y-%m-%d")
+                filled_at = datetime.now()
+                s.last_buy_day = filled_at.strftime("%Y-%m-%d")
+                s.last_buy_at = filled_at.isoformat(timespec="seconds")
                 if s.sell_step:
                     s.sell_step, s.sell_base_qty = 0, 0  # 분할 매도 도중 다시 매수했으면 매도 진행률은 새로 센다
                 msg = "\n".join([
