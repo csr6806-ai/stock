@@ -93,6 +93,12 @@ class FollowupSessionStats:
     adaptive_chase_to: float = 0.0
     adaptive_vwap_from: float = 0.0
     adaptive_vwap_to: float = 0.0
+    pullback_allowed_count: int = 0
+    bear_tightened_count: int = 0
+    panic_market_blocked_count: int = 0
+    drift_pct_sum: float = 0.0
+    drift_n: int = 0
+    pullback_filled: int = 0
 
     def note_amend(self, chase_pct: float | None, rr: float | None) -> None:
         self.amended += 1
@@ -164,30 +170,121 @@ def _job_entry_score(job) -> float | None:
         return None
 
 
+class _FollowupLimits(tuple):
+    """(chase, vwap, rr) 하위 호환 + 국면별 스프레드·시장가 허용."""
+
+    max_spread_ticks: int
+    allow_market_fallback: bool
+    market_state: str
+
+    def __new__(
+        cls,
+        chase: float,
+        vwap: float,
+        rr: float,
+        *,
+        max_spread_ticks: int,
+        allow_market_fallback: bool,
+        market_state: str,
+    ):
+        obj = super().__new__(cls, (float(chase), float(vwap), float(rr)))
+        obj.max_spread_ticks = int(max_spread_ticks)
+        obj.allow_market_fallback = bool(allow_market_fallback)
+        obj.market_state = str(market_state or "SIDEWAYS")
+        return obj
+
+
+def _regime_bucket(regime: str | None) -> str:
+    state = str(regime or "").strip().upper().replace("_", " ")
+    if not state or state in ("NEUTRAL", "SIDEWAYS", "FLAT"):
+        return "SIDEWAYS"
+    if state in ("BULL", "STRONG BULL"):
+        return "BULL"
+    if state == "PANIC":
+        return "PANIC"
+    if state == "BEAR":
+        return "BEAR"
+    return "SIDEWAYS"
+
+
+def signed_drift_pct(price: float, anchor: float) -> float:
+    try:
+        px = float(price)
+        base = float(anchor)
+    except (TypeError, ValueError):
+        return 0.0
+    if base <= 0:
+        return 0.0
+    return round((px - base) / base * 100.0, 3)
+
+
+def drift_dir(signed: float) -> str:
+    try:
+        value = float(signed)
+    except (TypeError, ValueError):
+        return "flat"
+    if value > 0.05:
+        return "up"
+    if value < -0.05:
+        return "down"
+    return "flat"
+
+
 def _effective_followup_limits(
     job,
     cfg: dict | None,
     *,
     regime: str | None = None,
-) -> tuple[float, float, float]:
-    """추격·VWAP 상한과 최소 R:R. BULL·고확신만 소폭 완화하고 R:R 하한은 유지."""
+) -> _FollowupLimits:
+    """추격·VWAP·R:R. BULL·고확신은 완화, BEAR·PANIC은 대칭으로 조인다."""
     cfg = cfg or {}
     base_chase = _cfg_float(
         cfg, "followup_max_chase_pct", _cfg_float(cfg, "max_chase_pct", 1.2)
     )
     base_vwap = _cfg_float(cfg, "followup_vwap_max_premium_pct", 2.5)
     base_rr = _cfg_float(cfg, "followup_min_rr", 1.3)
+    try:
+        base_spread = int(cfg.get("followup_max_spread_ticks", cfg.get("max_spread_ticks", 3)) or 3)
+    except (TypeError, ValueError):
+        base_spread = 3
+    allow_market = bool(cfg.get("allow_market_fallback", True))
+    bucket = _regime_bucket(regime)
     score = _job_entry_score(job)
     high = _cfg_float(cfg, "followup_high_score_min", 75.0)
-    is_bull_hi = score is not None and score >= high and _is_bull_regime(regime)
-    if not is_bull_hi:
-        return base_chase, base_vwap, base_rr
-    bonus = _cfg_float(cfg, "followup_bull_chase_bonus_pct", 0.4)
-    hard = _cfg_float(cfg, "followup_max_chase_hard_cap_pct", 2.0)
-    vwap_bonus = _cfg_float(cfg, "followup_bull_vwap_bonus_pct", 0.5)
-    widened = base_chase + bonus
-    eff_chase = min(hard, widened) if hard > 0 else widened
-    return eff_chase, base_vwap + vwap_bonus, base_rr
+    chase, vwap, rr = base_chase, base_vwap, base_rr
+    spread = base_spread
+    if bucket == "BULL" and score is not None and score >= high:
+        bonus = _cfg_float(cfg, "followup_bull_chase_bonus_pct", 0.4)
+        hard = _cfg_float(cfg, "followup_max_chase_hard_cap_pct", 2.0)
+        vwap_bonus = _cfg_float(cfg, "followup_bull_vwap_bonus_pct", 0.5)
+        widened = base_chase + bonus
+        chase = min(hard, widened) if hard > 0 else widened
+        vwap = base_vwap + vwap_bonus
+    elif bucket in ("BEAR", "PANIC"):
+        floor = _cfg_float(cfg, "followup_chase_min_floor_pct", 0.5)
+        delta = _cfg_float(cfg, "followup_bear_chase_delta_pct", -0.4)
+        vwap_delta = _cfg_float(cfg, "followup_bear_vwap_delta_pct", -0.5)
+        rr_bonus = _cfg_float(cfg, "followup_bear_min_rr_bonus", 0.3)
+        try:
+            bear_spread = int(cfg.get("followup_bear_max_spread_ticks", 2) or 2)
+        except (TypeError, ValueError):
+            bear_spread = 2
+        chase = max(floor, base_chase + delta)
+        vwap = max(1.0, base_vwap + vwap_delta)
+        rr = base_rr + rr_bonus
+        spread = min(base_spread, bear_spread) if base_spread > 0 else bear_spread
+        if bucket == "PANIC":
+            chase = floor
+            if bool(cfg.get("followup_panic_block_market", True)):
+                allow_market = False
+    return _FollowupLimits(
+        chase,
+        vwap,
+        rr,
+        max_spread_ticks=spread,
+        allow_market_fallback=allow_market,
+        market_state=bucket,
+    )
 
 
 def _followup_regime(host: str, stk_cd: str) -> str | None:
@@ -241,11 +338,14 @@ def evaluate_followup_action(
     except (TypeError, ValueError):
         max_age = 300.0
     job_view = {"entry_score": entry_score}
-    max_chase, max_vwap, min_rr = _effective_followup_limits(job_view, cfg, regime=regime)
-    try:
-        max_spread = float(cfg.get("followup_max_spread_ticks", cfg.get("max_spread_ticks", 3)))
-    except (TypeError, ValueError):
-        max_spread = 3.0
+    limits = _effective_followup_limits(job_view, cfg, regime=regime)
+    max_chase, max_vwap, min_rr = limits
+    max_spread = float(limits.max_spread_ticks)
+    if limits.market_state in ("BEAR", "PANIC"):
+        with _stats_lock:
+            _session_stats.bear_tightened_count += 1
+            if limits.market_state == "PANIC" and not limits.allow_market_fallback:
+                _session_stats.panic_market_blocked_count += 1
     rest_on_chase = bool(cfg.get("followup_rest_on_max_chase", True))
     vwap_optional = bool(cfg.get("followup_vwap_optional_on_miss", True))
     if (
@@ -481,7 +581,16 @@ def format_followup_adaptive_summary(stats: FollowupSessionStats | None = None) 
             f"- 대기유지: HOLD_MAX_CHASE {rested}건 "
             f"(0.8x 조기취소 방지, 눌림목 체결대기)"
         ),
-        "> 요약: 과보수 취소·일시보류 완화 완료 (VI·R:R 1.3 하한 유지)",
+        (
+            f"- 국면 보정: 하락 강화 {s.bear_tightened_count}건 / "
+            f"시장가 차단 {s.panic_market_blocked_count}건 / "
+            f"눌림 체결 {s.pullback_filled}건"
+        ),
+        (
+            f"- 평균 앵커 대비 체결 드리프트: "
+            f"{(s.drift_pct_sum / s.drift_n) if s.drift_n else 0.0:+.2f}%"
+        ),
+        "> 요약: 과보수 취소·일시보류 완화 완료 (VI·R:R 하한은 국면별로 유지)",
         SEP,
     ]
     return "\n".join(lines)
@@ -499,8 +608,14 @@ def record_buy_followup_outcome(
     proposed_price: float = 0,
     detail: str = "",
     blocked_notional: float = 0,
+    market_state: str = "",
+    effective_max_chase_pct: float | None = None,
+    effective_min_rr: float | None = None,
+    effective_max_spread_ticks: int | None = None,
 ) -> None:
     """매수 추격정정 판정 append (사후 복기용)."""
+    drift = signed_drift_pct(proposed_price, orig_price)
+    direction = drift_dir(drift)
     row = {
         "at": datetime.now().isoformat(timespec="seconds"),
         "date": f"{datetime.now():%Y-%m-%d}",
@@ -515,7 +630,21 @@ def record_buy_followup_outcome(
         "proposed_price": float(proposed_price or 0),
         "detail": str(detail or "")[:240],
         "blocked_notional": float(blocked_notional or 0),
+        "market_state": str(market_state or ""),
+        "drift_pct_vs_anchor": drift,
+        "drift_dir": direction,
+        "effective_max_chase_pct": None
+        if effective_max_chase_pct is None
+        else round(float(effective_max_chase_pct), 4),
+        "effective_min_rr": None if effective_min_rr is None else round(float(effective_min_rr), 4),
+        "effective_max_spread_ticks": effective_max_spread_ticks,
     }
+    if status == "filled":
+        with _stats_lock:
+            _session_stats.drift_pct_sum += drift
+            _session_stats.drift_n += 1
+            if direction == "down":
+                _session_stats.pullback_filled += 1
     try:
         _OUTCOME_PATH.parent.mkdir(parents=True, exist_ok=True)
         with _OUTCOME_PATH.open("a", encoding="utf-8") as f:
@@ -1218,7 +1347,16 @@ def _run_job(job: BuyFollowupJob) -> None:
     label = f"{job.stk_nm}({job.stk_cd})"
     max_steps = int(guards.get("max_followup_steps", 10) or 10)
     regime = _followup_regime(job.host, job.stk_cd)
-    max_chase_pct, _, _ = _effective_followup_limits(job, guards, regime=regime)
+    limits = _effective_followup_limits(job, guards, regime=regime)
+    max_chase_pct = limits[0]
+    guards = {
+        **guards,
+        "max_chase_pct": max_chase_pct,
+        "followup_max_chase_pct": max_chase_pct,
+        "max_spread_ticks": limits.max_spread_ticks,
+        "followup_max_spread_ticks": limits.max_spread_ticks,
+        "allow_market_fallback": limits.allow_market_fallback,
+    }
 
     # 최초 주문가 앵커 — 이후 스텝 상향으로 덮어쓰지 않음
     anchor_price = float(job.orig_order_price or 0)
@@ -1252,7 +1390,16 @@ def _run_job(job: BuyFollowupJob) -> None:
         if not bool(guards.get("enabled", True)):
             return
         regime = _followup_regime(job.host, job.stk_cd)
-        max_chase_pct, _, _ = _effective_followup_limits(job, guards, regime=regime)
+        limits = _effective_followup_limits(job, guards, regime=regime)
+        max_chase_pct = limits[0]
+        guards = {
+            **guards,
+            "max_chase_pct": max_chase_pct,
+            "followup_max_chase_pct": max_chase_pct,
+            "max_spread_ticks": limits.max_spread_ticks,
+            "followup_max_spread_ticks": limits.max_spread_ticks,
+            "allow_market_fallback": limits.allow_market_fallback,
+        }
 
         pending, remain, row = _is_still_pending(job.host, job)
         if not pending:

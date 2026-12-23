@@ -59,7 +59,13 @@
     "followup_max_chase_hard_cap_pct": 2.0,
     "followup_bull_vwap_bonus_pct": 0.5,
     "followup_rest_on_max_chase": true,
-    "followup_vwap_optional_on_miss": true
+    "followup_vwap_optional_on_miss": true,
+    "followup_bear_chase_delta_pct": -0.4,
+    "followup_bear_vwap_delta_pct": -0.5,
+    "followup_bear_min_rr_bonus": 0.3,
+    "followup_bear_max_spread_ticks": 2,
+    "followup_chase_min_floor_pct": 0.5,
+    "followup_panic_block_market": true
   },
   "sell_followup": {
     "enabled": true,
@@ -555,6 +561,8 @@
     "soften_bull_regime_bonus_scale": 1.15,
     "preflight_enabled": true,
     "preflight_max_drift_pct": 1.0,
+    "preflight_asymmetric_drift": true,
+    "preflight_max_drop_pct": 2.0,
     "preflight_keys": ["chase", "book", "vwap", "strength"],
     "preflight_soft_scale": 0.5,
     "early_until": "10:30",
