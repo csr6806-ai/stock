@@ -49,7 +49,7 @@ npm run sync:vercel-env  # .env.local → Vercel env
 ```
 
 `main` 머지 후 **Vercel Production이 자동 배포**합니다. 웹 UI 변경은 텔레그램 `restart` / Oracle 봇 재기동이 필요 없습니다(봇·매매 프로세스와 별개).  
-헤더·로그인에 표시되는 UI 버전은 `web/src/lib/dashboard-version.ts` 의 `DASHBOARD_UI_VERSION`(현재 `v0.5.04`)이며, 운영 정본은 FastAPI `dashboard/version.py` 와 맞춥니다. 형식은 `v0.5.04` 이고, 팩/핫픽스마다 patch 를 올립니다.
+헤더·로그인에 표시되는 UI 버전은 `web/src/lib/dashboard-version.ts` 의 `DASHBOARD_UI_VERSION`(현재 `v0.5.05`)이며, 운영 정본은 FastAPI `dashboard/version.py` 와 맞춥니다. 형식은 `v0.5.05` 이고, 팩/핫픽스마다 patch 를 올립니다.
 
 Production URL 을 `NEXT_PUBLIC_SITE_URL` 에 넣고 다시 `sync:vercel-env` → Redeploy.
 

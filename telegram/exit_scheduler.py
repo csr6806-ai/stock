@@ -23,6 +23,7 @@ import threading
 from datetime import datetime
 
 from telegram.tel_send import send_message
+from utils.schedule_status import record_scheduler_heartbeat, run_recorded_job
 from utils.settings import (
     get_auto_buy_schedule,
     get_auto_position_advisor,
@@ -39,6 +40,15 @@ _thread: threading.Thread | None = None
 _done: set[str] = set()  # "YYYY-MM-DD HH:MM kind"
 
 
+def _market_start_slot() -> str:
+    try:
+        from utils.settings import get_market_hours
+
+        return str(get_market_hours()[0] or "09:00")
+    except Exception:
+        return "09:00"
+
+
 def _logged_in_host() -> str | None:
     from utils import session
 
@@ -52,7 +62,7 @@ def _run_sell_diagnosis(hhmm: str) -> None:
 
     if not _logged_in_host() or not is_market_open():
         print(f"[exit_scheduler] {hhmm} 정기 매도 진단 건너뜀 (로그인·장 시간 아님)", flush=True)
-        return
+        return "skipped"
     from utils.settings import get_event_driven
 
     cfg = get_event_driven()
@@ -94,10 +104,10 @@ def _run_auto_buy(hhmm: str) -> None:
     host = _logged_in_host()
     if not host or not is_market_open():
         print(f"[exit_scheduler] {hhmm} 정기 auto buy 건너뜀 (로그인·장 시간 아님)", flush=True)
-        return
+        return "skipped"
     _wait_until_entry_start(hhmm)
     if _stop_event.is_set():
-        return
+        return "skipped"
     cfg = get_auto_buy_schedule()
     budget = int(cfg.get("budget") or 0)
     cond = str(cfg.get("cond_seq") or "0,1,2,3,4").replace(",", " ")
@@ -117,7 +127,7 @@ def _run_auto_buy(hhmm: str) -> None:
             msg = f"[정기 자동매수 {hhmm}] 예수금 {budget:,}원 부족 — 실행 취소"
             print(f"[exit_scheduler] {msg}", flush=True)
             send_message(msg)
-            return
+            return "skipped"
         budget_label = f"최대 예수금 {budget:,}원"
     cmd = f"auto buy {budget} {cond}{news}".strip()
     print(f"[exit_scheduler] {hhmm} 정기 auto buy: {cmd}", flush=True)
@@ -133,12 +143,12 @@ def _run_recm_perf() -> None:
 
     host = _logged_in_host()
     if not host:
-        return
+        return "skipped"
     try:
         filled, still = update_forward_returns(host)
     except Exception as exc:
         print(f"[exit_scheduler] recm 성과 갱신 실패: {exc}", flush=True)
-        return
+        raise
     print(f"[exit_scheduler] recm 성과 갱신 {filled}칸 (기간 미도래 {still}행)", flush=True)
     if filled:
         send_message(f"[recm 성과 자동 갱신] 5·10·20거래일 수익률 {filled}칸 채움 · 기간 미도래 {still}행 (recm perf 로 확인)")
@@ -164,7 +174,7 @@ def _run_auto_position_review() -> None:
     host = _logged_in_host()
     if not host:
         print("[exit_scheduler] auto review 건너뜀 (로그인 아님)", flush=True)
-        return
+        return "skipped"
     try:
         from trading.auto_position_advisor import run_review
 
@@ -173,6 +183,7 @@ def _run_auto_position_review() -> None:
         print(f"[exit_scheduler] auto review\n{text}", flush=True)
     except Exception as exc:
         print(f"[exit_scheduler] auto review 실패: {exc}", flush=True)
+        raise
 
 
 def _run_watch_real_eod() -> None:
@@ -185,6 +196,7 @@ def _run_watch_real_eod() -> None:
         print(f"[exit_scheduler] watch real EOD digest\n{text}", flush=True)
     except Exception as exc:
         print(f"[exit_scheduler] watch real EOD 실패: {exc}", flush=True)
+        raise
 
 
 def _run_watch_real(account: str, hhmm: str, mode: str = "eval") -> None:
@@ -217,7 +229,7 @@ def _run_watch_real(account: str, hhmm: str, mode: str = "eval") -> None:
 
     if not _logged_in_host():
         print(f"[exit_scheduler] {hhmm} 타사 계좌 정기 점검({account}) 건너뜀 (로그인 아님)", flush=True)
-        return
+        return "skipped"
     print(f"[exit_scheduler] {hhmm} 타사 계좌 정기 점검({mode}): watch real {cmd_tail}", flush=True)
     reply = handle_watch_real(cmd_tail)
     if reply:
@@ -241,6 +253,8 @@ def _run_daily_briefing() -> None:
         run_daily_briefing()
     except Exception as exc:
         print(f"[exit_scheduler] 데일리 브리핑 실패: {exc}", flush=True)
+        _run_dev_prompt_queue_notify()
+        raise
     _run_dev_prompt_queue_notify()
 
 
@@ -262,6 +276,7 @@ def _run_dev_prompt_queue_notify() -> None:
 def _loop() -> None:
     print("정기 매도 진단·추천 성과 스케줄러 시작", flush=True)
     while not _stop_event.is_set():
+        record_scheduler_heartbeat("exit")
         now = datetime.now()
         weekday = now.weekday() < 5
         today, hhmm = now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
@@ -310,7 +325,23 @@ def _loop() -> None:
             key = f"{today} {at} {kind}"
             if hhmm == at and key not in _done:
                 _done.add(key)
-                threading.Thread(target=fn, args=args, name=f"exit-{kind}", daemon=True).start()
+                if kind.startswith("buy-"):
+                    job_key = "buy"
+                elif kind == "real-eod":
+                    job_key = "eod_digest"
+                elif kind.startswith("real-"):
+                    job_key = "real"
+                elif kind.startswith("auto-adv-"):
+                    job_key = "auto_adv"
+                else:
+                    job_key = kind
+                threading.Thread(
+                    target=run_recorded_job,
+                    args=(job_key, fn, *args),
+                    kwargs={"scheduler": "exit", "slot": at},
+                    name=f"exit-{kind}",
+                    daemon=True,
+                ).start()
         # 장 개시 직후: 유예된 watch sell 승인 대기 활성화 (하루 1회)
         try:
             from utils.market_hours import is_market_open
@@ -322,8 +353,9 @@ def _loop() -> None:
                 host = _logged_in_host()
                 if host:
                     threading.Thread(
-                        target=activate_deferred_sells,
-                        args=(host,),
+                        target=run_recorded_job,
+                        args=("deferred_sells", activate_deferred_sells, host),
+                        kwargs={"scheduler": "exit", "slot": _market_start_slot()},
                         name="exit-defer-sell",
                         daemon=True,
                     ).start()
@@ -346,7 +378,9 @@ def _loop() -> None:
                             send_message(msg)
 
                 threading.Thread(
-                    target=_resume_monitors,
+                    target=run_recorded_job,
+                    args=("resume_monitors", _resume_monitors),
+                    kwargs={"scheduler": "exit", "slot": _market_start_slot()},
                     name="exit-resume-monitors",
                     daemon=True,
                 ).start()

@@ -3,6 +3,7 @@ from datetime import datetime
 
 from telegram.tel_send import send_message
 from telegram.commands.login import handle_login
+from utils.schedule_status import record_scheduler_heartbeat, run_recorded_job
 from utils.settings import get_login_renewal, set_login_renewal
 
 # 갱신 모드 (실제투자 or 모의투자), 기본은 모의투자
@@ -33,6 +34,7 @@ def run_renewal_scheduler() -> None:
     cfg = get_login_renewal()
     print(f"로그인 토큰 갱신 스케줄러 시작 (설정 시간: {cfg['time']})", flush=True)
     while not stop_event.is_set():
+        record_scheduler_heartbeat("renewal")
         now = datetime.now()
         try:
             cfg = get_login_renewal()
@@ -45,9 +47,13 @@ def run_renewal_scheduler() -> None:
         if cfg.get("enabled", True) and hhmm == cfg["time"] and _last_run_key != run_key:
             _last_run_key = run_key
             print(f"[{now.strftime('%Y-%m-%d %H:%M:%S')}] 로그인 토큰 갱신 시작", flush=True)
-            result = handle_login(renewal_mode)
-            print(result, flush=True)
-            send_message(result)
+
+            def _renew() -> None:
+                result = handle_login(renewal_mode)
+                print(result, flush=True)
+                send_message(result)
+
+            run_recorded_job("renewal", _renew, scheduler="renewal", slot=str(cfg["time"]))
             # 한투: 키움과 동일 시각에 자동 갱신 (유효기간 1일 · kis.auto_renewal)
             try:
                 from kis.kis_auth import format_renewal_message, login, resolve_renewal_mode

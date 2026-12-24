@@ -67,11 +67,13 @@ class DashboardAuthApiTest(unittest.TestCase):
         self.assertEqual(r4.status_code, 401)
         r5 = self.client.get("/api/events/stream")
         self.assertEqual(r5.status_code, 401)
+        r6 = self.client.get("/api/schedules")
+        self.assertEqual(r6.status_code, 401)
         health = self.client.get("/health")
         self.assertEqual(health.status_code, 200)
         body = health.json()
         self.assertEqual(body.get("status"), "ok")
-        self.assertEqual(body.get("ui_version"), "0.5.04")
+        self.assertEqual(body.get("ui_version"), "0.5.05")
 
     def test_login_success_and_rate_limit(self) -> None:
         ok = self.client.post(

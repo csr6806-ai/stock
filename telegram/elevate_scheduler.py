@@ -6,6 +6,7 @@ import threading
 from datetime import datetime, timedelta
 
 from utils.elevate_state import expire_stale_pending, load_state, slot_key
+from utils.schedule_status import record_scheduler_heartbeat, run_recorded_job
 
 _done: set[str] = set()
 _lock = threading.Lock()
@@ -16,6 +17,7 @@ def tick(now: datetime | None = None) -> None:
     from utils.settings import get_elevate_cycle
 
     now = now or datetime.now()
+    record_scheduler_heartbeat("elevate")
     cfg = get_elevate_cycle()
     if not cfg.get("enabled"):
         return
@@ -67,8 +69,15 @@ def tick(now: datetime | None = None) -> None:
 
             print(f"[elevate-scheduler] 제안 실패: {exc}", flush=True)
             send_message(f"[고도화 제안 실패] {exc}")
+            raise
 
-    threading.Thread(target=_job, name="elevate-propose", daemon=True).start()
+    threading.Thread(
+        target=run_recorded_job,
+        args=("elevate", _job),
+        kwargs={"scheduler": "elevate", "slot": now.strftime("%H:%M")},
+        name="elevate-propose",
+        daemon=True,
+    ).start()
 
 
 def next_slot_hint(now: datetime | None = None, interval_min: int = 10) -> str:

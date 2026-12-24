@@ -1790,3 +1790,584 @@ def load_enhancement_history() -> dict:
         }
     )
 
+
+_SCHED_CACHE: dict[str, Any] = {"at": 0.0, "payload": None}
+
+_HEALTH_LABELS = {
+    "off": "꺼짐",
+    "weekend_wait": "휴장 대기",
+    "error": "오류",
+    "stale": "감시 중단",
+    "missed": "지연·미실행",
+    "running": "실행 중",
+    "ok": "정상",
+    "unknown": "상태 미기록",
+}
+_STATUS_LABELS = {
+    "ok": "성공",
+    "error": "실패",
+    "skipped": "건너뜀",
+    "running": "실행 중",
+}
+_SCHEDULER_LABELS = {
+    "exit": "통합 스케줄러",
+    "nextday": "추천 스케줄러",
+    "renewal": "토큰 갱신",
+    "reservation": "예약 실행",
+    "elevate": "고도화 제안",
+}
+
+
+def _dashboard_schedule_cfg() -> dict[str, Any]:
+    defaults = {
+        "missed_grace_min": 10,
+        "heartbeat_stale_sec": 180,
+        "heartbeat_write_interval_sec": 30,
+        "run_history_max_lines": 200,
+    }
+    try:
+        from utils.file_io import load_json
+        from utils.settings import DEFAULT_FILE, load_settings
+
+        file_defaults = load_json(DEFAULT_FILE).get("dashboard_schedule") or {}
+        current = (load_settings() or {}).get("dashboard_schedule") or {}
+        merged = {**defaults, **file_defaults, **current}
+    except Exception:
+        merged = dict(defaults)
+    return {
+        "missed_grace_min": max(1, int(merged.get("missed_grace_min", 10) or 10)),
+        "heartbeat_stale_sec": max(30, int(merged.get("heartbeat_stale_sec", 180) or 180)),
+        "heartbeat_write_interval_sec": max(5, int(merged.get("heartbeat_write_interval_sec", 30) or 30)),
+        "run_history_max_lines": max(20, int(merged.get("run_history_max_lines", 200) or 200)),
+    }
+
+
+def _parse_iso(value: str) -> datetime | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=_KST)
+    return dt.astimezone(_KST)
+
+
+def _slot_dt(day: date, hhmm: str) -> datetime | None:
+    try:
+        hour_s, minute_s = str(hhmm).split(":", 1)
+        return datetime(day.year, day.month, day.day, int(hour_s), int(minute_s), tzinfo=_KST)
+    except (TypeError, ValueError):
+        return None
+
+
+def evaluate_schedule_health(
+    *,
+    enabled: bool,
+    weekday_only: bool,
+    now: datetime,
+    slots: list[str],
+    job: dict[str, Any] | None,
+    heartbeat_at: str | None,
+    grace_min: int = 10,
+    heartbeat_stale_sec: int = 180,
+) -> dict[str, str]:
+    """스케줄 한 건의 현재 건강 상태를 판정한다."""
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=_KST)
+    else:
+        now = now.astimezone(_KST)
+    job = job or {}
+    if not enabled:
+        return {"health": "off", "health_label": _HEALTH_LABELS["off"], "health_reason": "설정에서 꺼져 있습니다."}
+    if weekday_only and now.weekday() >= 5:
+        return {
+            "health": "weekend_wait",
+            "health_label": _HEALTH_LABELS["weekend_wait"],
+            "health_reason": "평일 전용 스케줄이라 주말에는 실행하지 않습니다.",
+        }
+    last_status = str(job.get("last_status") or "")
+    today = now.strftime("%Y-%m-%d")
+    today_errors = int(job.get("today_error_count") or 0) if job.get("today") == today else 0
+    if last_status == "error" or today_errors > 0:
+        return {"health": "error", "health_label": _HEALTH_LABELS["error"], "health_reason": "최근 실행이 실패했습니다."}
+    hb = _parse_iso(str(heartbeat_at or ""))
+    has_record = bool(job.get("last_run_at") or job.get("last_start_at") or heartbeat_at)
+    if hb is not None and (now - hb).total_seconds() >= heartbeat_stale_sec:
+        return {
+            "health": "stale",
+            "health_label": _HEALTH_LABELS["stale"],
+            "health_reason": "담당 스케줄러 하트비트가 끊겼습니다.",
+        }
+    slot_map = job.get("slots") if job.get("today") == today and isinstance(job.get("slots"), dict) else {}
+    missed_slots: list[str] = []
+    for slot in slots:
+        due = _slot_dt(now.date(), slot)
+        if due is None:
+            continue
+        if now >= due + timedelta(minutes=grace_min) and slot not in slot_map:
+            missed_slots.append(slot)
+    if missed_slots:
+        return {
+            "health": "missed",
+            "health_label": _HEALTH_LABELS["missed"],
+            "health_reason": f"{missed_slots[0]} 예정 작업이 아직 기록되지 않았습니다.",
+        }
+    if last_status == "running":
+        return {"health": "running", "health_label": _HEALTH_LABELS["running"], "health_reason": "작업이 실행 중입니다."}
+    if hb is not None:
+        return {"health": "ok", "health_label": _HEALTH_LABELS["ok"], "health_reason": "하트비트가 정상이고 도래한 작업이 기록되어 있습니다."}
+    if not has_record:
+        return {
+            "health": "unknown",
+            "health_label": _HEALTH_LABELS["unknown"],
+            "health_reason": "재시작 이후 하트비트·실행 기록이 아직 없습니다.",
+        }
+    return {"health": "ok", "health_label": _HEALTH_LABELS["ok"], "health_reason": "오늘 실행 기록이 있습니다."}
+
+
+def _next_run_at(now: datetime, slots: list[str], *, enabled: bool, weekday_only: bool) -> str:
+    if not enabled or not slots:
+        return ""
+    ordered = sorted(set(slots))
+    for offset in range(0, 8):
+        day = now.date() + timedelta(days=offset)
+        if weekday_only and day.weekday() >= 5:
+            continue
+        for slot in ordered:
+            due = _slot_dt(day, slot)
+            if due is not None and due > now:
+                return due.isoformat(timespec="seconds")
+    return ""
+
+
+def _elevate_slots(interval_min: int) -> list[str]:
+    interval = max(5, min(60, int(interval_min or 10)))
+    return [f"{hour:02d}:{minute:02d}" for hour in range(24) for minute in range(0, 60, interval)]
+
+
+def _auto_buy_schedule_readonly() -> dict[str, Any]:
+    """정기 매수 설정을 읽기만 한다. 레거시 승격 저장은 하지 않는다."""
+    try:
+        from utils.file_io import load_json
+        from utils.settings import DEFAULT_FILE, load_settings
+
+        defaults = load_json(DEFAULT_FILE).get("auto_buy_schedule") or {}
+        current = (load_settings() or {}).get("auto_buy_schedule") or {}
+        merged = {**defaults, **current}
+        schedule = merged.get("schedule") or []
+        slots = sorted({str(t).strip() for t in schedule if str(t).strip()}) if isinstance(schedule, list) else []
+        return {"enabled": bool(merged.get("enabled", True)), "schedule": slots}
+    except Exception:
+        return {"enabled": True, "schedule": []}
+
+
+def _schedule_catalog(now: datetime) -> list[dict[str, Any]]:
+    from utils.reservations import list_reservations
+    from utils.settings import (
+        get_auto_sell_settings,
+        get_daily_briefing,
+        get_elevate_cycle,
+        get_git_sync_time,
+        get_login_renewal,
+        get_market_hours,
+        get_nextday_pick,
+        get_recm_perf_time,
+        get_watch_real_jobs,
+        get_watch_real_log,
+    )
+
+    items: list[dict[str, Any]] = []
+
+    def add(**kwargs: Any) -> None:
+        items.append(kwargs)
+
+    renewal = get_login_renewal()
+    add(
+        key="renewal",
+        name_ko="토큰 갱신",
+        category_ko="로그인",
+        scheduler="renewal",
+        enabled=bool(renewal.get("enabled", True)),
+        weekday_only=False,
+        slots=[str(renewal.get("time") or "08:55")],
+        schedule_text=f"매일 {renewal.get('time') or '08:55'}",
+    )
+    pick = get_nextday_pick()
+    add(
+        key="morning",
+        name_ko="오전 매수 후보",
+        category_ko="추천",
+        scheduler="nextday",
+        enabled=bool(pick.get("morning_enabled", True)),
+        weekday_only=True,
+        slots=[str(pick.get("morning_time") or "09:30")],
+        schedule_text=f"평일 {pick.get('morning_time') or '09:30'}",
+    )
+    add(
+        key="pick",
+        name_ko="내일의 매수 후보",
+        category_ko="추천",
+        scheduler="nextday",
+        enabled=bool(pick.get("enabled", True)),
+        weekday_only=True,
+        slots=[str(pick.get("time") or "21:00")],
+        schedule_text=f"평일 {pick.get('time') or '21:00'}",
+    )
+    sell = get_auto_sell_settings()
+    sell_slots = [str(t) for t in (sell.get("schedule") or [])]
+    add(
+        key="sell",
+        name_ko="정기 매도 진단",
+        category_ko="매매",
+        scheduler="exit",
+        enabled=bool(sell.get("enabled", True)),
+        weekday_only=True,
+        slots=sell_slots,
+        schedule_text=("평일 " + " · ".join(sell_slots)) if sell_slots else "평일 시각 없음",
+    )
+    buy = _auto_buy_schedule_readonly()
+    buy_slots = [str(t) for t in (buy.get("schedule") or [])]
+    add(
+        key="buy",
+        name_ko="정기 자동매수",
+        category_ko="매매",
+        scheduler="exit",
+        enabled=bool(buy.get("enabled", True)),
+        weekday_only=True,
+        slots=buy_slots,
+        schedule_text=("평일 " + " · ".join(buy_slots)) if buy_slots else "평일 시각 없음",
+    )
+    real_jobs = get_watch_real_jobs()
+    real_slots = sorted({str(t) for _a, t, _m in real_jobs})
+    real_detail = " · ".join(f"{account} {hhmm}" for account, hhmm, _mode in real_jobs) or "시각 없음"
+    add(
+        key="real",
+        name_ko="타사 계좌 점검",
+        category_ko="외부계좌",
+        scheduler="exit",
+        enabled=bool(real_jobs),
+        weekday_only=True,
+        slots=real_slots,
+        schedule_text=f"평일 {real_detail}",
+    )
+    perf_time = get_recm_perf_time()
+    add(
+        key="perf",
+        name_ko="추천·복기 성과 갱신",
+        category_ko="복기",
+        scheduler="exit",
+        enabled=bool(perf_time),
+        weekday_only=True,
+        slots=[perf_time] if perf_time else [],
+        schedule_text=f"평일 {perf_time}" if perf_time else "꺼짐",
+    )
+    briefing = get_daily_briefing()
+    add(
+        key="briefing",
+        name_ko="AI 시스템 브리핑",
+        category_ko="점검",
+        scheduler="exit",
+        enabled=bool(briefing.get("enabled", True)),
+        weekday_only=not bool(briefing.get("weekends", True)),
+        slots=[str(briefing.get("time") or "10:45")],
+        schedule_text=("매일 " if briefing.get("weekends", True) else "평일 ") + str(briefing.get("time") or "10:45"),
+    )
+    git_time = get_git_sync_time()
+    add(
+        key="gitsync",
+        name_ko="GitHub 자동 업로드",
+        category_ko="배포",
+        scheduler="exit",
+        enabled=bool(git_time),
+        weekday_only=False,
+        slots=[git_time] if git_time else [],
+        schedule_text=f"매일 {git_time}" if git_time else "꺼짐",
+    )
+    elevate = get_elevate_cycle()
+    elevate_on = bool(elevate.get("enabled", False))
+    elevate_slots = _elevate_slots(int(elevate.get("interval_min", 10))) if elevate_on else []
+    add(
+        key="elevate",
+        name_ko="AI 고도화 제안",
+        category_ko="고도화",
+        scheduler="elevate",
+        enabled=elevate_on,
+        weekday_only=not bool(elevate.get("weekends", True)),
+        slots=elevate_slots,
+        schedule_text=(
+            f"{'매일' if elevate.get('weekends', True) else '평일'} {int(elevate.get('interval_min', 10))}분 간격"
+            if elevate_on
+            else "꺼짐"
+        ),
+    )
+    reservations = []
+    try:
+        reservations = list_reservations()
+    except Exception:
+        reservations = []
+    rsv_slots = sorted({str(item.get("time") or "") for item in reservations if item.get("time")})
+    add(
+        key="rsv",
+        name_ko="사용자 예약 명령",
+        category_ko="예약",
+        scheduler="reservation",
+        enabled=bool(reservations),
+        weekday_only=not any(item.get("once") for item in reservations),
+        slots=rsv_slots,
+        schedule_text=f"등록 {len(reservations)}건" + (f" · 다음 후보 {rsv_slots[0]}" if rsv_slots else ""),
+    )
+    wr_log = get_watch_real_log()
+    eod_time = str(wr_log.get("eod_digest_time") or "15:40")
+    add(
+        key="eod_digest",
+        name_ko="장후 외부계좌 로그 요약",
+        category_ko="외부계좌",
+        scheduler="exit",
+        enabled=bool(wr_log.get("eod_digest", True) and eod_time),
+        weekday_only=True,
+        slots=[eod_time] if eod_time else [],
+        schedule_text=f"평일 {eod_time}",
+    )
+    market_start, _market_end = get_market_hours()
+    add(
+        key="deferred_sells",
+        name_ko="장 개시 유예매도 재개",
+        category_ko="매매",
+        scheduler="exit",
+        enabled=True,
+        weekday_only=True,
+        slots=[market_start],
+        schedule_text=f"평일 장 개시 {market_start}",
+    )
+    add(
+        key="resume_monitors",
+        name_ko="장 개시 모니터 재개",
+        category_ko="매매",
+        scheduler="exit",
+        enabled=True,
+        weekday_only=True,
+        slots=[market_start],
+        schedule_text=f"평일 장 개시 {market_start}",
+    )
+    return items
+
+
+def load_schedules_status(*, now: datetime | None = None, use_cache: bool = True) -> dict[str, Any]:
+    """읽기 전용 스케줄 현황. 파일 누락·손상 시에도 빈 구조로 응답한다."""
+    try:
+        return _load_schedules_status(now=now, use_cache=use_cache)
+    except Exception:
+        stamp = datetime.now(_KST).isoformat(timespec="seconds")
+        return {
+            "as_of": stamp,
+            "bot_active": False,
+            "bot_label": "중단",
+            "overall_health": "unknown",
+            "overall_health_label": "상태 미기록",
+            "summary": {
+                "total": 0,
+                "on_count": 0,
+                "off_count": 0,
+                "ok_count": 0,
+                "issue_count": 0,
+                "running_count": 0,
+                "next_job_name": "",
+                "next_run_at": "",
+            },
+            "schedulers": [],
+            "items": [],
+            "today_timeline": [],
+            "recent_runs": [],
+            "warnings": ["스케줄 현황을 읽지 못했습니다."],
+            "now_hhmm": datetime.now(_KST).strftime("%H:%M"),
+        }
+
+
+def _load_schedules_status(*, now: datetime | None = None, use_cache: bool = True) -> dict[str, Any]:
+    now = now or datetime.now(_KST)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=_KST)
+    else:
+        now = now.astimezone(_KST)
+    if use_cache and _SCHED_CACHE.get("payload") and (time.time() - float(_SCHED_CACHE.get("at") or 0)) < 10:
+        cached = _SCHED_CACHE["payload"]
+        if isinstance(cached, dict):
+            return json.loads(json.dumps(cached))
+
+    from utils.schedule_status import load_recent_schedule_runs, load_schedule_status, sanitize_error
+
+    cfg = _dashboard_schedule_cfg()
+    status = load_schedule_status()
+    runs = load_recent_schedule_runs(limit=40)
+    bot = _systemctl_status("ai-stock")
+    bot_active = str(bot.get("active") or "") == "active"
+    warnings: list[str] = []
+    if not bot_active:
+        warnings.append("봇 프로세스가 가동 중이 아닙니다.")
+
+    schedulers = []
+    hb_map = status.get("schedulers") or {}
+    stale_count = 0
+    for key, label in _SCHEDULER_LABELS.items():
+        hb = ""
+        if isinstance(hb_map.get(key), dict):
+            hb = str(hb_map[key].get("heartbeat_at") or "")
+        parsed = _parse_iso(hb)
+        fresh = bool(parsed and (now - parsed).total_seconds() < cfg["heartbeat_stale_sec"])
+        if hb and not fresh:
+            stale_count += 1
+        schedulers.append(
+            {
+                "key": key,
+                "name_ko": label,
+                "heartbeat_at": hb,
+                "alive": fresh,
+                "status_label": "생존" if fresh else ("기록 없음" if not hb else "하트비트 끊김"),
+            }
+        )
+    if bot_active and stale_count:
+        warnings.append("봇은 가동 중이지만 일부 스케줄러 하트비트가 끊겼습니다.")
+    if bot_active and not any(row["heartbeat_at"] for row in schedulers):
+        warnings.append("봇은 가동 중이나 스케줄 하트비트가 아직 기록되지 않았습니다.")
+
+    items_out: list[dict[str, Any]] = []
+    timeline: list[dict[str, Any]] = []
+    jobs = status.get("jobs") or {}
+    today = now.strftime("%Y-%m-%d")
+    weekend = now.weekday() >= 5
+
+    for spec in _schedule_catalog(now):
+        job = jobs.get(spec["key"]) if isinstance(jobs.get(spec["key"]), dict) else {}
+        hb = ""
+        sched_row = hb_map.get(spec["scheduler"])
+        if isinstance(sched_row, dict):
+            hb = str(sched_row.get("heartbeat_at") or "")
+        health = evaluate_schedule_health(
+            enabled=bool(spec["enabled"]),
+            weekday_only=bool(spec["weekday_only"]),
+            now=now,
+            slots=list(spec["slots"]),
+            job=job,
+            heartbeat_at=hb,
+            grace_min=cfg["missed_grace_min"],
+            heartbeat_stale_sec=cfg["heartbeat_stale_sec"],
+        )
+        next_at = _next_run_at(
+            now,
+            list(spec["slots"]),
+            enabled=bool(spec["enabled"]),
+            weekday_only=bool(spec["weekday_only"]),
+        )
+        last_status = str(job.get("last_status") or "")
+        items_out.append(
+            {
+                "key": spec["key"],
+                "name_ko": spec["name_ko"],
+                "category_ko": spec["category_ko"],
+                "enabled": bool(spec["enabled"]),
+                "schedule_text": spec["schedule_text"],
+                "health": health["health"],
+                "health_label": health["health_label"],
+                "health_reason": health["health_reason"],
+                "last_run_at": str(job.get("last_run_at") or ""),
+                "last_status": last_status,
+                "last_status_label": _STATUS_LABELS.get(last_status, "기록 없음"),
+                "last_duration_ms": int(job.get("last_duration_ms") or 0),
+                "last_error": sanitize_error(str(job.get("last_error") or "")),
+                "next_run_at": next_at,
+                "today_done_count": int(job.get("today_done_count") or 0) if job.get("today") == today else 0,
+                "today_error_count": int(job.get("today_error_count") or 0) if job.get("today") == today else 0,
+            }
+        )
+        slot_map = job.get("slots") if job.get("today") == today and isinstance(job.get("slots"), dict) else {}
+        show_today = bool(spec["enabled"]) and not (spec["weekday_only"] and weekend)
+        for slot in spec["slots"]:
+            due = _slot_dt(now.date(), slot)
+            if due is None:
+                continue
+            recorded = slot_map.get(slot) if isinstance(slot_map.get(slot), dict) else None
+            if not spec["enabled"]:
+                state = "off"
+            elif spec["weekday_only"] and weekend:
+                state = "weekend_wait"
+            elif recorded and recorded.get("status") == "error":
+                state = "error"
+            elif recorded:
+                state = "done"
+            elif show_today and now >= due + timedelta(minutes=cfg["missed_grace_min"]):
+                state = "missed"
+            else:
+                state = "upcoming"
+            timeline.append(
+                {
+                    "time": slot,
+                    "job_key": spec["key"],
+                    "name_ko": spec["name_ko"],
+                    "state": state,
+                }
+            )
+
+    timeline.sort(key=lambda row: (row["time"], row["job_key"]))
+    on_items = [row for row in items_out if row["enabled"]]
+    issue_items = [row for row in items_out if row["health"] in ("error", "missed", "stale")]
+    upcoming = [row for row in on_items if row["next_run_at"]]
+    upcoming.sort(key=lambda row: row["next_run_at"])
+    next_job = upcoming[0] if upcoming else None
+    if any(row["health"] == "error" for row in items_out):
+        overall = "error"
+    elif issue_items or (bot_active and stale_count):
+        overall = "warn"
+    elif not any(row["heartbeat_at"] for row in schedulers):
+        overall = "unknown"
+    else:
+        overall = "ok"
+    overall_labels = {"ok": "정상", "warn": "주의", "error": "오류", "unknown": "상태 미기록"}
+
+    recent = []
+    for row in runs[-40:]:
+        recent.append(
+            {
+                "at": str(row.get("at") or ""),
+                "job_key": str(row.get("job_key") or ""),
+                "slot": str(row.get("slot") or ""),
+                "status": str(row.get("status") or ""),
+                "status_label": _STATUS_LABELS.get(str(row.get("status") or ""), str(row.get("status") or "")),
+                "duration_ms": int(row.get("duration_ms") or 0),
+                "error": sanitize_error(str(row.get("error") or "")),
+            }
+        )
+
+    payload = scrub_secrets(
+        {
+            "as_of": now.isoformat(timespec="seconds"),
+            "bot_active": bot_active,
+            "bot_label": "가동 중" if bot_active else "중단",
+            "overall_health": overall,
+            "overall_health_label": overall_labels[overall],
+            "summary": {
+                "total": len(items_out),
+                "on_count": len(on_items),
+                "off_count": len(items_out) - len(on_items),
+                "ok_count": sum(1 for row in items_out if row["health"] == "ok"),
+                "issue_count": len(issue_items),
+                "running_count": sum(1 for row in items_out if row["health"] == "running"),
+                "next_job_name": next_job["name_ko"] if next_job else "",
+                "next_run_at": next_job["next_run_at"] if next_job else "",
+            },
+            "schedulers": schedulers,
+            "items": items_out,
+            "today_timeline": timeline,
+            "recent_runs": recent[-40:],
+            "warnings": warnings,
+            "now_hhmm": now.strftime("%H:%M"),
+        }
+    )
+    if use_cache:
+        _SCHED_CACHE["at"] = time.time()
+        _SCHED_CACHE["payload"] = payload
+    return json.loads(json.dumps(payload))
+
+
