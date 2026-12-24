@@ -32,12 +32,14 @@ class DashboardAuthApiTest(unittest.TestCase):
         self.password = "correct-horse-battery"
         self.pw_hash = auth.hash_password(self.password)
         self.secret = "test-secret-key-not-for-prod"
+        self._auth_tmp = tempfile.TemporaryDirectory()
         self.env = mock.patch.dict(
             "os.environ",
             {
                 "DASHBOARD_USERNAME": self.username,
                 "DASHBOARD_PASSWORD_HASH": self.pw_hash,
                 "DASHBOARD_SECRET_KEY": self.secret,
+                "DASHBOARD_AUTH_PATH": str(Path(self._auth_tmp.name) / "dashboard_auth.json"),
             },
             clear=False,
         )
@@ -52,6 +54,7 @@ class DashboardAuthApiTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.env.stop()
         self.auth._fail_log.clear()
+        self._auth_tmp.cleanup()
 
     def test_unauthenticated_redirects_or_401(self) -> None:
         r = self.client.get("/api/overview")
@@ -66,7 +69,7 @@ class DashboardAuthApiTest(unittest.TestCase):
         self.assertEqual(health.status_code, 200)
         body = health.json()
         self.assertEqual(body.get("status"), "ok")
-        self.assertEqual(body.get("ui_version"), "5.0")
+        self.assertEqual(body.get("ui_version"), "5.1")
 
     def test_login_success_and_rate_limit(self) -> None:
         ok = self.client.post(
@@ -302,6 +305,112 @@ class DashboardEnhancementHistoryTest(unittest.TestCase):
             self.assertIsInstance(body["source"], list)
         finally:
             env.stop()
+
+
+class DashboardPasswordChangeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        from dashboard import auth
+
+        self.auth = auth
+        self.username = "dashuser"
+        self.password = "correct-horse-battery"
+        self.new_password = "new-horse-battery"
+        self.pw_hash = auth.hash_password(self.password)
+        self._auth_tmp = tempfile.TemporaryDirectory()
+        self.auth_path = Path(self._auth_tmp.name) / "dashboard_auth.json"
+        self.env = mock.patch.dict(
+            "os.environ",
+            {
+                "DASHBOARD_USERNAME": self.username,
+                "DASHBOARD_PASSWORD_HASH": self.pw_hash,
+                "DASHBOARD_SECRET_KEY": "test-secret-key-not-for-prod",
+                "DASHBOARD_AUTH_PATH": str(self.auth_path),
+            },
+            clear=False,
+        )
+        self.env.start()
+        auth._fail_log.clear()
+        from fastapi.testclient import TestClient
+        from dashboard.app import app
+
+        self.client = TestClient(app)
+
+    def tearDown(self) -> None:
+        self.env.stop()
+        self.auth._fail_log.clear()
+        self._auth_tmp.cleanup()
+
+    def _login(self, password: str):
+        return self.client.post(
+            "/login",
+            data={"username": self.username, "password": password},
+            follow_redirects=False,
+        )
+
+    def test_password_change_requires_login(self) -> None:
+        r = self.client.post(
+            "/account/password",
+            data={
+                "current_password": self.password,
+                "new_password": self.new_password,
+                "confirm_password": self.new_password,
+            },
+        )
+        self.assertEqual(r.status_code, 401)
+        self.assertFalse(self.auth_path.exists())
+
+    def test_password_change_rejects_wrong_current_and_mismatch(self) -> None:
+        self.assertIn(self._login(self.password).status_code, (302, 303))
+        bad = self.client.post(
+            "/account/password",
+            data={
+                "current_password": "wrong-password",
+                "new_password": self.new_password,
+                "confirm_password": self.new_password,
+            },
+        )
+        self.assertEqual(bad.status_code, 401)
+        self.assertIn("현재 비밀번호", bad.json().get("detail", ""))
+        mismatch = self.client.post(
+            "/account/password",
+            data={
+                "current_password": self.password,
+                "new_password": self.new_password,
+                "confirm_password": "different-horse",
+            },
+        )
+        self.assertEqual(mismatch.status_code, 400)
+        self.assertFalse(self.auth_path.exists())
+
+    def test_password_change_updates_login_and_keeps_session(self) -> None:
+        self.assertIn(self._login(self.password).status_code, (302, 303))
+        old_cookie = self.client.cookies.get(self.auth.COOKIE_NAME)
+        changed = self.client.post(
+            "/account/password",
+            data={
+                "current_password": self.password,
+                "new_password": self.new_password,
+                "confirm_password": self.new_password,
+            },
+        )
+        self.assertEqual(changed.status_code, 200)
+        self.assertTrue(changed.json().get("ok"))
+        self.assertTrue(self.auth_path.is_file())
+        saved = json.loads(self.auth_path.read_text(encoding="utf-8"))
+        self.assertTrue(str(saved.get("password_hash", "")).startswith("pbkdf2_sha256$"))
+        self.assertNotIn(self.new_password, self.auth_path.read_text(encoding="utf-8"))
+        self.assertNotIn(self.password, self.auth_path.read_text(encoding="utf-8"))
+        self.assertEqual(self.client.get("/api/overview").status_code, 200)
+
+        self.client.post("/logout")
+        self.assertEqual(self._login(self.password).status_code, 401)
+        self.assertIn(self._login(self.new_password).status_code, (302, 303))
+        self.assertEqual(self.client.get("/api/overview").status_code, 200)
+
+        stale = self.client
+        stale.cookies.set(self.auth.COOKIE_NAME, old_cookie)
+        # old cookie should no longer authorize after password change
+        self.assertIsNone(self.auth.read_session_token(old_cookie))
 
 
 class DashboardEventsClassifyTest(unittest.TestCase):

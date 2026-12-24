@@ -583,6 +583,28 @@
         <div id="historySource" class="space-y-2 text-sm"></div>
       </div>
     </section>
+    <section id="panel-password" class="space-y-4 hidden panel-enter">
+      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 max-w-lg">
+        <h2 class="text-sm font-semibold">비밀번호 변경</h2>
+        <p class="text-xs text-slate-500 mt-0.5">현재 비밀번호를 확인한 뒤 새 비밀번호로 바꿉니다. 8자 이상.</p>
+        <form id="passwordForm" class="mt-3 space-y-3" autocomplete="off">
+          <label class="block text-sm">
+            <span class="text-slate-500">현재 비밀번호</span>
+            <input id="currentPassword" name="current_password" type="password" autocomplete="current-password" required minlength="1" class="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2 min-h-11" />
+          </label>
+          <label class="block text-sm">
+            <span class="text-slate-500">새 비밀번호</span>
+            <input id="newPassword" name="new_password" type="password" autocomplete="new-password" required minlength="8" class="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2 min-h-11" />
+          </label>
+          <label class="block text-sm">
+            <span class="text-slate-500">새 비밀번호 확인</span>
+            <input id="confirmPassword" name="confirm_password" type="password" autocomplete="new-password" required minlength="8" class="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2 min-h-11" />
+          </label>
+          <button id="passwordSubmitBtn" type="submit" class="px-3 py-2 rounded-lg bg-sky-600 text-white min-h-11">비밀번호 변경</button>
+          <p id="passwordMsg" class="text-sm" role="status" aria-live="polite"></p>
+        </form>
+      </div>
+    </section>
   </main>
   <div class="mobile-bottom-spacer" aria-hidden="true"></div>
   <div class="bottom-tabs" role="tablist">
@@ -621,6 +643,7 @@
         <button type="button" class="nav-menu-item" data-tab="analytics"><span class="nav-menu-kicker">자동매매</span>분석</button>
         <button type="button" class="nav-menu-item" data-tab="external"><span class="nav-menu-kicker">외부</span>외부계좌</button>
         <button type="button" class="nav-menu-item" data-tab="history"><span class="nav-menu-kicker">기록</span>고도화 이력</button>
+        <button type="button" class="nav-menu-item" data-tab="password"><span class="nav-menu-kicker">계정</span>비밀번호 변경</button>
       </div>
     </nav>
   </div>
@@ -648,7 +671,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     const SELL_STATUS={filled:'체결',reordered:'재주문',reorder_failed:'재주문 실패',exhausted:'한도초과',session_end:'장종료'};
     const DEFER_STATUS={executed:'유예 후 실행',escalated_sell:'긴급매도 전환',escalated_drop:'긴급매도 전환',invalidated_rebound:'반등으로 유예 취소',budget_deferred:'매도한도 초과 보류',recheck:'재확인 대기',hold_cancel:'보유로 취소'};
     const PREF_KEY='ai-stock-fastapi-prefs-v2';
-    const DASH_TABS=['overview','review','analytics','external','history'];
+    const DASH_TABS=['overview','review','analytics','external','history','password'];
     let activeCat='', activeTab='overview', reviewDays=7, analyticsDays=30;
     let posSort='pnl_asc', posStatus='', posPnlFilter='all';
     let toastMuted=false, feedLimit=80, reviewNameQ='', accentTheme='teal', frozen=false, lastSeenAt=0, searchHistory=[], hideEmptyReview=false, positionsLoaded=false, healthAbs=false, lastToast=null, feedScrollTop=0, feedExpanded=false;
@@ -802,7 +825,35 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       if(tab==='analytics'){ loadAnalytics(); requestAnimationFrame(()=>requestAnimationFrame(resizeAnalyticsCharts)); }
       if(tab==='external') loadExternal();
       if(tab==='history') loadHistory();
+      if(tab==='password'){ const msg=document.getElementById('passwordMsg'); if(msg) msg.textContent=''; }
     }
+    (document.getElementById('passwordForm')||{}).onsubmit=async(e)=>{
+      e.preventDefault();
+      const msg=document.getElementById('passwordMsg');
+      const btn=document.getElementById('passwordSubmitBtn');
+      const current=(document.getElementById('currentPassword')||{}).value||'';
+      const next=(document.getElementById('newPassword')||{}).value||'';
+      const confirm=(document.getElementById('confirmPassword')||{}).value||'';
+      if(msg){ msg.textContent='변경 중…'; msg.className='text-sm text-slate-500'; }
+      if(btn) btn.disabled=true;
+      try{
+        const body=new URLSearchParams({current_password:current,new_password:next,confirm_password:confirm});
+        const r=await fetch('/account/password',{method:'POST',credentials:'same-origin',headers:{'Accept':'application/json','Content-Type':'application/x-www-form-urlencoded'},body});
+        if(r.status===401 && !(await r.clone().json().catch(()=>({}))).detail){ location.href='/login'; return; }
+        const data=await r.json().catch(()=>({}));
+        if(!r.ok || !data.ok){
+          if(r.status===401 && String(data.detail||'')!=='현재 비밀번호가 올바르지 않습니다.'){ location.href='/login'; return; }
+          if(msg){ msg.textContent=data.detail||'비밀번호를 바꾸지 못했습니다.'; msg.className='text-sm text-rose-600 dark:text-rose-300'; }
+          return;
+        }
+        ['currentPassword','newPassword','confirmPassword'].forEach(id=>{ const el=document.getElementById(id); if(el) el.value=''; });
+        if(msg){ msg.textContent=data.detail||'비밀번호가 변경되었습니다.'; msg.className='text-sm text-teal-700 dark:text-teal-300'; }
+      }catch(err){
+        if(msg){ msg.textContent='비밀번호를 바꾸지 못했습니다.'; msg.className='text-sm text-rose-600 dark:text-rose-300'; }
+      }finally{
+        if(btn) btn.disabled=false;
+      }
+    };
     document.querySelectorAll('.tab-btn').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
     document.querySelectorAll('.nav-menu-item').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
     (document.getElementById('navMenuBtn')||{}).onclick=()=>{

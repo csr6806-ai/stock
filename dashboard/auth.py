@@ -4,19 +4,27 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import time
 from collections import defaultdict, deque
+from datetime import datetime
+from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 COOKIE_NAME = "ai_stock_dash_session"
 SESSION_MAX_AGE = 60 * 60 * 12  # 12h
+MIN_PASSWORD_LEN = 8
+MAX_PASSWORD_LEN = 128
 _LOGIN_WINDOW = 60.0
 _LOGIN_MAX_FAILS = 5
 _fail_log: dict[str, deque[float]] = defaultdict(deque)
+_ROOT = Path(__file__).resolve().parent.parent
+_KST = ZoneInfo("Asia/Seoul")
 
 
 def _cfg_get(name: str, default: Any = None) -> Any:
@@ -35,11 +43,92 @@ def dashboard_username() -> str:
     return str(_cfg_get("dashboard_username", "") or "").strip()
 
 
+def auth_override_path() -> Path:
+    env = os.environ.get("DASHBOARD_AUTH_PATH", "").strip()
+    if env:
+        return Path(env)
+    return _ROOT / "config" / "data" / "dashboard_auth.json"
+
+
+def _override_password_hash() -> str:
+    path = auth_override_path()
+    if not path.is_file():
+        return ""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return ""
+    if not isinstance(raw, dict):
+        return ""
+    stored = str(raw.get("password_hash") or "").strip()
+    if stored.startswith("pbkdf2_sha256$"):
+        return stored
+    return ""
+
+
 def dashboard_password_hash() -> str:
+    override = _override_password_hash()
+    if override:
+        return override
     env = os.environ.get("DASHBOARD_PASSWORD_HASH", "").strip()
     if env:
         return env
     return str(_cfg_get("dashboard_password_hash", "") or "").strip()
+
+
+def password_stamp() -> str:
+    stored = dashboard_password_hash()
+    if not stored:
+        return ""
+    return hashlib.sha256(stored.encode("utf-8")).hexdigest()[:16]
+
+
+def validate_new_password(new_password: str, confirm: str, current_password: str) -> str:
+    new_password = new_password or ""
+    confirm = confirm or ""
+    if not new_password or not confirm:
+        return "새 비밀번호를 입력해 주세요."
+    if new_password != confirm:
+        return "새 비밀번호가 서로 다릅니다."
+    if len(new_password) < MIN_PASSWORD_LEN:
+        return f"새 비밀번호는 {MIN_PASSWORD_LEN}자 이상이어야 합니다."
+    if len(new_password) > MAX_PASSWORD_LEN:
+        return "새 비밀번호가 너무 깁니다."
+    if new_password == (current_password or ""):
+        return "새 비밀번호는 현재 비밀번호와 달라야 합니다."
+    return ""
+
+
+def change_dashboard_password(
+    username: str,
+    current_password: str,
+    new_password: str,
+    confirm: str,
+) -> tuple[bool, str]:
+    """현재 비밀번호 확인 후 해시만 런타임 파일에 저장. 평문은 남기지 않는다."""
+    if not check_credentials(username, current_password):
+        return False, "현재 비밀번호가 올바르지 않습니다."
+    err = validate_new_password(new_password, confirm, current_password)
+    if err:
+        return False, err
+    path = auth_override_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "password_hash": hash_password(new_password),
+            "updated_at": datetime.now(_KST).isoformat(timespec="seconds"),
+        }
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        return False, "비밀번호를 저장하지 못했습니다."
+    return True, "비밀번호가 변경되었습니다."
 
 
 def dashboard_secret_key() -> str:
@@ -82,7 +171,7 @@ def _serializer() -> URLSafeTimedSerializer:
 
 
 def issue_session_token(username: str) -> str:
-    return _serializer().dumps({"u": username, "iat": int(time.time())})
+    return _serializer().dumps({"u": username, "iat": int(time.time()), "p": password_stamp()})
 
 
 def read_session_token(token: str | None) -> str | None:
@@ -95,7 +184,17 @@ def read_session_token(token: str | None) -> str | None:
     if not isinstance(data, dict):
         return None
     user = str(data.get("u") or "").strip()
-    return user or None
+    if not user:
+        return None
+    stamp = str(data.get("p") or "")
+    current = password_stamp()
+    if stamp:
+        if not current or not hmac.compare_digest(stamp, current):
+            return None
+    elif _override_password_hash():
+        # 비밀번호를 화면에서 바꾼 뒤에는 예전 세션을 끊는다.
+        return None
+    return user
 
 
 def auth_configured() -> bool:
