@@ -1142,6 +1142,31 @@ def _latest_snapshots(rows: list[dict]) -> dict[tuple[str, str], dict]:
     return latest
 
 
+def _snapshot_code(row: dict) -> str:
+    raw_code = str(row.get("code") or "")
+    return raw_code.zfill(6) if raw_code.isdigit() else raw_code
+
+
+def _latest_snapshot_by_code(rows: list[dict]) -> dict[str, dict]:
+    """같은 종목의 가장 최근 시세. 계좌 스냅샷이 비어도 다른 계좌 조회가를 쓴다."""
+    latest: dict[str, dict] = {}
+    for row in rows:
+        code = _snapshot_code(row)
+        if not code or _num(row.get("price")) <= 0:
+            continue
+        prev = latest.get(code)
+        if prev is None or str(row.get("ts") or "") >= str(prev.get("ts") or ""):
+            latest[code] = row
+    return latest
+
+
+def _newer_snapshot(left: dict | None, right: dict | None) -> dict | None:
+    priced = [row for row in (left, right) if isinstance(row, dict) and _num(row.get("price")) > 0]
+    if not priced:
+        return None
+    return max(priced, key=lambda row: str(row.get("ts") or ""))
+
+
 def _num(value: Any, default: float = 0.0) -> float:
     try:
         if value is None or value == "":
@@ -1245,6 +1270,7 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
     if snap_warn:
         warnings.append(snap_warn)
     latest = _latest_snapshots(snaps)
+    latest_by_code = _latest_snapshot_by_code(snaps)
 
     holdings: list[dict] = []
     sources: set[str] = set()
@@ -1267,6 +1293,7 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
                 if qty <= 0 or avg <= 0:
                     continue
                 snap = latest.get((str(acct_name), code_key))
+                price_snap = _newer_snapshot(snap, latest_by_code.get(code_key))
                 price = 0.0
                 source = "avg_price_fallback"
                 sector = str(h.get("sector") or "")
@@ -1274,19 +1301,20 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
                 action_kind = str(h.get("action_kind") or "")
                 rebound = h.get("rebound_target_price")
                 floor = h.get("final_floor_price")
-                if snap and _num(snap.get("price")) > 0:
-                    price = _num(snap.get("price"))
+                if price_snap:
+                    price = _num(price_snap.get("price"))
                     source = "snapshot"
-                    if snap.get("ts"):
-                        as_of_candidates.append(str(snap.get("ts")))
-                    if snap.get("score") is not None:
-                        score = snap.get("score")
-                    if snap.get("action_kind"):
-                        action_kind = str(snap.get("action_kind"))
-                    if snap.get("rebound"):
-                        rebound = snap.get("rebound")
-                    if snap.get("floor"):
-                        floor = snap.get("floor")
+                    if price_snap.get("ts"):
+                        as_of_candidates.append(str(price_snap.get("ts")))
+                    meta = snap if isinstance(snap, dict) else {}
+                    if meta.get("score") is not None:
+                        score = meta.get("score")
+                    if meta.get("action_kind"):
+                        action_kind = str(meta.get("action_kind"))
+                    if meta.get("rebound"):
+                        rebound = meta.get("rebound")
+                    if meta.get("floor"):
+                        floor = meta.get("floor")
                 else:
                     field_price = h.get("current_price", h.get("eval_price"))
                     if field_price in (None, "") and h.get("price") not in (None, ""):
