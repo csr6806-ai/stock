@@ -15,13 +15,16 @@
       <div>
         <h1 class="text-xl font-semibold tracking-tight">ai-stock</h1>
         <span class="login-version-chip inline-block mt-2 text-xs px-2 py-0.5 rounded-full border border-teal-500/40 text-teal-700 dark:text-teal-300 tabular" style="letter-spacing:.06em" title="대시보드 UI 버전" aria-label="대시보드 UI 버전">{{ ui_version_label }}</span>
-        <p class="text-sm text-slate-500 mt-1">읽기 전용 매매 모니터링</p>
+        <p class="text-sm text-slate-500 mt-1">매매 모니터링·분석 (실주문 불가)</p>
       </div>
       {% if not configured %}
       <p class="text-sm text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded-lg p-3">
-        대시보드 계정이 아직 설정되지 않았습니다. `config/config.py` 또는 `/etc/ai-stock-dashboard.env`에
-        `dashboard_username` / `dashboard_password_hash` / `dashboard_secret_key` 를 넣어 주세요.
+        대시보드 계정이 아직 설정되지 않았습니다. 서버 관리자에게 로그인 계정 설정을 요청해 주세요.
       </p>
+      <details class="text-xs text-slate-500">
+        <summary class="cursor-pointer">관리자 설정 도움말</summary>
+        <p class="mt-2">서버의 대시보드 설정 파일 또는 환경 변수에 관리자 아이디, 비밀번호 해시, 세션 비밀값을 넣으면 로그인할 수 있습니다. 로그인 후 메뉴에서 비밀번호를 바꿀 수 있습니다.</p>
+      </details>
       {% endif %}
       {% if error %}
       <p class="text-sm text-red-600 dark:text-red-400">{{ error }}</p>

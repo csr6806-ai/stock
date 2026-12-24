@@ -215,11 +215,15 @@ def load_positions() -> dict:
         if isinstance(items, list):
             gap_count = sum(1 for x in items if isinstance(x, dict) and x.get("status") == "waiting")
 
+    for pos in positions:
+        pos["source_label"] = source_label(pos.get("source"))
+        pos["status_label"] = status_label(pos.get("status"))
     return {
         "positions": scrub_secrets(positions),
         "active_stop_count": sum(1 for p in positions if p.get("source") == "auto_stop"),
         "gap_waiting": gap_count,
         "data_warning": "; ".join(warnings) if warnings else "",
+        "warning_labels": warning_labels(warnings),
         "as_of": datetime.now(_KST).isoformat(timespec="seconds"),
     }
 
@@ -331,6 +335,7 @@ def load_overview() -> dict:
             "last_heartbeat": heartbeat,
             "as_of": datetime.now(_KST).isoformat(timespec="seconds"),
             "data_warning": "; ".join(warnings) if warnings else "",
+            "warning_labels": warning_labels(warnings),
             **counts,
         }
     )
@@ -455,6 +460,129 @@ def _closed_trade_next_action(pnl_pct: float, category: str, reason: str) -> str
     return "보합 청산 — 비용·슬리피지만 남았는지 확인하세요."
 
 
+SOURCE_LABELS: dict[str, str] = {
+    "auto_stop": "자동 손절·익절",
+    "deferred_sell": "보류 매도",
+    "external:삼증": "외부 보유(삼증)",
+    "external:한투": "외부 보유(한투)",
+}
+STATUS_LABELS: dict[str, str] = {
+    "deferred": "매도 보류",
+    "external": "외부 보유",
+    "waiting": "대기 중",
+    "active": "가동 중",
+    "inactive": "중지됨",
+    "failed": "오류 중단",
+    "unknown": "확인 불가",
+    "unavailable": "조회 불가",
+    "held": "보유",
+    "pending": "체결 대기",
+    "amended": "정정",
+    "cancelled": "가드 취소",
+    "cancelled_rr": "손익비 부족 취소",
+    "cancelled_stale": "시세 지연 취소",
+    "cancelled_vwap": "평균가 이탈 취소",
+    "cancelled_safety": "변동성완화(VI)/안전 취소",
+    "filled": "체결",
+    "exhausted": "한도 초과",
+    "reordered": "재주문",
+    "reorder_failed": "재주문 실패",
+    "session_end": "장 종료",
+}
+MODE_LABELS: dict[str, str] = {
+    "paper": "모의투자",
+    "real": "실전투자",
+}
+PRICE_SOURCE_LABELS: dict[str, str] = {
+    "snapshot": "최신 스냅샷",
+    "holding_field": "보유장부 기록가",
+    "avg_price_fallback": "평단가 대체(시세 없음)",
+}
+CAT_LABELS: dict[str, str] = {
+    "BUY": "매수",
+    "SELL": "매도",
+    "STOP": "손절",
+    "GUARD": "차단",
+}
+
+
+def _label(mapping: dict[str, str], value: object, fallback: str = "기타 상태") -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return fallback
+    if raw in mapping:
+        return mapping[raw]
+    if raw.startswith("external:"):
+        acct = raw.split(":", 1)[1]
+        return f"외부 보유({acct})" if acct else "외부 보유"
+    return fallback
+
+
+def source_label(value: object) -> str:
+    return _label(SOURCE_LABELS, value, "기타 출처")
+
+
+def status_label(value: object) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return "-"
+    return _label(STATUS_LABELS, raw, "기타 상태")
+
+
+def mode_label(value: object) -> str:
+    return _label(MODE_LABELS, value, "기타 모드")
+
+
+def price_source_label(value: object) -> str:
+    return _label(PRICE_SOURCE_LABELS, value, "기타 가격 기준")
+
+
+def cat_label(value: object) -> str:
+    raw = str(value or "").strip().upper()
+    return CAT_LABELS.get(raw, "기타")
+
+
+def format_warning_ko(code: object) -> str:
+    text = str(code or "").strip()
+    if not text:
+        return ""
+    parts = []
+    for chunk in text.split(";"):
+        item = chunk.strip()
+        if not item:
+            continue
+        if item.startswith("missing:"):
+            parts.append(f"파일 없음: {item.split(':', 1)[1]}")
+        elif item.startswith("corrupt:"):
+            parts.append(f"파일 손상: {item.split(':', 1)[1]}")
+        elif item == "daily_pnl:empty_trips":
+            parts.append("일별 손익: 완료된 매매 기록 없음")
+        elif item.startswith("analytics_"):
+            mode = item.split(":", 1)[0].replace("analytics_", "", 1)
+            parts.append(f"분석 데이터 조회 오류({mode_label(mode)})")
+        elif item.startswith("analytics:"):
+            parts.append("분석 데이터 조회 오류")
+        elif item.startswith("trade_review:"):
+            parts.append("매매복기 조회 오류")
+        elif item.startswith("advice:"):
+            parts.append("조언 기록 조회 오류")
+        elif item.startswith("loss_min:"):
+            parts.append("손실 복구 계산 오류")
+        elif item.startswith("empty:"):
+            parts.append(f"파일 비어 있음: {item.split(':', 1)[1]}")
+        else:
+            parts.append(item)
+    return "; ".join(parts)
+
+
+def warning_labels(warnings: list[str] | str) -> list[str]:
+    if isinstance(warnings, str):
+        items = [part.strip() for part in warnings.split(";") if part.strip()]
+    else:
+        items = [str(item).strip() for item in warnings if str(item).strip()]
+    return [format_warning_ko(item) for item in items]
+
+
 _DEFER_STATUS_LABELS: dict[str, str] = {
     "executed": "유예 후 실행",
     "escalated_sell": "긴급매도 전환",
@@ -469,7 +597,7 @@ _DEFER_STATUS_LABELS: dict[str, str] = {
 def defer_status_label(status: str) -> str:
     """유예매도 상태 코드를 사용자용 짧은 라벨로."""
     st = str(status or "").strip()
-    return _DEFER_STATUS_LABELS.get(st, st or "-")
+    return _DEFER_STATUS_LABELS.get(st, "기타 상태" if st else "-")
 
 
 def _parse_budget_used_need(detail: str) -> tuple[str | None, str | None, str | None]:
@@ -787,6 +915,8 @@ def load_analytics(*, days: int = 30) -> dict:
             "exit_details": exit_details,
             "guard_events": guard_events,
             "data_warning": "; ".join(warnings) if warnings else "",
+            "warning_labels": warning_labels(warnings),
+            "mode_labels": {key: mode_label(key) for key in mode_counts},
             "as_of": datetime.now(_KST).isoformat(timespec="seconds"),
         }
     )
@@ -865,8 +995,8 @@ def load_trade_review(*, days: int = 7) -> dict:
                 slim = _slim_review_row(r, keep=keep)
                 st = str(r.get("status") or "")
                 slim["next_action"] = _followup_next_action(kind, st, r)
+                slim["status_label"] = defer_status_label(st) if kind == "defer" else status_label(st)
                 if kind == "defer":
-                    slim["status_label"] = defer_status_label(st)
                     slim["reason_detail"] = defer_reason_detail(r)
                 records.append(slim)
             out = {k: v for k, v in summary.items() if k != "records"}
@@ -944,6 +1074,7 @@ def load_trade_review(*, days: int = 7) -> dict:
             "deferred": deferred,
             "summary_lines": lines,
             "data_warning": "; ".join(warnings) if warnings else "",
+            "warning_labels": warning_labels(warnings),
             "as_of": datetime.now(_KST).isoformat(timespec="seconds"),
         }
     )
@@ -1514,6 +1645,7 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
         {
             "as_of": max(as_of_candidates) if as_of_candidates else datetime.now(_KST).isoformat(timespec="seconds"),
             "price_source": price_source,
+            "price_source_label": price_source_label(price_source),
             "selected_account": selected,
             "accounts": names,
             "fee_tax_pct": fee,
@@ -1526,6 +1658,7 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
             "playbook_labels": labels,
             "advice_history": advice,
             "warnings": warnings,
+            "warning_labels": warning_labels(warnings),
         }
     )
     _EXT_CACHE["key"] = cache_key
