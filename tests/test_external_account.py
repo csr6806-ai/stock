@@ -1,5 +1,6 @@
 """타사 계좌 잔고 병합·평가·명령.  python -m unittest tests.test_external_account"""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -62,6 +63,12 @@ class StoreTest(_TmpStore):
         rows = {h.code: h for h in self.store.holdings("한투")}
         self.assertEqual(rows["035720"].qty, 881)
         self.assertEqual(self.store.info("한투")["broker"], "한국투자증권")
+        raw = json.loads(self.store.path.read_text(encoding="utf-8"))
+        raw["accounts"]["한투"]["cash"] = {"deposit_krw": 7036283}
+        self.store.path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        self.store.replace("한투", [ea.Lot("카카오", 10, 48000, "035720")], broker="한국투자증권")
+        kept = json.loads(self.store.path.read_text(encoding="utf-8"))
+        self.assertEqual(kept["accounts"]["한투"]["cash"]["deposit_krw"], 7036283)
         self.assertEqual(self.store.find(" 한투 "), "한투")
         self.assertIsNone(self.store.find("미래"))
         self.store.remove("한투", "005930")
