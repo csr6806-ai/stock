@@ -140,6 +140,8 @@
     "core_guard": 65.0,
     "sector_guard_factor": 0.5,
     "regime_weights_enabled": false,
+    "regime_weight_blend_band": 4.0,
+    "regime_shadow_enabled": true,
     "regime_weight_bull_market_100": 62,
     "regime_weight_bear_market_100": 38,
     "regime_weights": {

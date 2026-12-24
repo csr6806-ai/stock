@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from trading import market_analyzer
 from trading.weight_config import (
     AUX_KEYS,
+    DEFAULT_WEIGHT_BOUNDS,
     DEFAULT_WEIGHTS,
     WEIGHT_LABELS,
     WEIGHT_TOL,
@@ -136,6 +137,20 @@ class TotalScoreBreakdown:
     weight_source: str = ""
     missing_redistributed: bool = False
     redistributed_keys: tuple[str, ...] = ()
+    sanitized_keys: tuple[str, ...] = ()
+    shadow_regime_key: str = ""
+    shadow_regime_total: float | None = None
+    shadow_delta: float | None = None
+    regime_blend_alpha: float | None = None
+
+    @property
+    def shadow_summary(self) -> str:
+        if self.shadow_delta is None or abs(self.shadow_delta) < 2.0:
+            return ""
+        return (
+            f"국면 비교(가상): {self.shadow_regime_key or 'default'} 적용 시 "
+            f"{self.shadow_regime_total:.1f}점 (차이 {self.shadow_delta:+.1f}점)"
+        )
 
     # -- 환경·재료 종합 (섹터·시황·유동성·재료) -------------------------------
 
@@ -321,14 +336,68 @@ def stock_core_score(
     return float(chart_100) * (w["chart"] / denom) + float(supply_100) * (w["supply"] / denom)
 
 
+def _finite_number(value) -> float | None:
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return num
+
+
 def _to_100(value: int | float | None) -> int:
     """0~100 척도로 정의된 보조 항목(섹터·시황·유동성·재료) 환산값 — 범위 밖은 자른다."""
-    return NEUTRAL_100 if value is None else int(max(0, min(100, round(float(value)))))
+    if value is None:
+        return NEUTRAL_100
+    num = _finite_number(value)
+    if num is None:
+        return NEUTRAL_100
+    return int(max(0, min(100, round(num))))
 
 
 def _score(value: int | float) -> int:
     """차트·수급 점수 — 상·하한 없이 그대로 (100 초과·0 미만이면 가중합에도 그만큼 반영)."""
-    return int(round(float(value)))
+    num = _finite_number(value)
+    if num is None:
+        return NEUTRAL_100
+    return int(round(num))
+
+
+def _water_fill_missing(base: dict[str, float], missing_keys: list[str], bounds: dict) -> dict[str, float] | None:
+    """결측 가중치를 남은 항목에 나누되 상한을 넘기지 않는다. 남으면 None."""
+    work = dict(base)
+    pool = 0.0
+    for key in missing_keys:
+        pool += float(work.get(key) or 0.0)
+        work[key] = 0.0
+    valid = [k for k in DEFAULT_WEIGHTS if k not in missing_keys]
+
+    def _hi(key: str) -> float:
+        pair = bounds.get(key) if isinstance(bounds, dict) else None
+        if isinstance(pair, (list, tuple)) and len(pair) == 2:
+            return float(pair[1])
+        return 1.0
+
+    for _ in range(6):
+        if pool <= 1e-9:
+            break
+        open_keys = [k for k in valid if work[k] < _hi(k) - WEIGHT_TOL]
+        if not open_keys:
+            break
+        weight_sum = sum(max(work[k], 0.0) for k in open_keys)
+        distributed = 0.0
+        for key in open_keys:
+            share = pool * ((max(work[key], 0.0) / weight_sum) if weight_sum else (1.0 / len(open_keys)))
+            add = min(share, max(0.0, _hi(key) - work[key]))
+            work[key] += add
+            distributed += add
+        if distributed <= 1e-12:
+            break
+        pool -= distributed
+    if pool > 1e-6 or not math.isclose(sum(work.values()), 1.0, abs_tol=1e-6):
+        return None
+    return work
 
 
 def calculate_total_score(
@@ -347,6 +416,7 @@ def calculate_total_score(
     panic: bool = False,
     regime_label: str = "",
     use_regime_weights: bool | None = None,
+    _skip_shadow: bool = False,
 ) -> TotalScoreBreakdown:
     """100점 기준 가중 통합 + Threshold Guard · 약한 core 호재 캡 · 차트/수급 괴리 가드.
 
@@ -380,35 +450,63 @@ def calculate_total_score(
         regime_on = manager.regime_weights_enabled()
     else:
         regime_on = bool(use_regime_weights)
+    blend_alpha = None
     if regime_on:
-        key = normalize_regime_key(regime_label, market_100=mkt100, panic=panic)
-        base, regime_profile, weight_source = manager.get_for_regime(key, force=True)
+        if not panic and not str(regime_label or "").strip():
+            base, regime_profile, blend_alpha = manager.get_blended_for_regime(
+                "", market_100=mkt100, panic=False
+            )
+            weight_source = manager.source
+        else:
+            key = normalize_regime_key(regime_label, market_100=mkt100, panic=panic)
+            base, regime_profile, weight_source = manager.get_for_regime(key, force=True)
     else:
         base, regime_profile, weight_source = current_weights(), "default", manager.source
     assert math.isclose(sum(base.values()), 1.0, abs_tol=WEIGHT_TOL), base
-    c100, s100 = _score(chart), _score(supply)
-    sec100 = _to_100(sector_100) if sector_100 is not None else sector_to_100(sector_adj, sector_kind)
-    liq100, evt100 = _to_100(liquidity), _to_100(event_catalyst)
+    sanitized: list[str] = []
+
+    def _take_score(name: str, raw) -> int:
+        if raw is None or _finite_number(raw) is None:
+            if raw is not None:
+                sanitized.append(name)
+            return NEUTRAL_100
+        return _score(raw)
+
+    def _take_100(name: str, raw, *, missing_neutral: bool) -> int:
+        if raw is None:
+            return NEUTRAL_100 if missing_neutral else _to_100(raw)
+        if _finite_number(raw) is None:
+            sanitized.append(name)
+            return NEUTRAL_100
+        return _to_100(raw)
+
+    c100, s100 = _take_score("chart", chart), _take_score("supply", supply)
+    if sector_100 is not None:
+        sec100 = _take_100("sector", sector_100, missing_neutral=True)
+    else:
+        sec100 = sector_to_100(sector_adj, sector_kind)
+    if market_100 is not None:
+        mkt100 = _take_100("market", market_100, missing_neutral=True)
+    liq100 = _take_100("liquidity", liquidity, missing_neutral=True)
+    evt100 = _take_100("event", event_catalyst, missing_neutral=True)
 
     missing_keys = [
-        key for key, raw in (("liquidity", liquidity), ("event", event_catalyst)) if raw is None
+        key
+        for key, raw in (("liquidity", liquidity), ("event", event_catalyst))
+        if raw is None or _finite_number(raw) is None
     ]
     missing_redistributed = False
     redistributed_keys: tuple[str, ...] = ()
     work = dict(base)
     if manager.missing_factor_redistribute() and missing_keys:
-        valid = [k for k in DEFAULT_WEIGHTS if k not in missing_keys]
-        avail = sum(work[k] for k in valid)
-        if avail > 0:
-            for key in missing_keys:
-                work[key] = 0.0
-            for key in valid:
-                work[key] = work[key] / avail
-            if math.isclose(sum(work.values()), 1.0, abs_tol=1e-6):
-                missing_redistributed = True
-                redistributed_keys = tuple(missing_keys)
-            else:
-                work = dict(base)
+        bounds = manager._active_bounds_locked() or DEFAULT_WEIGHT_BOUNDS
+        filled = _water_fill_missing(work, missing_keys, bounds)
+        if filled is not None:
+            work = filled
+            missing_redistributed = True
+            redistributed_keys = tuple(missing_keys)
+        else:
+            work = dict(base)
 
     core = stock_core_score(c100, s100, work)
     wc, ws, wsec, wm, wl, we = (work[k] for k in ("chart", "supply", "sector", "market", "liquidity", "event"))
@@ -419,6 +517,8 @@ def calculate_total_score(
     if missing_redistributed:
         labels = ",".join(WEIGHT_LABELS.get(k, k) for k in redistributed_keys)
         reasons.append(f"결측 팩터 재배분({labels})")
+    if sanitized:
+        reasons.append("비유한값 중립화(" + ",".join(sanitized) + ")")
 
     if guard:
         # 섹터 과적합 Cap: 가중치 절반 → 약한 본점수가 테마만으로 BUY_CUTOFF 돌파 방지
@@ -440,6 +540,9 @@ def calculate_total_score(
 
     weighted = c100 * wc + s100 * ws + sec100 * wsec + mkt100 * wm + liq100 * wl + evt100 * we
     total = round(weighted + used_extras)
+    if not math.isfinite(float(total)):
+        total = 0
+        reasons.append("비유한 총점 차단")
 
     divergence_guarded = False
     limits: list[float] = []
@@ -467,7 +570,7 @@ def calculate_total_score(
         cap_bit = f"호재캡 {raw_extras:+d}→{used_extras:+d}"
         note = f"{note} · {cap_bit}".strip(" ·") if note else cap_bit
 
-    return TotalScoreBreakdown(
+    breakdown = TotalScoreBreakdown(
         chart_100=c100,
         supply_100=s100,
         sector_100=sec100,
@@ -495,4 +598,34 @@ def calculate_total_score(
         weight_source=weight_source,
         missing_redistributed=missing_redistributed,
         redistributed_keys=redistributed_keys,
+        sanitized_keys=tuple(sanitized),
+        regime_blend_alpha=blend_alpha,
     )
+    if not _skip_shadow and bool(cfg.get("regime_shadow_enabled", True)):
+        try:
+            shadow = calculate_total_score(
+                chart,
+                supply,
+                market_score=market_score,
+                sector_adj=sector_adj,
+                sector_kind=sector_kind,
+                sector_100=sector_100,
+                market_100=market_100,
+                liquidity=liquidity,
+                event_catalyst=event_catalyst,
+                extras=extras,
+                extras_note=extras_note,
+                panic=panic,
+                regime_label=regime_label,
+                use_regime_weights=not regime_on,
+                _skip_shadow=True,
+            )
+            breakdown.shadow_regime_key = shadow.regime_profile
+            breakdown.shadow_regime_total = float(shadow.total)
+            breakdown.shadow_delta = round(float(shadow.total) - float(total), 2)
+            if breakdown.regime_blend_alpha is None:
+                breakdown.regime_blend_alpha = shadow.regime_blend_alpha
+        except Exception:
+            breakdown.shadow_regime_total = None
+            breakdown.shadow_delta = None
+    return breakdown

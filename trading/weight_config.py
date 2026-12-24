@@ -290,6 +290,63 @@ class WeightConfigManager:
             self.get()
             return bool((self._cfg or {}).get("missing_factor_redistribute", False))
 
+    def get_blended_for_regime(
+        self, regime_label: str = "", *, market_100=None, panic: bool = False
+    ) -> tuple[dict[str, float], str, float | None]:
+        """명시 라벨·패닉은 이산 프로필. 라벨이 비면 market_100 경계에서 선형 보간."""
+        self.get()
+        if panic or str(regime_label or "").strip():
+            key = normalize_regime_key(regime_label, market_100=market_100, panic=panic)
+            weights, profile, _source = self.get_for_regime(key, force=True)
+            return weights, profile, None
+        mkt = _finite_market(market_100)
+        block = self._cfg or {}
+        try:
+            band = max(0.0, float(block.get("regime_weight_blend_band", 4.0)))
+        except (TypeError, ValueError):
+            band = 4.0
+        if mkt is None or band <= 0:
+            key = normalize_regime_key("", market_100=market_100, panic=False)
+            weights, profile, _source = self.get_for_regime(key, force=True)
+            return weights, profile, 1.0 if key in ("bull", "bear") else 0.0
+        try:
+            bull_th = float(block.get("regime_weight_bull_market_100", 62))
+        except (TypeError, ValueError):
+            bull_th = 62.0
+        try:
+            bear_th = float(block.get("regime_weight_bear_market_100", 38))
+        except (TypeError, ValueError):
+            bear_th = 38.0
+        side_w, _p, _s = self.get_for_regime("sideways", force=True)
+        if bull_th - band <= mkt <= bull_th + band:
+            alpha = (mkt - (bull_th - band)) / (2.0 * band)
+            other, profile = self.get_for_regime("bull", force=True)[0], "bull"
+        elif bear_th - band <= mkt <= bear_th + band:
+            alpha = ((bear_th + band) - mkt) / (2.0 * band)
+            other, profile = self.get_for_regime("bear", force=True)[0], "bear"
+        elif mkt > bull_th + band:
+            weights, profile, _source = self.get_for_regime("bull", force=True)
+            return weights, profile, 1.0
+        elif mkt < bear_th - band:
+            weights, profile, _source = self.get_for_regime("bear", force=True)
+            return weights, profile, 1.0
+        else:
+            return side_w, "sideways", 0.0
+        alpha = max(0.0, min(1.0, alpha))
+        blended = {k: (1.0 - alpha) * side_w[k] + alpha * other[k] for k in DEFAULT_WEIGHTS}
+        total = sum(blended.values())
+        if not math.isclose(total, 1.0, abs_tol=WEIGHT_TOL) and total > 0:
+            blended = {k: blended[k] / total for k in DEFAULT_WEIGHTS}
+        try:
+            blended = validate_weights(blended, bounds=self._bounds_for_blend())
+        except WeightValidationError:
+            return side_w, "sideways", 0.0
+        return blended, profile, round(alpha, 4)
+
+    def _bounds_for_blend(self) -> dict[str, tuple[float, float]] | None:
+        with self._lock:
+            return self._active_bounds_locked()
+
     def get_for_regime(self, regime_key: str = "", *, force: bool = False) -> tuple[dict[str, float], str, str]:
         """국면 프로필 가중치. 비활성·미인식이면 기존 단일 가중치."""
         with self._lock:
@@ -355,5 +412,9 @@ def current_weights() -> dict[str, float]:
 def current_weights_for_regime(
     regime_label: str = "", *, market_100: int | float | None = None, panic: bool = False
 ) -> tuple[dict[str, float], str, str]:
+    manager = WeightConfigManager()
+    if not panic and not str(regime_label or "").strip() and market_100 is not None and manager.regime_weights_enabled():
+        weights, profile, _alpha = manager.get_blended_for_regime("", market_100=market_100, panic=False)
+        return weights, profile, manager.source
     key = normalize_regime_key(regime_label, market_100=market_100, panic=panic)
-    return WeightConfigManager().get_for_regime(key)
+    return manager.get_for_regime(key)
