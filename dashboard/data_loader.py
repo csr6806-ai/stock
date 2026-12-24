@@ -1533,3 +1533,127 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
     _EXT_CACHE["payload"] = payload
     return json.loads(json.dumps(payload))
 
+
+def _notice_date(at: str) -> str:
+    raw = str(at or "").strip()
+    if len(raw) >= 10 and raw[4] == "-" and raw[7] == "-":
+        return raw[:10]
+    return ""
+
+
+def _iso_week_span(day: date) -> tuple[str, str, str]:
+    monday = day - timedelta(days=day.weekday())
+    sunday = monday + timedelta(days=6)
+    key = f"{monday.isocalendar().year}-W{monday.isocalendar().week:02d}"
+    label = f"{monday.month}/{monday.day}–{sunday.month}/{sunday.day}"
+    return key, label, monday.isoformat()
+
+
+def _history_item_from_notice(raw: dict) -> dict | None:
+    title = str(raw.get("title") or "").strip()
+    if not title and not raw.get("id"):
+        return None
+    at = str(raw.get("at") or "")
+    files = []
+    for path in raw.get("files") or []:
+        rel = str(path or "").replace("\\", "/").strip()
+        if not rel or rel.endswith("config/config.py") or "config/config.py" in rel:
+            continue
+        files.append(rel)
+    pr = raw.get("pr")
+    try:
+        pr_n = int(pr) if pr not in (None, "", 0, "0") else None
+    except (TypeError, ValueError):
+        pr_n = None
+    details = [str(x).strip() for x in (raw.get("details") or []) if str(x).strip()]
+    return {
+        "id": str(raw.get("id") or ""),
+        "at": at,
+        "date": _notice_date(at),
+        "title": title or "제목 없음",
+        "summary": str(raw.get("summary") or "").strip(),
+        "details": details,
+        "files": files,
+        "pr": pr_n,
+    }
+
+
+def load_enhancement_history() -> dict:
+    """고도화 이력 — git 동기 change_notices 우선, 없으면 로컬 changelog."""
+    items: list[dict] = []
+    warning = ""
+    try:
+        from utils.changelog import load_change_notices, load_entries
+
+        for raw in load_change_notices(_ROOT):
+            item = _history_item_from_notice(raw if isinstance(raw, dict) else {})
+            if item:
+                items.append(item)
+        if not items:
+            for entry in load_entries():
+                item = _history_item_from_notice(
+                    {
+                        "id": f"local-{entry.id}",
+                        "at": entry.at,
+                        "title": entry.title,
+                        "summary": entry.summary,
+                        "details": list(entry.details or []),
+                        "files": [f.path for f in (entry.files or [])],
+                        "pr": entry.pr,
+                    }
+                )
+                if item:
+                    items.append(item)
+    except Exception:
+        warning = "변경 이력을 읽지 못했습니다."
+        items = []
+
+    items.sort(key=lambda row: str(row.get("at") or ""), reverse=True)
+
+    daily_map: dict[str, list[dict]] = {}
+    weekly_map: dict[str, dict] = {}
+    for item in items:
+        day_key = item.get("date") or "날짜 없음"
+        daily_map.setdefault(day_key, []).append(item)
+        try:
+            day = date.fromisoformat(day_key) if day_key != "날짜 없음" else None
+        except ValueError:
+            day = None
+        if day is None:
+            week_key, week_label, week_start = "unknown", "날짜 없음", ""
+        else:
+            week_key, week_label, week_start = _iso_week_span(day)
+        bucket = weekly_map.setdefault(
+            week_key,
+            {"week": week_key, "label": week_label, "start": week_start, "count": 0, "highlights": []},
+        )
+        bucket["count"] += 1
+        if len(bucket["highlights"]) < 8:
+            bucket["highlights"].append(
+                {
+                    "title": item["title"],
+                    "summary": item["summary"],
+                    "pr": item["pr"],
+                    "at": item["at"],
+                }
+            )
+
+    daily = [
+        {"date": key, "count": len(rows), "items": rows}
+        for key, rows in sorted(daily_map.items(), key=lambda kv: kv[0], reverse=True)
+    ]
+    weekly = sorted(weekly_map.values(), key=lambda row: str(row.get("start") or ""), reverse=True)
+    if not items and not warning:
+        warning = "기록된 고도화 이력이 없습니다."
+
+    return scrub_secrets(
+        {
+            "as_of": datetime.now(_KST).isoformat(timespec="seconds"),
+            "count": len(items),
+            "weekly": weekly,
+            "daily": daily,
+            "source": items[:300],
+            "data_warning": warning,
+        }
+    )
+

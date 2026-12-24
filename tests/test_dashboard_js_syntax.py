@@ -212,7 +212,7 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             "fab-top { border-color",
             "e.key==='m'",
             "MEM 복사",
-            "e.key==='t'",
+            "e.key==='n'",
             "Shift+C",
             "포지션 필터 초기화",
         ):
@@ -226,7 +226,7 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             "#posBody tr:focus-within",
             "#analyticsDays .pill-accent-on",
             ".drawer-panel::before",
-            "e.key==='d'",
+            "e.key==='l'",
             "검색 초기화",
             "e.key==='a'",
             "e.key==='g'",
@@ -288,8 +288,8 @@ class DashboardJsSyntaxTest(unittest.TestCase):
     def test_v21_controls_present(self) -> None:
         html = INDEX.read_text(encoding="utf-8")
         for needle in (
-            "#densityBtn.is-on",
-            "#timeModeBtn { letter-spacing",
+            ".nav-menu-btn:hover",
+            'id="navMenuBtn"',
             "#scrollTopFab.is-shown { transform",
             "#posCountBadge { font-weight:600",
             ".help-panel kbd { border-color",
@@ -299,7 +299,7 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             "e.key===','",
             "e.key==='.'",
             "Shift+C",
-            "paintDensity",
+            "paintNavMenu",
             "toggleTheme",
         ):
             self.assertIn(needle, html, needle)
@@ -387,7 +387,7 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             "e.code==='Backslash'",
             "(e.key==='a'||e.key==='A') && e.shiftKey",
             "(e.key==='f'||e.key==='F') && e.shiftKey",
-            "(e.key==='d'||e.key==='D') && e.shiftKey",
+            "(e.key==='l'||e.key==='L') && e.shiftKey",
             "(e.key==='l'||e.key==='L') && e.shiftKey",
             "Shift+C",
             "downloadReviewBtn",
@@ -404,7 +404,7 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             "#guard30Btn:hover",
             "(e.key==='y'||e.key==='Y') && e.shiftKey",
             "(e.key==='u'||e.key==='U') && e.shiftKey",
-            "(e.key==='t'||e.key==='T') && e.shiftKey",
+            'id="panel-history"',
             "(e.key==='m'||e.key==='M') && e.shiftKey",
             "(e.key==='j'||e.key==='J') && e.shiftKey",
             "Shift+C",

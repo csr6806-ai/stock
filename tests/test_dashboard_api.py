@@ -60,11 +60,13 @@ class DashboardAuthApiTest(unittest.TestCase):
         self.assertEqual(r2.status_code, 401)
         r3 = self.client.get("/api/positions")
         self.assertEqual(r3.status_code, 401)
+        r4 = self.client.get("/api/enhancement-history")
+        self.assertEqual(r4.status_code, 401)
         health = self.client.get("/health")
         self.assertEqual(health.status_code, 200)
         body = health.json()
         self.assertEqual(body.get("status"), "ok")
-        self.assertEqual(body.get("ui_version"), "4.9")
+        self.assertEqual(body.get("ui_version"), "5.0")
 
     def test_login_success_and_rate_limit(self) -> None:
         ok = self.client.post(
@@ -118,6 +120,7 @@ class DashboardAuthApiTest(unittest.TestCase):
                 "/api/positions",
                 "/api/analytics",
                 "/api/review",
+                "/api/enhancement-history",
             ):
                 payload = self.client.get(path).text
                 for val in secrets.values():
@@ -228,6 +231,77 @@ class DashboardSinkAndSurfaceTest(unittest.TestCase):
             text = py.read_text(encoding="utf-8")
             self.assertNotRegex(text, r"from\s+api\.")
             self.assertNotRegex(text, r"import\s+api\.")
+
+
+class DashboardEnhancementHistoryTest(unittest.TestCase):
+    def test_groups_daily_weekly_and_source(self) -> None:
+        from dashboard.data_loader import load_enhancement_history
+
+        notices = [
+            {
+                "id": "n1",
+                "at": "2026-12-22T10:00:00",
+                "title": "월요일 변경",
+                "summary": "첫 반영",
+                "details": ["상세 A"],
+                "files": ["dashboard/app.py", "config/config.py"],
+                "pr": 10,
+            },
+            {
+                "id": "n2",
+                "at": "2026-12-24T08:00:00",
+                "title": "수요일 변경",
+                "summary": "둘째 반영",
+                "details": ["상세 B"],
+                "files": ["dashboard/templates/index.html"],
+                "pr": 11,
+            },
+        ]
+        with mock.patch("utils.changelog.load_change_notices", return_value=notices):
+            payload = load_enhancement_history()
+        self.assertEqual(payload["count"], 2)
+        self.assertEqual(payload["daily"][0]["date"], "2026-12-24")
+        self.assertEqual(payload["daily"][1]["date"], "2026-12-22")
+        self.assertTrue(payload["weekly"])
+        self.assertEqual(payload["weekly"][0]["count"], 2)
+        files = payload["source"][0]["files"]
+        self.assertIn("dashboard/templates/index.html", files)
+        self.assertNotIn("config/config.py", payload["source"][1]["files"])
+        blob = json.dumps(payload, ensure_ascii=False)
+        self.assertNotIn("SECRET", blob)
+
+    def test_history_api_requires_login_and_returns_groups(self) -> None:
+        from fastapi.testclient import TestClient
+        from dashboard.app import app
+        from dashboard import auth
+
+        username = "dashuser"
+        password = "correct-horse-battery"
+        env = mock.patch.dict(
+            "os.environ",
+            {
+                "DASHBOARD_USERNAME": username,
+                "DASHBOARD_PASSWORD_HASH": auth.hash_password(password),
+                "DASHBOARD_SECRET_KEY": "test-secret-key-not-for-prod",
+            },
+            clear=False,
+        )
+        env.start()
+        try:
+            client = TestClient(app)
+            denied = client.get("/api/enhancement-history")
+            self.assertEqual(denied.status_code, 401)
+            client.post("/login", data={"username": username, "password": password}, follow_redirects=False)
+            ok = client.get("/api/enhancement-history")
+            self.assertEqual(ok.status_code, 200)
+            body = ok.json()
+            for key in ("weekly", "daily", "source", "count", "as_of"):
+                self.assertIn(key, body)
+            self.assertIsInstance(body["daily"], list)
+            self.assertIsInstance(body["weekly"], list)
+            self.assertIsInstance(body["source"], list)
+        finally:
+            env.stop()
 
 
 class DashboardEventsClassifyTest(unittest.TestCase):
