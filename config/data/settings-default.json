@@ -380,6 +380,7 @@
     "small_position_pct": 5.0,
     "small_loss_max_krw": 500000,
     "advice_history_size": 5,
+    "dashboard_external_cache_ttl_sec": 12,
     "repeat_similarity_threshold": 0.55,
     "advice_regen_on_repeat": true,
     "diversity_rotation_enabled": true
