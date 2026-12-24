@@ -30,6 +30,7 @@ config/data/*
 !config/data/event_calendar.json
 !config/data/change_notices.jsonl
 config/data/settings.json
+config/data/dashboard_auth.json
 config/data/external_*.json
 config/data/samsung/
 config/data/hantu/

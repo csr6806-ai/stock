@@ -468,6 +468,20 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_password_change_controls_present(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        for needle in (
+            'id="panel-password"',
+            'id="passwordForm"',
+            'id="currentPassword"',
+            'id="newPassword"',
+            'id="confirmPassword"',
+            "/account/password",
+            'data-tab="password"',
+            "비밀번호 변경",
+        ):
+            self.assertIn(needle, html, needle)
+
     def test_defer_budget_plain_labels(self) -> None:
         html = INDEX.read_text(encoding="utf-8")
         for needle in (

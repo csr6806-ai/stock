@@ -89,17 +89,8 @@ async def login_submit(
             status_code=401,
         )
     auth.clear_login_failures(ip)
-    token = auth.issue_session_token(username.strip())
     resp = RedirectResponse(url="/", status_code=303)
-    resp.set_cookie(
-        key=auth.COOKIE_NAME,
-        value=token,
-        httponly=True,
-        samesite="lax",
-        secure=False,  # set True when HTTPS terminates at nginx
-        max_age=auth.SESSION_MAX_AGE,
-        path="/",
-    )
+    _set_session_cookie(resp, username.strip())
     return resp
 
 
@@ -107,6 +98,43 @@ async def login_submit(
 def logout() -> Response:
     resp = RedirectResponse(url="/login", status_code=303)
     resp.delete_cookie(auth.COOKIE_NAME, path="/")
+    return resp
+
+
+def _set_session_cookie(resp: Response, username: str) -> None:
+    resp.set_cookie(
+        key=auth.COOKIE_NAME,
+        value=auth.issue_session_token(username),
+        httponly=True,
+        samesite="lax",
+        secure=False,  # set True when HTTPS terminates at nginx
+        max_age=auth.SESSION_MAX_AGE,
+        path="/",
+    )
+
+
+@app.post("/account/password")
+async def change_password(
+    request: Request,
+    current_password: str = Form(""),
+    new_password: str = Form(""),
+    confirm_password: str = Form(""),
+) -> Response:
+    user = _require_user(request)
+    if not isinstance(user, str):
+        return user
+    ip = _client_ip(request)
+    if auth.login_rate_limited(ip):
+        return JSONResponse({"ok": False, "detail": "시도가 너무 많습니다. 잠시 후 다시 해 주세요."}, status_code=429)
+    ok, message = auth.change_dashboard_password(user, current_password, new_password, confirm_password)
+    if not ok:
+        if message == "현재 비밀번호가 올바르지 않습니다.":
+            auth.record_login_failure(ip)
+        status = 401 if message == "현재 비밀번호가 올바르지 않습니다." else 400
+        return JSONResponse({"ok": False, "detail": message}, status_code=status)
+    auth.clear_login_failures(ip)
+    resp = JSONResponse({"ok": True, "detail": message})
+    _set_session_cookie(resp, user)
     return resp
 
 
