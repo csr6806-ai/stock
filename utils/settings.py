@@ -1079,6 +1079,9 @@ def get_trade_review_settings() -> dict:
         "skip_miss_threshold_pct": 2.0,
         "skip_avoid_threshold_pct": -1.5,
         "skip_min_samples_for_verdict": 5,
+        "min_review_samples": 5,
+        "trailing_review_days": 14,
+        "briefing_followup_days": 3,
     }
     block = _merged_block("trade_review")
     out = {**defaults, **(block if isinstance(block, dict) else {})}

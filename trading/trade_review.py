@@ -874,12 +874,205 @@ def parse_pre_tp1_armed(reason: str) -> bool:
     return bool(_PRE_TP1_IN_REASON.search(reason or ""))
 
 
+def _trailing_outcome_rows(days: int | None = None) -> list[dict]:
+    """트레일링 청산 JSONL. 파일 없음·손상 줄은 건너뛴다."""
+    try:
+        from trading import trailing_stop as ts
+
+        path = ts._OUTCOME_PATH
+    except Exception:
+        return []
+    if not path.exists():
+        return []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    cutoff = None
+    if days is not None:
+        try:
+            span = max(0, int(days))
+        except (TypeError, ValueError):
+            span = 14
+        if span:
+            cutoff = datetime.now().timestamp() - span * 86400
+    rows: list[dict] = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        if cutoff is not None:
+            ts_text = str(row.get("ts") or "")
+            try:
+                when = datetime.strptime(ts_text[:19], "%Y-%m-%dT%H:%M:%S").timestamp()
+            except ValueError:
+                continue
+            if when < cutoff:
+                continue
+        rows.append(row)
+    return rows
+
+
+def _safe_float(value: object) -> float | None:
+    try:
+        num = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if num != num:  # NaN
+        return None
+    return num
+
+
+def _capture_ratio(exit_pct: float | None, mfe_pct: float | None, stored: object = None) -> float:
+    if mfe_pct is None or mfe_pct <= 0:
+        return 0.0
+    if exit_pct is not None:
+        return round(exit_pct / mfe_pct, 4)
+    stored_f = _safe_float(stored)
+    return stored_f if stored_f is not None else 0.0
+
+
+def summarize_trailing_outcomes(days: int = 14) -> dict:
+    """구조화 트레일링 청산 집계. 기존 요약 함수를 호출하고 표본·포획률을 보강한다."""
+    conf = _skip_cfg(None)
+    try:
+        min_samples = int(conf.get("min_review_samples", 5))
+    except (TypeError, ValueError):
+        min_samples = 5
+    empty = {
+        "count": 0,
+        "avg_mfe_pct": None,
+        "avg_mae_pct": None,
+        "avg_giveback_pct": None,
+        "avg_capture_ratio": None,
+        "by_regime": {},
+        "sample_ok": False,
+    }
+    try:
+        span = max(0, int(days))
+    except (TypeError, ValueError):
+        span = 14
+    try:
+        from trading.trailing_stop import summarize_trailing_outcomes as _base_summary
+
+        _base_summary(days=span)
+    except Exception:
+        return empty
+    rows = _trailing_outcome_rows(span)
+    if not rows:
+        return empty
+
+    def _avg(key: str) -> float | None:
+        vals = [v for v in (_safe_float(row.get(key)) for row in rows) if v is not None]
+        return round(sum(vals) / len(vals), 4) if vals else None
+
+    captures = []
+    for row in rows:
+        mfe = _safe_float(row.get("mfe_pct"))
+        exit_pct = _safe_float(row.get("exit_pct"))
+        captures.append(_capture_ratio(exit_pct, mfe, row.get("capture_ratio")))
+    by_regime: dict[str, dict] = {}
+    for row in rows:
+        regime = str(row.get("regime") or row.get("market_state") or "").strip()
+        if not regime:
+            continue
+        bucket = by_regime.setdefault(regime, {"count": 0, "capture_sum": 0.0})
+        bucket["count"] += 1
+        mfe = _safe_float(row.get("mfe_pct"))
+        exit_pct = _safe_float(row.get("exit_pct"))
+        bucket["capture_sum"] += _capture_ratio(exit_pct, mfe, row.get("capture_ratio"))
+    for regime, bucket in by_regime.items():
+        n = int(bucket["count"]) or 1
+        by_regime[regime] = {
+            "count": int(bucket["count"]),
+            "avg_capture_ratio": round(float(bucket["capture_sum"]) / n, 4),
+        }
+    count = len(rows)
+    return {
+        "count": count,
+        "avg_mfe_pct": _avg("mfe_pct"),
+        "avg_mae_pct": _avg("mae_pct"),
+        "avg_giveback_pct": _avg("giveback_pct"),
+        "avg_capture_ratio": round(sum(captures) / len(captures), 4) if captures else None,
+        "by_regime": by_regime,
+        "sample_ok": count >= min_samples,
+    }
+
+
+def format_trailing_review_block(summary: dict, *, min_samples: int = 5) -> list[str]:
+    """트레일링 청산 효율 복기. 자동 파라미터 변경 없음."""
+    try:
+        count = int(summary.get("count") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    try:
+        floor = max(1, int(min_samples))
+    except (TypeError, ValueError):
+        floor = 5
+    if count <= 0:
+        return ["* 트레일링 복기: 누적 데이터 없음 (PR #158 이후 청산 발생 시 자동 집계)"]
+    if count < floor:
+        return [f"* 트레일링 복기: {count}건 (표본 부족 — {floor}건 이상 누적 전 파라미터 조정 보류)"]
+    mfe = summary.get("avg_mfe_pct")
+    mae = summary.get("avg_mae_pct")
+    giveback = summary.get("avg_giveback_pct")
+    capture = summary.get("avg_capture_ratio")
+    mfe_txt = f"{float(mfe):+.2f}%" if mfe is not None else "-"
+    mae_txt = f"{float(mae):+.2f}%" if mae is not None else "-"
+    gb_txt = f"{float(giveback):.2f}%p" if giveback is not None else "-"
+    cap_txt = f"{float(capture) * 100.0:.1f}%" if capture is not None else "-"
+    lines = [
+        f"* 트레일링 청산: {count}건 (표본 기준 {floor}건 충족)",
+        f"* 평균 MFE: {mfe_txt} / 평균 MAE: {mae_txt}",
+        f"* 평균 수익 반납: {gb_txt} / 평균 MFE 포획률: {cap_txt}",
+    ]
+    regimes = summary.get("by_regime") or {}
+    if isinstance(regimes, dict) and regimes:
+        bits = []
+        for name, row in regimes.items():
+            if not isinstance(row, dict):
+                continue
+            cap = row.get("avg_capture_ratio")
+            cap_s = f"{float(cap) * 100.0:.1f}%" if cap is not None else "-"
+            bits.append(f"{name} {row.get('count', 0)}건(포획 {cap_s})")
+        if bits:
+            lines.append("- 국면별: " + " / ".join(bits))
+    cap_v = float(capture) if capture is not None else None
+    gb_v = float(giveback) if giveback is not None else None
+    if cap_v is not None and gb_v is not None and cap_v < 0.45 and gb_v >= 2.0:
+        hint = "수익 반납 비중 높음 -> trail_k 축소 또는 이익구간 타이트화 검토 대상"
+    elif cap_v is not None and cap_v >= 0.75:
+        hint = "보수적 조기 청산 가능성 -> confirm_sec / trail_k 완화 검토 대상"
+    else:
+        hint = "수익 보존·이탈 균형 양호"
+    lines.append(f"> 진단: {hint} (자동 파라미터 변경 없음, 관측 유지)")
+    return lines
+
+
 def attach_mfe_mae(review: TradeReview) -> int:
-    """청산 사유에서 MFE/MAE/PreTP1 를 RoundTrip 에 채운다. 반환: 채운 건수."""
+    """구조화 트레일링 JSONL을 우선하고, 없으면 청산 사유 정규식으로 채운다."""
+    structured: dict[tuple[str, str], dict] = {}
+    for row in _trailing_outcome_rows(None):
+        code = str(row.get("code") or "").strip()
+        day = str(row.get("ts") or "")[:10]
+        if code and day:
+            structured[(code, day)] = row
     n = 0
     for t in review.trips:
-        mfe = parse_mfe_pct(t.exit_reason)
-        mae = parse_mae_pct(t.exit_reason)
+        day = t.exit_time.strftime("%Y-%m-%d") if t.exit_time else ""
+        row = structured.get((str(t.code or "").strip(), day))
+        mfe = _safe_float(row.get("mfe_pct")) if row else None
+        mae = _safe_float(row.get("mae_pct")) if row else None
+        if mfe is None:
+            mfe = parse_mfe_pct(t.exit_reason)
+        if mae is None:
+            mae = parse_mae_pct(t.exit_reason)
         if mfe is not None:
             t.mfe_pct = mfe
         if mae is not None:
@@ -1864,6 +2057,15 @@ def format_review_report(review: TradeReview, signals: list[dict], *, returns_no
     lines = [
         *format_mfe_mae_block(review),
         "",
+    ]
+    try:
+        conf = _skip_cfg(None)
+        trail_days = int(conf.get("trailing_review_days", 14))
+        min_samples = int(conf.get("min_review_samples", 5))
+        lines += [*format_trailing_review_block(summarize_trailing_outcomes(trail_days), min_samples=min_samples), ""]
+    except Exception as exc:
+        print(f"[WARN] trailing review skipped: {exc}", flush=True)
+    lines += [
         *format_expectancy_block(review),
         "",
         *format_score_analysis(review),
