@@ -1067,6 +1067,8 @@ def get_total_score_settings() -> dict:
         "divergence_strong_pillar_min": pillar_min,
         "core_guard": core_guard,
         "sector_guard_factor": sector_factor,
+        "regime_shadow_enabled": bool(block.get("regime_shadow_enabled", True)),
+        "regime_weight_blend_band": block.get("regime_weight_blend_band", 4.0),
     }
 
 
