@@ -198,7 +198,7 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             "e.key==='h'",
             "asOfText",
             "버전 복사",
-            "토스트 OFF",
+            "알림 꺼짐",
         ):
             self.assertIn(needle, html, needle)
 
@@ -211,7 +211,7 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             "#reviewDays .pill-accent-on",
             "fab-top { border-color",
             "e.key==='m'",
-            "MEM 복사",
+            "메모리 복사됨",
             "e.key==='n'",
             "Shift+C",
             "포지션 필터 초기화",
