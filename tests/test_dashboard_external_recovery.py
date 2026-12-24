@@ -160,6 +160,53 @@ class ExternalRecoveryLoaderTest(unittest.TestCase):
         self.assertEqual(out["price_source"], "holding_field")
         self.assertEqual(out["holdings"][0]["current_price"], 40000)
 
+    def test_sector_lookup_and_short_names(self) -> None:
+        (self.data / "stock_name_index.json").write_text(
+            json.dumps(
+                {
+                    "version": 2,
+                    "updated_at": 1,
+                    "entries": [
+                        {"code": "005930", "name": "삼성전자", "sector": "전기/전자"},
+                        {"code": "449170", "name": "TIGER KOFR금리액티브(합성)", "sector": ""},
+                    ],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (self.data / "sector_map.json").write_text(
+            json.dumps({"overrides": {"196170": "제약"}}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        self._write_accounts(
+            {
+                "accounts": {
+                    "한투": {
+                        "holdings": [
+                            {"code": "005930", "name": "삼성전자", "qty": 1, "avg_price": 10000, "current_price": 9000},
+                            {"code": "449170", "name": "TIGER KOFR금리액티브(합성)", "qty": 2, "avg_price": 100000, "current_price": 110000},
+                            {"code": "196170", "name": "알테오젠", "qty": 1, "avg_price": 300000, "current_price": 180000},
+                            {"code": "0092B0", "name": "SOL 한국원자력SMR", "qty": 1, "avg_price": 15000, "current_price": 14000},
+                        ]
+                    }
+                }
+            }
+        )
+        self.loader._EXT_CACHE.update({"key": None, "at": 0.0, "payload": None})
+        out = self.loader.load_external_accounts_analysis("한투")
+        by_code = {h["code"]: h for h in out["holdings"]}
+        self.assertEqual(by_code["005930"]["sector"], "전기/전자")
+        self.assertEqual(by_code["449170"]["sector"], "ETF")
+        self.assertEqual(by_code["449170"]["short_name"], "KOFR")
+        self.assertLessEqual(len(by_code["449170"]["short_name"]), 5)
+        self.assertEqual(by_code["196170"]["sector"], "제약")
+        self.assertEqual(by_code["0092B0"]["sector"], "ETF")
+        sectors = {row["sector"] for row in out["sector_breakdown"]}
+        self.assertEqual(sectors, {"전기/전자", "ETF", "제약"})
+        self.assertNotIn("미분류", sectors)
+        self.assertEqual(self.loader.short_holding_name("삼성에스디에스"), "삼성에스디")
+
 
 class ExternalRecoveryApiTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -228,6 +275,10 @@ class ExternalRecoveryApiTest(unittest.TestCase):
         self.assertIn("시뮬레이션 전용(주문 미실행)", html)
         self.assertIn("function escapeHtml", html)
         self.assertIn("/api/external-accounts", html)
+        self.assertIn("id=\"extPnlBars\"", html)
+        self.assertIn("id=\"extSectorBars\"", html)
+        self.assertIn("손실 합계", html)
+        self.assertIn("function shortHoldName", html)
         self.assertNotIn("주문 실행", html)
 
 

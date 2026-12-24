@@ -952,6 +952,76 @@ def load_trade_review(*, days: int = 7) -> dict:
 _EXTERNAL_SNAPSHOTS = _ROOT / "logs" / "review" / "external_snapshots.jsonl"
 _EXT_CACHE: dict[str, Any] = {"key": None, "at": 0.0, "payload": None}
 _KNOWN_EXTERNAL = ("삼증", "한투")
+_ETF_PREFIXES = (
+    "TIGER",
+    "KODEX",
+    "ACE",
+    "SOL",
+    "PLUS",
+    "KOSEF",
+    "HANARO",
+    "KBSTAR",
+    "ARIRANG",
+    "TIMEFOLIO",
+    "RISE",
+)
+_NAME_PREFIXES = _ETF_PREFIXES
+
+
+def short_holding_name(name: str) -> str:
+    """차트·표에 쓰는 5자 이내 짧은 종목명."""
+    text = str(name or "").strip()
+    upper = text.upper()
+    for prefix in _NAME_PREFIXES:
+        if upper.startswith(prefix):
+            text = text[len(prefix) :].strip()
+            break
+    text = text.replace("(합성)", "").replace("(H)", "").strip()
+    if "KOFR" in text.upper() or "금리액티브" in text:
+        return "KOFR"
+    if not text:
+        return "-"
+    return text if len(text) <= 5 else text[:5]
+
+
+def _local_sector_by_code() -> dict[str, str]:
+    """브로커 호출 없이 저장된 종목목록·업종 보정만 읽는다. 캐시 기한은 보지 않는다."""
+    out: dict[str, str] = {}
+    raw, _warn = _safe_json(_DATA / "stock_name_index.json", {})
+    entries = raw.get("entries") if isinstance(raw, dict) else None
+    if isinstance(entries, list):
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            code = str(item.get("code") or item.get("stk_cd") or "").strip()
+            code = code.zfill(6) if code.isdigit() else code
+            sector = str(item.get("sector") or "").strip()
+            if code and sector:
+                out[code] = sector
+    overrides, _ow = _safe_json(_DATA / "sector_map.json", {})
+    raw_over = overrides.get("overrides") if isinstance(overrides, dict) else None
+    if isinstance(raw_over, dict):
+        for code, sector in raw_over.items():
+            key = str(code or "").strip()
+            key = key.zfill(6) if key.isdigit() else key
+            label = str(sector or "").strip()
+            if key and label:
+                out[key] = label
+    return out
+
+
+def _holding_sector(code: str, name: str, explicit: str, sector_by_code: dict[str, str]) -> str:
+    if explicit:
+        return explicit
+    hit = str(sector_by_code.get(code) or "").strip()
+    if hit:
+        return hit
+    upper = str(name or "").strip().upper()
+    if not (len(code) == 6 and code.isdigit()):
+        return "ETF"
+    if any(upper.startswith(prefix) for prefix in _ETF_PREFIXES):
+        return "ETF"
+    return "미분류"
 
 
 def breakeven_gain_needed_pct(return_pct: float | None) -> float | None:
@@ -1117,7 +1187,14 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
         hist_path = history_path()
     except Exception:
         hist_path = _DATA / "external_advice_history.json"
-    cache_key = (selected, _mtime(accounts_path), _mtime(_EXTERNAL_SNAPSHOTS), _mtime(hist_path))
+    cache_key = (
+        selected,
+        _mtime(accounts_path),
+        _mtime(_EXTERNAL_SNAPSHOTS),
+        _mtime(hist_path),
+        _mtime(_DATA / "stock_name_index.json"),
+        _mtime(_DATA / "sector_map.json"),
+    )
     now = time.monotonic()
     if (
         _EXT_CACHE.get("key") == cache_key
@@ -1135,6 +1212,7 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
     sources: set[str] = set()
     as_of_candidates: list[str] = []
     fee = _fee_tax_pct()
+    sector_by_code = _local_sector_by_code()
     for acct_name, acct in accounts_map.items():
         if selected != "all" and str(acct_name) != selected:
             continue
@@ -1191,6 +1269,7 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
                         "account": str(acct_name),
                         "code": code_key or code,
                         "name": str(h.get("name") or code),
+                        "short_name": short_holding_name(str(h.get("name") or code)),
                         "qty": qty,
                         "avg_price": int(round(avg)),
                         "current_price": int(round(price)),
@@ -1199,7 +1278,7 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
                         "pnl_krw": int(round(pnl)),
                         "return_pct": round(ret, 2),
                         "breakeven_gain_needed_pct": breakeven_gain_needed_pct(ret),
-                        "sector": sector or "미분류",
+                        "sector": _holding_sector(code_key or code, str(h.get("name") or ""), sector, sector_by_code),
                         "price_source": source,
                         "fee_tax_pct": fee,
                         "score": score,
