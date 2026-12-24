@@ -1010,17 +1010,55 @@ def _local_sector_by_code() -> dict[str, str]:
     return out
 
 
-def _holding_sector(code: str, name: str, explicit: str, sector_by_code: dict[str, str]) -> str:
-    if explicit:
-        return explicit
-    hit = str(sector_by_code.get(code) or "").strip()
-    if hit:
-        return hit
+def _etf_theme_sector(name: str) -> str:
+    """ETF 이름에서 추종 섹터를 고른다. 맞는 말이 없으면 ETF로 묶지 않고 상품 주제를 쓴다."""
+    text = str(name or "").strip()
+    upper = text.upper()
+    rules = (
+        ("금리", ("KOFR", "금리")),
+        ("채권", ("국채", "미국채", "채권", "회사채")),
+        ("원자력", ("원자력", "SMR")),
+        ("2차전지", ("2차전지", "이차전지")),
+        ("신재생", ("신재생",)),
+        ("반도체", ("반도체",)),
+        ("바이오", ("바이오",)),
+        ("방산", ("방산",)),
+        ("조선", ("조선",)),
+        ("은행", ("은행",)),
+        ("전력설비", ("전력",)),
+        ("은", ("은선물", "은현물")),
+        ("금", ("금현물", "금선물", "KRX금")),
+        ("배당", ("고배당", "배당")),
+        ("IT", ("코스닥150IT", "코스닥 IT")),
+        ("코스닥", ("코스닥",)),
+    )
+    for label, keys in rules:
+        if any(key.upper() in upper or key in text for key in keys):
+            return label
+    cleaned = text
+    for prefix in _ETF_PREFIXES:
+        if upper.startswith(prefix):
+            cleaned = text[len(prefix) :].strip()
+            break
+    cleaned = cleaned.replace("(합성)", "").replace("(H)", "").strip()
+    return cleaned or "기타"
+
+
+def _looks_like_etf(code: str, name: str) -> bool:
     upper = str(name or "").strip().upper()
     if not (len(code) == 6 and code.isdigit()):
-        return "ETF"
-    if any(upper.startswith(prefix) for prefix in _ETF_PREFIXES):
-        return "ETF"
+        return True
+    return any(upper.startswith(prefix) for prefix in _ETF_PREFIXES)
+
+
+def _holding_sector(code: str, name: str, explicit: str, sector_by_code: dict[str, str]) -> str:
+    if explicit and explicit != "ETF":
+        return explicit
+    hit = str(sector_by_code.get(code) or "").strip()
+    if hit and hit != "ETF":
+        return hit
+    if _looks_like_etf(code, name) or explicit == "ETF" or hit == "ETF":
+        return _etf_theme_sector(name)
     return "미분류"
 
 
@@ -1299,13 +1337,29 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
     total_pnl = total_eval - total_cost
     total_ret = (total_pnl / total_cost * 100.0) if total_cost else 0.0
     sector_map: dict[str, int] = {}
+    sector_holdings: dict[str, list[dict]] = {}
     for h in holdings:
         sector_map[h["sector"]] = sector_map.get(h["sector"], 0) + int(h["eval_krw"])
+        sector_holdings.setdefault(h["sector"], []).append(
+            {
+                "account": h["account"],
+                "code": h["code"],
+                "name": h["name"],
+                "short_name": h.get("short_name") or short_holding_name(h["name"]),
+                "qty": h["qty"],
+                "eval_krw": h["eval_krw"],
+                "pnl_krw": h["pnl_krw"],
+                "return_pct": h["return_pct"],
+                "weight_pct": h["weight_pct"],
+                "price_source": h.get("price_source") or "",
+            }
+        )
     sector_breakdown = [
         {
             "sector": name,
             "eval_krw": val,
             "weight_pct": round((val / total_eval * 100.0) if total_eval else 0.0, 2),
+            "holdings": sorted(sector_holdings.get(name) or [], key=lambda row: -int(row["eval_krw"])),
         }
         for name, val in sorted(sector_map.items(), key=lambda kv: -kv[1])
     ]

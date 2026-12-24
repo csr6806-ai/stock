@@ -467,6 +467,7 @@
         </div>
         <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
           <h3 class="text-sm font-semibold mb-2">섹터 비중</h3>
+          <p class="text-xs text-slate-500 mb-2">섹터를 누르면 해당 종목이 열립니다.</p>
           <div id="extSectorBars" class="space-y-1.5 max-h-[28rem] overflow-y-auto pr-1" aria-label="외부계좌 섹터 비중"></div>
           <div id="extAccountBars" class="mt-3 space-y-1.5" aria-label="외부계좌 계좌 비중"></div>
         </div>
@@ -1283,7 +1284,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       if(used && e.key!=='h' && e.key!=='H') closeHelp();
     });
 
-    let extAccount='all', extData=null, extPnlMode='krw', extSort='return_pct', extSortDir=1;
+    let extAccount='all', extData=null, extPnlMode='krw', extSort='return_pct', extSortDir=1, extOpenSector='';
     let extSimPct={};
     function extWon(n){ const v=Number(n||0); return (v<0?'-':'')+Math.abs(Math.round(v)).toLocaleString('ko-KR')+'원'; }
     function extPct(n){ if(n===null||n===undefined||n==='') return '-'; const v=Number(n); if(!Number.isFinite(v)) return '-'; return (v>0?'+':'')+v.toFixed(1)+'%'; }
@@ -1344,11 +1345,28 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         const rows=(data.sector_breakdown||[]).slice();
         sectorHost.innerHTML=rows.map(s=>{
           const pct=Math.max(0, Math.min(100, Number(s.weight_pct||0)));
+          const name=s.sector||'미분류';
+          const open=extOpenSector===name;
+          const details=(s.holdings||[]).map(h=>{
+            const missing=h.price_source==='avg_price_fallback';
+            const pnl=missing?'시세 없음':extWon(h.pnl_krw);
+            return `<div class="flex justify-between gap-2 py-0.5"><span>${escapeHtml(h.account||'')} · ${escapeHtml(h.name||h.code)} ${escapeHtml(String(h.qty||0))}주</span><span class="tabular ${missing?'text-amber-600':pnlTone(h.pnl_krw)}">${escapeHtml(extWon(h.eval_krw))} · ${escapeHtml(pnl)}</span></div>`;
+          }).join('')||'<div class="text-slate-500">종목 없음</div>';
           return `<div class="text-xs">
-            <div class="flex justify-between gap-2"><span class="font-medium">${escapeHtml(s.sector||'미분류')}</span><span class="tabular">${escapeHtml(pct.toFixed(1)+'% · '+extWon(s.eval_krw))}</span></div>
-            <div class="h-2.5 mt-1 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="h-full rounded-full bg-teal-500" style="width:${Math.max(pct, pct>0?2:0)}%"></div></div>
+            <button type="button" class="ext-sector-btn w-full text-left" data-sector="${escapeHtml(name)}" aria-expanded="${open?'true':'false'}">
+              <div class="flex justify-between gap-2"><span class="font-medium">${escapeHtml(name)}</span><span class="tabular">${escapeHtml(pct.toFixed(1)+'% · '+extWon(s.eval_krw))}</span></div>
+              <div class="h-2.5 mt-1 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="h-full rounded-full bg-teal-500" style="width:${Math.max(pct, pct>0?2:0)}%"></div></div>
+            </button>
+            <div class="ext-sector-detail mt-1 pl-1 ${open?'':'hidden'}">${details}</div>
           </div>`;
         }).join('')||'<p class="text-slate-500 text-sm">섹터 비중 없음</p>';
+        sectorHost.querySelectorAll('.ext-sector-btn').forEach(btn=>{
+          btn.onclick=()=>{
+            const name=btn.dataset.sector||'';
+            extOpenSector=extOpenSector===name?'':name;
+            renderExtCharts(data);
+          };
+        });
       }
       const acctHost=document.getElementById('extAccountBars');
       if(acctHost){

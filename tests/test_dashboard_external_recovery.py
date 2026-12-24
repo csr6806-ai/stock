@@ -197,15 +197,21 @@ class ExternalRecoveryLoaderTest(unittest.TestCase):
         out = self.loader.load_external_accounts_analysis("한투")
         by_code = {h["code"]: h for h in out["holdings"]}
         self.assertEqual(by_code["005930"]["sector"], "전기/전자")
-        self.assertEqual(by_code["449170"]["sector"], "ETF")
+        self.assertEqual(by_code["449170"]["sector"], "금리")
         self.assertEqual(by_code["449170"]["short_name"], "KOFR")
         self.assertLessEqual(len(by_code["449170"]["short_name"]), 5)
         self.assertEqual(by_code["196170"]["sector"], "제약")
-        self.assertEqual(by_code["0092B0"]["sector"], "ETF")
+        self.assertEqual(by_code["0092B0"]["sector"], "원자력")
         sectors = {row["sector"] for row in out["sector_breakdown"]}
-        self.assertEqual(sectors, {"전기/전자", "ETF", "제약"})
+        self.assertEqual(sectors, {"전기/전자", "금리", "원자력", "제약"})
+        self.assertNotIn("ETF", sectors)
         self.assertNotIn("미분류", sectors)
+        rate = next(row for row in out["sector_breakdown"] if row["sector"] == "금리")
+        self.assertEqual(rate["holdings"][0]["code"], "449170")
         self.assertEqual(self.loader.short_holding_name("삼성에스디에스"), "삼성에스디")
+        self.assertEqual(self.loader._etf_theme_sector("TIGER 반도체TOP10"), "반도체")
+        self.assertEqual(self.loader._etf_theme_sector("KODEX 은선물(H)"), "은")
+        self.assertEqual(self.loader._etf_theme_sector("ACE KRX금현물"), "금")
 
 
 class ExternalRecoveryApiTest(unittest.TestCase):
@@ -279,6 +285,8 @@ class ExternalRecoveryApiTest(unittest.TestCase):
         self.assertIn("id=\"extSectorBars\"", html)
         self.assertIn("손실 합계", html)
         self.assertIn("function shortHoldName", html)
+        self.assertIn("ext-sector-btn", html)
+        self.assertIn("섹터를 누르면 해당 종목이 열립니다.", html)
         self.assertNotIn("주문 실행", html)
 
 
