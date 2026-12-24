@@ -226,6 +226,92 @@ def collect_context(
         changelog_max=max(changelog_max, 25),
     )
     runtime_health = collect_runtime_health(days=3, max_events=30)
+    def _isolated(label: str, loader):
+        try:
+            return loader()
+        except Exception as exc:
+            print(f"{LOG} {label} summary skipped: {exc}", flush=True)
+            return {}
+
+    def _trailing_summary():
+        from trading.trade_review import summarize_trailing_outcomes
+
+        raw = summarize_trailing_outcomes(days=review_days)
+        return {
+            "count": raw.get("count"),
+            "avg_mfe_pct": raw.get("avg_mfe_pct"),
+            "avg_mae_pct": raw.get("avg_mae_pct"),
+            "avg_giveback_pct": raw.get("avg_giveback_pct"),
+            "avg_capture_ratio": raw.get("avg_capture_ratio"),
+            "sample_ok": raw.get("sample_ok"),
+            "by_regime": raw.get("by_regime") or {},
+        }
+
+    def _mfe_summary():
+        from trading.trade_review import attach_mfe_mae, mfe_mae_stats
+
+        attach_mfe_mae(review)
+        stats = mfe_mae_stats(review.trips)
+        if stats is None:
+            return {"n": 0}
+        return {
+            "n": stats.n,
+            "avg_capture_pct": stats.avg_capture_pct,
+            "pre_tp1_giveback": stats.pre_tp1_giveback,
+        }
+
+    def _skip_summary():
+        from datetime import timedelta as _td
+
+        from trading.trade_review import summarize_buy_skip_outcomes
+
+        end = date.today()
+        start = end - _td(days=max(1, int(review_days)))
+        rows = summarize_buy_skip_outcomes(start.strftime("%Y%m%d"), end.strftime("%Y%m%d"))
+        top = sorted(rows, key=lambda item: item.n, reverse=True)[:5]
+        return [
+            {
+                "reason_code": item.reason_code,
+                "n": item.n,
+                "avg_ret_1d": item.avg_ret_1d,
+                "avg_ret_3d": item.avg_ret_3d,
+                "avg_ret_5d": item.avg_ret_5d,
+            }
+            for item in top
+        ]
+
+    def _followup_summary():
+        from trading.trade_review import summarize_buy_followup_outcomes
+
+        raw = summarize_buy_followup_outcomes(days=review_days)
+        by_state: dict[str, int] = {}
+        drifts = []
+        for row in raw.get("records") or []:
+            state = str(row.get("market_state") or "").strip()
+            if state:
+                by_state[state] = by_state.get(state, 0) + 1
+            try:
+                if row.get("drift_pct_vs_anchor") is not None:
+                    drifts.append(float(row["drift_pct_vs_anchor"]))
+            except (TypeError, ValueError):
+                pass
+        return {
+            "total": raw.get("total"),
+            "amended": raw.get("amended"),
+            "cancelled": raw.get("cancelled"),
+            "filled": raw.get("filled"),
+            "avg_chase_pct": raw.get("avg_chase_pct"),
+            "by_market_state": by_state,
+            "avg_drift_pct_vs_anchor": round(sum(drifts) / len(drifts), 2) if drifts else None,
+        }
+
+    def _deferred_summary():
+        from trading.trade_review import summarize_deferred_sell_outcomes
+
+        raw = summarize_deferred_sell_outcomes(days=review_days)
+        compact = {k: v for k, v in raw.items() if k != "records"}
+        return compact
+
     context = {
         "today": f"{date.today():%Y-%m-%d (%a)}",
         "implemented": IMPLEMENTED,
@@ -237,6 +323,11 @@ def collect_context(
         "recent_code_changes": recent_code_changes,
         "pending_code_changes": pending_code_changes,
         "avoid_history": avoid_history,
+        "trailing_summary": _isolated("trailing", _trailing_summary),
+        "mfe_mae_summary": _isolated("mfe_mae", _mfe_summary),
+        "buy_skip_summary": _isolated("buy_skip", _skip_summary),
+        "followup_summary": _isolated("followup", _followup_summary),
+        "deferred_sell_summary": _isolated("deferred_sell", _deferred_summary),
     }
     evidence = (
         f"최근 {review_days}일 청산 {len(review.trips)}건"
@@ -368,14 +459,37 @@ def format_briefing(b: Briefing, now: datetime | None = None) -> list[str]:
     head = section_title(1, f"AI-Stock 데일리 시스템 브리핑 ({now:%m/%d %H:%M})")
     defer_lines: list[str] = []
     followup_lines: list[str] = []
+    trailing_lines: list[str] = []
     try:
-        from trading.trade_review import format_deferred_sell_review_block, format_followup_review_block
+        from utils.settings import get_trade_review_settings
 
-        defer_lines = format_deferred_sell_review_block(days=1)
-        followup_lines = format_followup_review_block(days=1)
+        review_cfg = get_trade_review_settings()
+        follow_days = max(1, int(review_cfg.get("briefing_followup_days", 3)))
+    except Exception:
+        follow_days = 3
+        review_cfg = {}
+    try:
+        from trading.trade_review import (
+            format_deferred_sell_review_block,
+            format_followup_review_block,
+            format_trailing_review_block,
+            summarize_trailing_outcomes,
+        )
+
+        defer_lines = format_deferred_sell_review_block(days=follow_days)
+        followup_lines = format_followup_review_block(days=follow_days)
+        trail_days = max(1, int(review_cfg.get("trailing_review_days", 14) or 14))
+        min_samples = int(review_cfg.get("min_review_samples", 5) or 5)
+        trailing_summary = summarize_trailing_outcomes(days=trail_days)
+        if int(trailing_summary.get("count") or 0) > 0:
+            trailing_lines = format_trailing_review_block(trailing_summary, min_samples=min_samples)
     except Exception as exc:
         print(f"{LOG} deferred/followup review: {exc}", flush=True)
-    review_extra = (*(defer_lines + [SEP] if defer_lines else []), *(followup_lines + [SEP] if followup_lines else []))
+    review_extra = (
+        *(defer_lines + [SEP] if defer_lines else []),
+        *(followup_lines + [SEP] if followup_lines else []),
+        *(trailing_lines + [SEP] if trailing_lines else []),
+    )
     if b.skipped:
         skip_parts = [*head]
         if review_extra:
