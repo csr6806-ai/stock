@@ -460,13 +460,15 @@
         <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
           <div class="flex items-center justify-between gap-2 mb-2">
             <h3 class="text-sm font-semibold">종목별 손익</h3>
-            <button id="extPnlModeBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">수익률(%)</button>
+            <button id="extPnlModeBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">막대 기준: 금액</button>
           </div>
-          <div class="relative w-full" style="height:240px"><canvas id="extPnlChart" aria-label="외부계좌 종목 손익 차트"></canvas></div>
+          <div id="extPnlTotals" class="grid grid-cols-2 gap-2 mb-2 text-xs"></div>
+          <div id="extPnlBars" class="space-y-1.5 max-h-[28rem] overflow-y-auto pr-1" aria-label="외부계좌 종목 손익"></div>
         </div>
         <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-          <h3 class="text-sm font-semibold mb-2">섹터·계좌 비중</h3>
-          <div class="relative w-full" style="height:240px"><canvas id="extWeightChart" aria-label="외부계좌 비중 차트"></canvas></div>
+          <h3 class="text-sm font-semibold mb-2">섹터 비중</h3>
+          <div id="extSectorBars" class="space-y-1.5 max-h-[28rem] overflow-y-auto pr-1" aria-label="외부계좌 섹터 비중"></div>
+          <div id="extAccountBars" class="mt-3 space-y-1.5" aria-label="외부계좌 계좌 비중"></div>
         </div>
       </section>
       <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
@@ -1282,10 +1284,21 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     });
 
     let extAccount='all', extData=null, extPnlMode='krw', extSort='return_pct', extSortDir=1;
-    let extPnlChart=null, extWeightChart=null, extSimPct={};
+    let extSimPct={};
     function extWon(n){ const v=Number(n||0); return (v<0?'-':'')+Math.abs(Math.round(v)).toLocaleString('ko-KR')+'원'; }
     function extPct(n){ if(n===null||n===undefined||n==='') return '-'; const v=Number(n); if(!Number.isFinite(v)) return '-'; return (v>0?'+':'')+v.toFixed(1)+'%'; }
-    function destroyExtCharts(){ if(extPnlChart){ extPnlChart.destroy(); extPnlChart=null; } if(extWeightChart){ extWeightChart.destroy(); extWeightChart=null; } }
+    function shortHoldName(name){
+      let text=String(name||'').trim();
+      const prefixes=['TIGER','KODEX','ACE','SOL','PLUS','KOSEF','HANARO','KBSTAR','ARIRANG','TIMEFOLIO','RISE'];
+      const upper=text.toUpperCase();
+      for(const prefix of prefixes){ if(upper.startsWith(prefix)){ text=text.slice(prefix.length).trim(); break; } }
+      text=text.replace('(합성)','').replace('(H)','').trim();
+      if(text.toUpperCase().includes('KOFR') || text.includes('금리액티브')) return 'KOFR';
+      if(!text) return '-';
+      return text.length<=5?text:text.slice(0,5);
+    }
+    function holdLabel(h){ return h.short_name || shortHoldName(h.name||h.code); }
+    function pnlTone(v){ const n=Number(v||0); return n>0?'text-red-500':(n<0?'text-blue-500':'text-slate-500'); }
     function paintExtPills(accounts){
       const host=document.getElementById('extAccountPills'); if(!host) return;
       const items=[['all','전체 통합']].concat((accounts||[]).map(a=>[a,a]));
@@ -1299,26 +1312,56 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       });
     }
     function renderExtCharts(data){
-      destroyExtCharts();
-      if(typeof Chart==='undefined') return;
-      const holds=data.holdings||[];
-      const pnlEl=document.getElementById('extPnlChart');
-      if(pnlEl){
-        const values=holds.map(h=>extPnlMode==='pct'?Number(h.return_pct||0):Number(h.pnl_krw||0));
-        extPnlChart=new Chart(pnlEl,{type:'bar',data:{labels:holds.map(h=>h.name||h.code),datasets:[{label:extPnlMode==='pct'?'수익률(%)':'평가손익(원)',data:values,backgroundColor:values.map(v=>v>=0?'#14b8a6':'#f97316')}]},options:{indexAxis:'y',responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}}}});
+      const holds=(data.holdings||[]).slice().sort((a,b)=>Number(a.pnl_krw||0)-Number(b.pnl_krw||0));
+      const priced=holds.filter(h=>h.price_source!=='avg_price_fallback');
+      const lossSum=priced.reduce((s,h)=>s+Math.min(0, Number(h.pnl_krw||0)),0);
+      const gainSum=priced.reduce((s,h)=>s+Math.max(0, Number(h.pnl_krw||0)),0);
+      const totals=document.getElementById('extPnlTotals');
+      if(totals){
+        totals.innerHTML=`<div class="rounded-lg border border-blue-200 dark:border-blue-900 p-2"><div class="text-slate-500">손실 합계</div><div class="font-semibold tabular text-blue-500">${escapeHtml(extWon(lossSum))}</div></div><div class="rounded-lg border border-red-200 dark:border-red-900 p-2"><div class="text-slate-500">수익 합계</div><div class="font-semibold tabular text-red-500">${escapeHtml(extWon(gainSum))}</div></div>`;
       }
-      const wEl=document.getElementById('extWeightChart');
-      if(wEl){
-        let labels=[], values=[];
-        if((data.selected_account||'all')==='all'){
+      const bars=document.getElementById('extPnlBars');
+      if(bars){
+        const metric=h=>extPnlMode==='pct'?Number(h.return_pct||0):Number(h.pnl_krw||0);
+        const maxAbs=Math.max(1, ...priced.map(h=>Math.abs(metric(h))));
+        bars.innerHTML=holds.map(h=>{
+          const missing=h.price_source==='avg_price_fallback';
+          const value=metric(h);
+          const width=missing?0:Math.max(4, Math.round(Math.abs(value)/maxAbs*100));
+          const loss=Number(h.pnl_krw||0)<0;
+          const barColor=loss?'#2563eb':'#ef4444';
+          const amount=missing?'시세 없음':extWon(h.pnl_krw);
+          const pct=missing?'-':extPct(h.return_pct);
+          return `<div class="grid grid-cols-[4.8rem_1fr_auto] items-center gap-2 text-xs" title="${escapeHtml((h.name||'')+' '+(h.code||''))}">
+            <div class="font-semibold whitespace-nowrap">${escapeHtml(holdLabel(h))}</div>
+            <div class="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="h-full rounded-full" style="width:${width}%;background:${barColor}"></div></div>
+            <div class="text-right tabular ${missing?'text-amber-600':pnlTone(h.pnl_krw)}"><div class="font-semibold">${escapeHtml(amount)}</div><div>${escapeHtml(pct)}</div></div>
+          </div>`;
+        }).join('')||'<p class="text-slate-500 text-sm">보유 종목 없음</p>';
+      }
+      const sectorHost=document.getElementById('extSectorBars');
+      if(sectorHost){
+        const rows=(data.sector_breakdown||[]).slice();
+        sectorHost.innerHTML=rows.map(s=>{
+          const pct=Math.max(0, Math.min(100, Number(s.weight_pct||0)));
+          return `<div class="text-xs">
+            <div class="flex justify-between gap-2"><span class="font-medium">${escapeHtml(s.sector||'미분류')}</span><span class="tabular">${escapeHtml(pct.toFixed(1)+'% · '+extWon(s.eval_krw))}</span></div>
+            <div class="h-2.5 mt-1 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="h-full rounded-full bg-teal-500" style="width:${Math.max(pct, pct>0?2:0)}%"></div></div>
+          </div>`;
+        }).join('')||'<p class="text-slate-500 text-sm">섹터 비중 없음</p>';
+      }
+      const acctHost=document.getElementById('extAccountBars');
+      if(acctHost){
+        if((data.selected_account||'all')!=='all'){ acctHost.innerHTML=''; }
+        else{
           const by={};
-          holds.forEach(h=>{ by[h.account]=(by[h.account]||0)+Number(h.eval_krw||0); });
-          labels=Object.keys(by); values=labels.map(k=>by[k]);
-        }else{
-          labels=(data.sector_breakdown||[]).map(s=>s.sector);
-          values=(data.sector_breakdown||[]).map(s=>Number(s.eval_krw||0));
+          (data.holdings||[]).forEach(h=>{ by[h.account]=(by[h.account]||0)+Number(h.eval_krw||0); });
+          const total=Object.values(by).reduce((s,v)=>s+v,0);
+          acctHost.innerHTML=Object.keys(by).map(name=>{
+            const pct=total?by[name]/total*100:0;
+            return `<div class="text-xs"><div class="flex justify-between gap-2"><span>${escapeHtml(name)}</span><span class="tabular">${escapeHtml(pct.toFixed(1)+'%')}</span></div><div class="h-2 mt-1 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="h-full rounded-full bg-sky-500" style="width:${Math.max(pct, pct>0?2:0)}%"></div></div></div>`;
+          }).join('');
         }
-        extWeightChart=new Chart(wEl,{type:'doughnut',data:{labels:labels,datasets:[{data:values,backgroundColor:['#14b8a6','#38bdf8','#f59e0b','#f87171','#a78bfa','#94a3b8']}]},options:{responsive:true,maintainAspectRatio:false}});
       }
     }
     function playbookLines(id, bundle){
@@ -1416,12 +1459,12 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       });
       body.innerHTML=rows.map(h=>`<tr class="border-t border-slate-100 dark:border-slate-800">
         <td class="py-1 pr-2">${escapeHtml(h.account)}</td>
-        <td class="py-1 pr-2">${escapeHtml(h.name)} (${escapeHtml(h.code)})${h.note?`<div class="text-slate-500">${escapeHtml(h.note)}</div>`:''}</td>
+        <td class="py-1 pr-2" title="${escapeHtml(h.name)} (${escapeHtml(h.code)})">${escapeHtml(holdLabel(h))}<div class="text-slate-500">${escapeHtml(h.name)} (${escapeHtml(h.code)})</div>${h.note?`<div class="text-slate-500">${escapeHtml(h.note)}</div>`:''}</td>
         <td class="py-1 pr-2">${escapeHtml(String(h.qty))}</td>
         <td class="py-1 pr-2">${Number(h.avg_price||0).toLocaleString('ko-KR')}</td>
         <td class="py-1 pr-2">${Number(h.current_price||0).toLocaleString('ko-KR')}</td>
-        <td class="py-1 pr-2">${escapeHtml(extWon(h.pnl_krw))}</td>
-        <td class="py-1 pr-2">${escapeHtml(extPct(h.return_pct))}</td>
+        <td class="py-1 pr-2 tabular ${h.price_source==='avg_price_fallback'?'text-amber-600':pnlTone(h.pnl_krw)}">${h.price_source==='avg_price_fallback'?'시세 없음':escapeHtml(extWon(h.pnl_krw))}</td>
+        <td class="py-1 pr-2 tabular ${pnlTone(h.return_pct)}">${h.price_source==='avg_price_fallback'?'-':escapeHtml(extPct(h.return_pct))}</td>
         <td class="py-1 pr-2">${h.breakeven_gain_needed_pct==null?'-':escapeHtml('+'+Number(h.breakeven_gain_needed_pct).toFixed(1)+'%')}</td>
         <td class="py-1 pr-2">${escapeHtml(Number(h.weight_pct||0).toFixed(1)+'%')}</td>
         <td class="py-1 pr-2">${escapeHtml(h.sector||'-')}</td>
@@ -1453,13 +1496,13 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const s=data.summary||{};
       const kpis=[
         ['총 매입 / 평가', extWon(s.total_cost_krw)+' / '+extWon(s.total_eval_krw)],
-        ['총 평가손익', extWon(s.total_pnl_krw)+' ('+extPct(s.total_return_pct)+')'],
+        ['총 평가손익', extWon(s.total_pnl_krw)+' ('+extPct(s.total_return_pct)+')', pnlTone(s.total_pnl_krw)],
         ['본전 회복 필요 상승률', s.portfolio_breakeven_gain_pct==null?'-':'+'+Number(s.portfolio_breakeven_gain_pct||0).toFixed(1)+'%'],
         ['상계·정리 회수 현금', extWon(Number(s.offset_freed_cash_krw||0)+Number(s.small_trim_freed_cash_krw||0))],
         ['심각 손실 종목', String(s.severe_loss_count||0)+'종목'],
       ];
       const kpiHost=document.getElementById('extKpis');
-      if(kpiHost) kpiHost.innerHTML=kpis.map(([k,v])=>`<div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3"><div class="text-xs text-slate-500">${escapeHtml(k)}</div><div class="text-sm font-semibold tabular mt-1">${escapeHtml(v)}</div></div>`).join('');
+      if(kpiHost) kpiHost.innerHTML=kpis.map(([k,v,tone])=>`<div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3"><div class="text-xs text-slate-500">${escapeHtml(k)}</div><div class="text-base font-semibold tabular mt-1 ${tone||''}">${escapeHtml(v)}</div></div>`).join('');
       renderExtCharts(data); renderPlaybooks(data); renderSim(data); renderHoldings(data); renderAdvice(data);
     }
     async function loadExternal(){
@@ -1474,7 +1517,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     document.getElementById('extPnlModeBtn')?.addEventListener('click', ()=>{
       extPnlMode=extPnlMode==='krw'?'pct':'krw';
       const btn=document.getElementById('extPnlModeBtn');
-      if(btn) btn.textContent=extPnlMode==='krw'?'수익률(%)':'평가손익(원)';
+      if(btn) btn.textContent=extPnlMode==='krw'?'막대 기준: 금액':'막대 기준: 수익률';
       if(extData) renderExtCharts(extData);
     });
     document.querySelectorAll('.ext-sim-preset').forEach(btn=>{ btn.onclick=()=>applySimPreset(btn.dataset.sim); });
