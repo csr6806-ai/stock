@@ -104,15 +104,30 @@ create table if not exists public.dashboard_events (
   title text not null default '',
   body text not null default '',
   meta jsonb not null default '{}'::jsonb,
+  event_key text,
   created_at timestamptz not null default now()
 );
+
+-- 기존 운영 DB 마이그레이션 (create table if not exists 는 컬럼을 추가하지 않음)
+alter table public.dashboard_events add column if not exists event_key text;
 
 create index if not exists dashboard_events_ts_idx
   on public.dashboard_events (ts desc);
 create index if not exists dashboard_events_category_idx
   on public.dashboard_events (category);
+-- title 검색용. pg_trgm 확장을 쓸 때는
+--   create extension if not exists pg_trgm;
+--   create index ... using gin (title gin_trgm_ops);
+-- 를 별도로 적용한다. 현재 인덱스는 일반 btree 이다.
 create index if not exists dashboard_events_title_trgm_idx
   on public.dashboard_events (title);
+-- event_key 가 있을 때만 중복 INSERT 를 막는다.
+-- PostgREST on_conflict=event_key 가 unique 제약을 못 찾으면 아래 constraint 를 추가한다.
+--   alter table public.dashboard_events
+--     add constraint dashboard_events_event_key_key unique (event_key);
+create unique index if not exists dashboard_events_event_key_uidx
+  on public.dashboard_events (event_key)
+  where event_key is not null;
 
 -- RLS: 기본 거부. 공개 anon 읽기 없음.
 -- Next API · Python 워커는 service_role 로만 읽고 쓴다.
