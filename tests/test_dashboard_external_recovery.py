@@ -188,6 +188,42 @@ class ExternalRecoveryLoaderTest(unittest.TestCase):
         self.assertEqual(shared["449170"]["price_source"], "snapshot")
         self.assertEqual(shared["085660"]["price_source"], "avg_price_fallback")
 
+    def test_hantu_cash_snapshot_is_exposed(self) -> None:
+        self._write_accounts(
+            {
+                "accounts": {
+                    "한투": {
+                        "holdings": [
+                            {"code": "085660", "name": "차바이오텍", "qty": 1, "avg_price": 8000, "current_price": 8300}
+                        ],
+                        "cash": {
+                            "label": "금융상품",
+                            "account_no": "72725830-21",
+                            "deposit_krw": 7036283,
+                            "withdrawable_krw": 22422704,
+                            "total_asset_krw": 22422704,
+                            "as_of": "2026-12-24T16:18:00",
+                        },
+                    },
+                    "삼증": {
+                        "holdings": [
+                            {"code": "005930", "name": "삼성전자", "qty": 1, "avg_price": 70000, "current_price": 71000}
+                        ]
+                    },
+                }
+            }
+        )
+        self.loader._EXT_CACHE.update({"key": None, "at": 0.0, "payload": None})
+        all_view = self.loader.load_external_accounts_analysis("all")
+        self.assertEqual(all_view["cash"]["deposit_krw"], 7036283)
+        self.assertEqual(all_view["cash"]["withdrawable_krw"], 22422704)
+        self.assertEqual(all_view["cash"]["total_asset_krw"], 22422704)
+        self.assertEqual(all_view["summary"]["total_cost_krw"], 78000)
+        hantu = self.loader.load_external_accounts_analysis("한투")
+        self.assertEqual(hantu["cash"]["account_no"], "72725830-21")
+        samsung = self.loader.load_external_accounts_analysis("삼증")
+        self.assertIsNone(samsung["cash"])
+
     def test_holding_field_fallback_without_snapshot(self) -> None:
         self._write_accounts(
             {
@@ -334,6 +370,14 @@ class ExternalRecoveryApiTest(unittest.TestCase):
         self.assertIn("id=\"extPnlBars\"", html)
         self.assertIn("id=\"extSectorBars\"", html)
         self.assertIn("손실 합계", html)
+        self.assertIn("총 매수금액", html)
+        self.assertIn("개요 · 자동매매", html)
+        self.assertIn("매매복기 · 자동매매", html)
+        self.assertIn("분석 · 자동매매", html)
+        self.assertIn("id=\"extCashCard\"", html)
+        self.assertIn("id=\"extHoldCards\"", html)
+        self.assertIn("mobile-bottom-spacer", html)
+        self.assertIn("height:calc(6.6rem", html)
         self.assertIn("function shortHoldName", html)
         self.assertIn("ext-sector-btn", html)
         self.assertIn("섹터를 누르면 해당 종목이 열립니다.", html)

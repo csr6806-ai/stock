@@ -260,7 +260,9 @@ class ExternalAccountManager:
             opened = (h.opened_at or prev_opened.get(h.code) or today)[:10]
             h.opened_at = opened
             rows_out.append({**asdict(h), "avg_price": round(h.avg_price, 4), "opened_at": opened})
+        kept = {k: v for k, v in prev.items() if k not in ("broker", "updated_at", "holdings")}
         data["accounts"][account] = {
+            **kept,
             "broker": broker if broker is not None else prev.get("broker", ""),
             "updated_at": datetime.now().isoformat(timespec="seconds"),
             "holdings": rows_out,

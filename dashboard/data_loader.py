@@ -1225,6 +1225,30 @@ def _advice_rows(account: str, warnings: list[str]) -> list[dict]:
     return out
 
 
+def _account_cash(accounts_map: dict, selected: str) -> dict | None:
+    """한투 현금 계좌 스냅샷. 삼증만 볼 때는 숨긴다."""
+    if selected not in ("all", "한투"):
+        return None
+    acct = accounts_map.get("한투") if isinstance(accounts_map, dict) else None
+    cash = acct.get("cash") if isinstance(acct, dict) else None
+    if not isinstance(cash, dict):
+        return None
+    deposit = int(round(_num(cash.get("deposit_krw"))))
+    withdrawable = int(round(_num(cash.get("withdrawable_krw"))))
+    total_asset = int(round(_num(cash.get("total_asset_krw"))))
+    if deposit <= 0 and withdrawable <= 0 and total_asset <= 0:
+        return None
+    return {
+        "account": "한투",
+        "label": str(cash.get("label") or "금융상품"),
+        "account_no": str(cash.get("account_no") or ""),
+        "deposit_krw": deposit,
+        "withdrawable_krw": withdrawable,
+        "total_asset_krw": total_asset,
+        "as_of": str(cash.get("as_of") or ""),
+    }
+
+
 def load_external_accounts_analysis(account: str = "all") -> dict:
     """외부 계좌 분석. 로컬 JSON/스냅샷만 읽고 증권사 REST는 호출하지 않는다."""
     selected = str(account or "all").strip() or "all"
@@ -1494,6 +1518,7 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
             "accounts": names,
             "fee_tax_pct": fee,
             "summary": summary,
+            "cash": _account_cash(accounts_map, selected),
             "holdings": holdings,
             "sector_breakdown": sector_breakdown,
             "cross_duplicates": cross_duplicates,
