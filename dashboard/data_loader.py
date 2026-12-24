@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -198,6 +200,7 @@ def load_positions() -> dict:
                             "stage": 0,
                             "holding_days": _holding_days(str(h.get("opened_at") or "")),
                             "registered_at": str(h.get("opened_at") or "")[:32],
+                            "account_label": str(acct_name),
                         }
                     )
                 except (TypeError, ValueError):
@@ -944,3 +947,403 @@ def load_trade_review(*, days: int = 7) -> dict:
             "as_of": datetime.now(_KST).isoformat(timespec="seconds"),
         }
     )
+
+
+_EXTERNAL_SNAPSHOTS = _ROOT / "logs" / "review" / "external_snapshots.jsonl"
+_EXT_CACHE: dict[str, Any] = {"key": None, "at": 0.0, "payload": None}
+_KNOWN_EXTERNAL = ("삼증", "한투")
+
+
+def breakeven_gain_needed_pct(return_pct: float | None) -> float | None:
+    """손실 종목이 원금을 회복하려면 필요한 상승률. 수익·보합은 0, -100% 이하는 None."""
+    try:
+        ret = float(return_pct)
+    except (TypeError, ValueError):
+        return None
+    if ret != ret:
+        return None
+    if ret >= 0:
+        return 0.0
+    if ret <= -100:
+        return None
+    return round(((1.0 / (1.0 + ret / 100.0)) - 1.0) * 100.0, 1)
+
+
+def _fee_tax_pct() -> float:
+    try:
+        from utils.settings import get_portfolio_advisor
+
+        cfg = get_portfolio_advisor()
+        return float(cfg.get("offset_fee_tax_pct", 0.23) or 0.23)
+    except Exception:
+        return 0.23
+
+
+def _cache_ttl_sec() -> float:
+    try:
+        from utils.settings import get_portfolio_advisor
+
+        ttl = float(get_portfolio_advisor().get("dashboard_external_cache_ttl_sec", 12) or 12)
+    except Exception:
+        ttl = 12.0
+    return max(1.0, min(60.0, ttl))
+
+
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _read_jsonl_rows(path: Path) -> tuple[list[dict], str | None]:
+    if not path.is_file():
+        return [], None
+    rows: list[dict] = []
+    bad = False
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return [], f"corrupt:{path.name}"
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            bad = True
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows, ("corrupt:" + path.name if bad and not rows else None)
+
+
+def _latest_snapshots(rows: list[dict]) -> dict[tuple[str, str], dict]:
+    latest: dict[tuple[str, str], dict] = {}
+    for row in rows:
+        account = str(row.get("account") or "")
+        raw_code = str(row.get("code") or "")
+        code = raw_code.zfill(6) if raw_code.isdigit() else raw_code
+        if not account or not code:
+            continue
+        key = (account, code)
+        prev = latest.get(key)
+        if prev is None or str(row.get("ts") or "") >= str(prev.get("ts") or ""):
+            latest[key] = row
+    return latest
+
+
+def _num(value: Any, default: float = 0.0) -> float:
+    try:
+        if value is None or value == "":
+            return default
+        out = float(value)
+        if out != out:
+            return default
+        return out
+    except (TypeError, ValueError):
+        return default
+
+
+def _advice_rows(account: str, warnings: list[str]) -> list[dict]:
+    try:
+        from trading.advisor_memory import history_path, load_account_history
+        from trading.loss_min_planner import PLAYBOOK_LABELS
+    except Exception as exc:
+        warnings.append(f"advice:{type(exc).__name__}")
+        return []
+    path = history_path()
+    if not path.is_file():
+        warnings.append(f"missing:{path.name}")
+        return []
+    try:
+        raw = path.read_text(encoding="utf-8")
+        if raw.strip():
+            json.loads(raw)
+    except (OSError, json.JSONDecodeError):
+        warnings.append(f"corrupt:{path.name}")
+        return []
+    try:
+        rows = load_account_history(account)
+    except Exception as exc:
+        warnings.append(f"advice:{type(exc).__name__}")
+        return []
+    out = []
+    prev = None
+    for row in rows[-5:]:
+        playbook = str(row.get("playbook") or "")
+        bullets = [str(b) for b in (row.get("bullets") or []) if str(b).strip()]
+        delta = ""
+        if prev is not None:
+            prev_bullets = [str(b) for b in (prev.get("bullets") or [])]
+            same = bullets == prev_bullets and playbook == str(prev.get("playbook") or "")
+            delta = "직전 조언과 동일" if same else "직전 조언과 플레이북 또는 요약이 달라짐"
+        out.append(
+            {
+                "ts": str(row.get("ts") or ""),
+                "playbook": playbook,
+                "playbook_label": PLAYBOOK_LABELS.get(playbook, playbook),
+                "bullets": bullets,
+                "delta_summary": delta,
+            }
+        )
+        prev = row
+    return out
+
+
+def load_external_accounts_analysis(account: str = "all") -> dict:
+    """외부 계좌 분석. 로컬 JSON/스냅샷만 읽고 증권사 REST는 호출하지 않는다."""
+    selected = str(account or "all").strip() or "all"
+    warnings: list[str] = []
+    accounts_path = _DATA / "external_accounts.json"
+    raw, warn = _safe_json(accounts_path, {"accounts": {}})
+    if warn:
+        warnings.append(warn)
+    accounts_map = raw.get("accounts", {}) if isinstance(raw, dict) else {}
+    if not isinstance(accounts_map, dict):
+        accounts_map = {}
+        warnings.append("corrupt:external_accounts.json")
+    names = [str(k) for k in accounts_map.keys()]
+    for known in _KNOWN_EXTERNAL:
+        if known not in names:
+            names.append(known)
+    if selected != "all" and selected not in names:
+        selected = "all"
+
+    try:
+        from trading.advisor_memory import history_path
+
+        hist_path = history_path()
+    except Exception:
+        hist_path = _DATA / "external_advice_history.json"
+    cache_key = (selected, _mtime(accounts_path), _mtime(_EXTERNAL_SNAPSHOTS), _mtime(hist_path))
+    now = time.monotonic()
+    if (
+        _EXT_CACHE.get("key") == cache_key
+        and isinstance(_EXT_CACHE.get("payload"), dict)
+        and now - float(_EXT_CACHE.get("at") or 0) < _cache_ttl_sec()
+    ):
+        return json.loads(json.dumps(_EXT_CACHE["payload"]))
+
+    snaps, snap_warn = _read_jsonl_rows(_EXTERNAL_SNAPSHOTS)
+    if snap_warn:
+        warnings.append(snap_warn)
+    latest = _latest_snapshots(snaps)
+
+    holdings: list[dict] = []
+    sources: set[str] = set()
+    as_of_candidates: list[str] = []
+    fee = _fee_tax_pct()
+    for acct_name, acct in accounts_map.items():
+        if selected != "all" and str(acct_name) != selected:
+            continue
+        if not isinstance(acct, dict):
+            continue
+        for h in acct.get("holdings") or []:
+            if not isinstance(h, dict):
+                continue
+            try:
+                code = str(h.get("code") or "").strip()
+                code_key = code.zfill(6) if code.isdigit() else code
+                qty = int(_num(h.get("qty")))
+                avg = _num(h.get("avg_price"))
+                if qty <= 0 or avg <= 0:
+                    continue
+                snap = latest.get((str(acct_name), code_key))
+                price = 0.0
+                source = "avg_price_fallback"
+                sector = str(h.get("sector") or "")
+                score = h.get("score", h.get("total_score"))
+                action_kind = str(h.get("action_kind") or "")
+                rebound = h.get("rebound_target_price")
+                floor = h.get("final_floor_price")
+                if snap and _num(snap.get("price")) > 0:
+                    price = _num(snap.get("price"))
+                    source = "snapshot"
+                    if snap.get("ts"):
+                        as_of_candidates.append(str(snap.get("ts")))
+                    if snap.get("score") is not None:
+                        score = snap.get("score")
+                    if snap.get("action_kind"):
+                        action_kind = str(snap.get("action_kind"))
+                    if snap.get("rebound"):
+                        rebound = snap.get("rebound")
+                    if snap.get("floor"):
+                        floor = snap.get("floor")
+                else:
+                    field_price = h.get("current_price", h.get("eval_price"))
+                    if field_price in (None, "") and h.get("price") not in (None, ""):
+                        field_price = h.get("price")
+                    if _num(field_price) > 0:
+                        price = _num(field_price)
+                        source = "holding_field"
+                    else:
+                        price = avg
+                        source = "avg_price_fallback"
+                cost = avg * qty
+                eval_krw = price * qty
+                pnl = eval_krw - cost
+                ret = (pnl / cost * 100.0) if cost > 0 else 0.0
+                sources.add(source)
+                holdings.append(
+                    {
+                        "account": str(acct_name),
+                        "code": code_key or code,
+                        "name": str(h.get("name") or code),
+                        "qty": qty,
+                        "avg_price": int(round(avg)),
+                        "current_price": int(round(price)),
+                        "cost_krw": int(round(cost)),
+                        "eval_krw": int(round(eval_krw)),
+                        "pnl_krw": int(round(pnl)),
+                        "return_pct": round(ret, 2),
+                        "breakeven_gain_needed_pct": breakeven_gain_needed_pct(ret),
+                        "sector": sector or "미분류",
+                        "price_source": source,
+                        "fee_tax_pct": fee,
+                        "score": score,
+                        "action_kind": action_kind,
+                        "rebound_target_price": rebound,
+                        "final_floor_price": floor,
+                        "note": str(h.get("note") or ""),
+                    }
+                )
+            except (TypeError, ValueError):
+                continue
+
+    total_eval = sum(int(h["eval_krw"]) for h in holdings)
+    total_cost = sum(int(h["cost_krw"]) for h in holdings)
+    for h in holdings:
+        h["weight_pct"] = round((h["eval_krw"] / total_eval * 100.0) if total_eval else 0.0, 2)
+
+    total_pnl = total_eval - total_cost
+    total_ret = (total_pnl / total_cost * 100.0) if total_cost else 0.0
+    sector_map: dict[str, int] = {}
+    for h in holdings:
+        sector_map[h["sector"]] = sector_map.get(h["sector"], 0) + int(h["eval_krw"])
+    sector_breakdown = [
+        {
+            "sector": name,
+            "eval_krw": val,
+            "weight_pct": round((val / total_eval * 100.0) if total_eval else 0.0, 2),
+        }
+        for name, val in sorted(sector_map.items(), key=lambda kv: -kv[1])
+    ]
+
+    all_lots: dict[str, list[dict]] = {}
+    for acct_name, acct in accounts_map.items():
+        if not isinstance(acct, dict):
+            continue
+        for h in acct.get("holdings") or []:
+            if not isinstance(h, dict) or not h.get("code"):
+                continue
+            code = str(h.get("code"))
+            code = code.zfill(6) if code.isdigit() else code
+            all_lots.setdefault(code, []).append({"account": str(acct_name), "name": str(h.get("name") or code)})
+    cross_duplicates = []
+    for code, lots in all_lots.items():
+        accts = sorted({x["account"] for x in lots})
+        if len(accts) >= 2:
+            cross_duplicates.append({"code": code, "name": lots[0]["name"], "accounts": accts})
+
+    bundle: dict = {}
+    labels: dict = {}
+    try:
+        from trading.loss_min_planner import PLAYBOOK_LABELS, build_loss_min_bundle
+
+        labels = dict(PLAYBOOK_LABELS)
+        rows = [
+            {
+                "code": h["code"],
+                "name": h["name"],
+                "qty": h["qty"],
+                "price": h["current_price"],
+                "avg_price": h["avg_price"],
+                "return_pct": h["return_pct"],
+                "pnl_krw": h["pnl_krw"],
+                "weight_pct": h["weight_pct"],
+                "total_score": h.get("score"),
+                "action_kind": h.get("action_kind") or "",
+                "rebound_target_price": h.get("rebound_target_price"),
+                "final_floor_price": h.get("final_floor_price"),
+            }
+            for h in holdings
+        ]
+        source = SimpleNamespace(rows=rows, account="" if selected == "all" else selected)
+        cross = {
+            "duplicates": cross_duplicates,
+            "sector_weights": {s["sector"]: s["weight_pct"] for s in sector_breakdown if s["sector"] != "미분류"},
+            "thresholds": {"sector_pct": 50},
+        }
+        bundle = build_loss_min_bundle(source, cross_account_risk=cross)
+    except Exception as exc:
+        warnings.append(f"loss_min:{type(exc).__name__}")
+        bundle = {"enabled": False, "available_playbooks": [], "offset_unavailable_reason": "계산 실패"}
+
+    advice: dict[str, list] = {}
+    for acct_name in names if selected == "all" else [selected]:
+        advice[acct_name] = _advice_rows(acct_name, warnings)
+    # missing history warning is the same file; keep one copy
+    warnings = list(dict.fromkeys(warnings))
+
+    if "avg_price_fallback" in sources:
+        price_source = "avg_price_fallback"
+    elif "holding_field" in sources:
+        price_source = "holding_field"
+    elif "snapshot" in sources:
+        price_source = "snapshot"
+    else:
+        price_source = "avg_price_fallback"
+
+    rebound_cut = 0
+    for ladder in bundle.get("rebound_ladders") or []:
+        if not isinstance(ladder, dict):
+            continue
+        target = _num(ladder.get("target_pnl_krw"))
+        floor_pnl = _num(ladder.get("floor_loss_krw"))
+        rebound_cut += int(round(max(0.0, target - floor_pnl)))
+
+    summary = {
+        "total_cost_krw": int(total_cost),
+        "total_eval_krw": int(total_eval),
+        "total_pnl_krw": int(total_pnl),
+        "total_return_pct": round(total_ret, 2),
+        "portfolio_breakeven_gain_pct": breakeven_gain_needed_pct(total_ret) if total_ret < 0 else 0.0,
+        "gain_count": sum(1 for h in holdings if h["return_pct"] > 0),
+        "loss_count": sum(1 for h in holdings if h["return_pct"] < 0),
+        "flat_count": sum(1 for h in holdings if h["return_pct"] == 0),
+        "severe_loss_count": sum(1 for h in holdings if h["return_pct"] <= -20),
+        "offset_freed_cash_krw": int(
+            sum(_num(p.get("freed_cash_krw")) for p in (bundle.get("offset_plans") or []) if isinstance(p, dict))
+        ),
+        "small_trim_freed_cash_krw": int(
+            sum(_num(p.get("freed_cash_krw")) for p in (bundle.get("small_trims") or []) if isinstance(p, dict))
+        ),
+        "step_trim_defense_krw": int(
+            sum(_num(p.get("extra_drop_defense_krw")) for p in (bundle.get("step_trims") or []) if isinstance(p, dict))
+        ),
+        "rebound_loss_reduction_krw": rebound_cut,
+    }
+    payload = scrub_secrets(
+        {
+            "as_of": max(as_of_candidates) if as_of_candidates else datetime.now(_KST).isoformat(timespec="seconds"),
+            "price_source": price_source,
+            "selected_account": selected,
+            "accounts": names,
+            "fee_tax_pct": fee,
+            "summary": summary,
+            "holdings": holdings,
+            "sector_breakdown": sector_breakdown,
+            "cross_duplicates": cross_duplicates,
+            "loss_min_bundle": bundle,
+            "playbook_labels": labels,
+            "advice_history": advice,
+            "warnings": warnings,
+        }
+    )
+    _EXT_CACHE["key"] = cache_key
+    _EXT_CACHE["at"] = now
+    _EXT_CACHE["payload"] = payload
+    return json.loads(json.dumps(payload))
+
