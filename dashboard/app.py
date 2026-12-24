@@ -239,6 +239,14 @@ def api_external_accounts(request: Request, account: str = "all") -> Response:
     return JSONResponse(loader.load_external_accounts_analysis(account=account))
 
 
+@app.get("/api/schedules")
+def api_schedules(request: Request) -> Response:
+    user = _require_user(request)
+    if not isinstance(user, str):
+        return user
+    return JSONResponse(loader.load_schedules_status())
+
+
 @app.get("/api/enhancement-history")
 def api_enhancement_history(request: Request) -> Response:
     user = _require_user(request)

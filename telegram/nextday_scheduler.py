@@ -7,6 +7,7 @@ import threading
 from datetime import datetime
 
 from telegram.tel_send import send_message
+from utils.schedule_status import record_scheduler_heartbeat, run_recorded_job
 from utils.settings import get_nextday_pick
 
 _stop_event = threading.Event()
@@ -19,6 +20,7 @@ def _loop() -> None:
     global _last_night_key, _last_morning_key
     print("내일의 매수 후보 스케줄러 시작", flush=True)
     while not _stop_event.is_set():
+        record_scheduler_heartbeat("nextday")
         now = datetime.now()
         try:
             cfg = get_nextday_pick()
@@ -42,9 +44,9 @@ def _loop() -> None:
                 f"[pick 자동 실행 {cfg['time']}] {condition_label(cfg['cond_seq'])} 내일의 매수 후보 분석을 시작합니다."
             )
             threading.Thread(
-                target=execute_pick,
-                args=(cfg["cond_seq"], cfg["top_n"]),
-                kwargs={"scheduled": True},
+                target=run_recorded_job,
+                args=("pick", execute_pick, cfg["cond_seq"], cfg["top_n"]),
+                kwargs={"scheduler": "nextday", "slot": str(cfg["time"]), "scheduled": True},
                 name="pick-scheduled",
                 daemon=True,
             ).start()
@@ -64,8 +66,9 @@ def _loop() -> None:
                 f"[오전 매수 후보 {cfg['morning_time']}] {condition_label(cfg['cond_seq'])} 종목을 지금 시세 기준으로 새로 채점합니다."
             )
             threading.Thread(
-                target=execute_morning,
-                kwargs={"scheduled": True},
+                target=run_recorded_job,
+                args=("morning", execute_morning),
+                kwargs={"scheduler": "nextday", "slot": str(cfg["morning_time"]), "scheduled": True},
                 name="morning-scheduled",
                 daemon=True,
             ).start()

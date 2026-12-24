@@ -3,6 +3,7 @@ from datetime import datetime
 
 from telegram.tel_send import send_message
 from utils.reservations import list_reservations, remove_reservation
+from utils.schedule_status import record_scheduler_heartbeat, run_recorded_job
 
 stop_event = threading.Event()
 _executed_today: dict[int, str] = {}
@@ -33,6 +34,7 @@ def _is_weekday(now: datetime) -> bool:
 def run_reservation_scheduler() -> None:
     print("예약 명령 스케줄러 시작")
     while not stop_event.is_set():
+        record_scheduler_heartbeat("reservation")
         now = datetime.now()
         try:
             _run_due(now)
@@ -63,7 +65,13 @@ def _run_due(now: datetime) -> None:
 
         _executed_today[reservation_id] = today
         try:
-            _execute_reservation(reservation)
+            run_recorded_job(
+                "rsv",
+                _execute_reservation,
+                reservation,
+                scheduler="reservation",
+                slot=str(reservation.get("time") or current_time),
+            )
         except Exception as exc:
             print(f"[reservation] 예약 #{reservation_id} 실행 실패: {exc!r}", flush=True)
 
