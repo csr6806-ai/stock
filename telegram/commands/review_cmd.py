@@ -48,7 +48,7 @@ def handle_review(command: str) -> str:
             text = format_review_report(review, load_signals(), returns_note=note)
             export_latency_dataset(review)
         except Exception as exc:
-            text = f"[ERR] 복기 실패: {exc}"
+            text = f"[오류] 복기 실패: {exc}"
         if message_id:
             edit_message(message_id, text)
         else:

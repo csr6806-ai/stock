@@ -245,6 +245,12 @@ def send_message(
     if not chat_id:
         raise ValueError("config/config.py에 telegram_chat_id 값을 설정해 주세요.")
 
+    try:
+        from telegram.i18n_ko import localize_message
+
+        message = localize_message(message)
+    except Exception:
+        pass
     plain = _html_to_plain(message) if parse_mode == "HTML" else message
     log_outgoing(plain)
     try:

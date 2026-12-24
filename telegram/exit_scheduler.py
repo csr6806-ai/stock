@@ -60,7 +60,7 @@ def _run_sell_diagnosis(hhmm: str) -> None:
     send_message(f"[정기 매도 진단 {hhmm}] 보유 종목 auto sell 진단을 시작합니다.")
     # 다른 분석(auto buy 등) 중이면 대기열에 넣고, 끝나면 바로 이어서 실행
     reply = handle_auto_sell(None, event_check=event_check, defer_if_busy=True)
-    if reply and not reply.startswith("Auto Sell 진단 시작"):
+    if reply and not reply.startswith("자동매도 진단 시작"):
         send_message(reply)
 
 
@@ -109,19 +109,19 @@ def _run_auto_buy(hhmm: str) -> None:
 
             budget = available_deposit(host)
         except Exception as exc:
-            msg = f"[정기 Auto Buy {hhmm}] 예수금 조회 실패 — 실행 취소: {exc}"
+            msg = f"[정기 자동매수 {hhmm}] 예수금 조회 실패 — 실행 취소: {exc}"
             print(f"[exit_scheduler] {msg}", flush=True)
             send_message(msg)
             return
         if budget < 10_000:
-            msg = f"[정기 Auto Buy {hhmm}] 예수금 {budget:,}원 부족 — 실행 취소"
+            msg = f"[정기 자동매수 {hhmm}] 예수금 {budget:,}원 부족 — 실행 취소"
             print(f"[exit_scheduler] {msg}", flush=True)
             send_message(msg)
             return
         budget_label = f"최대 예수금 {budget:,}원"
     cmd = f"auto buy {budget} {cond}{news}".strip()
     print(f"[exit_scheduler] {hhmm} 정기 auto buy: {cmd}", flush=True)
-    send_message(f"[정기 Auto Buy {hhmm}] {budget_label} · {cmd} 실행을 시작합니다.")
+    send_message(f"[정기 자동매수 {hhmm}] {budget_label} · {cmd} 실행을 시작합니다.")
     # auto sell 등 다른 분석 중이면 스킵하지 않고 대기열 → 분석 종료 직후 이어서 실행
     reply = handle_auto(cmd, defer_if_busy=True)
     if reply:

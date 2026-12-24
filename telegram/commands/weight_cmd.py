@@ -101,7 +101,7 @@ def _show() -> str:
 
 
 def _reject(reason: str, attempted: dict[str, float] | None = None) -> str:
-    lines = [f"[ERR] 가중치 변경 거부 — {reason}"]
+    lines = [f"[오류] 가중치 변경 거부 — {reason}"]
     if attempted is not None:
         lines += ["", "[입력 기준 가중치]", *_rows(attempted)]
     lines += ["> 메모리·설정 파일 모두 변경하지 않았습니다.", "", USAGE]

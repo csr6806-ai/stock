@@ -73,11 +73,11 @@ def _validate_limit_price(
     high: int | None,
 ) -> str | None:
     if limit_uv <= 0:
-        return "계산된 지정가가 0원 이하입니다. 현재가·tick 설정을 확인해 주세요."
+        return "계산된 지정가가 0원 이하입니다. 현재가·틱 설정을 확인해 주세요."
     if low and limit_uv < low:
         return (
             f"지정가 {limit_uv:,}원이 하한가({low:,}원)보다 낮습니다. "
-            f"tick 수를 줄이거나 직접 가격을 입력해 주세요."
+            f"틱 수를 줄이거나 직접 가격을 입력해 주세요."
         )
     if high and limit_uv > high:
         return (
@@ -126,7 +126,7 @@ def _guard_reply(host_url: str, stk_cd: str, ord_qty: int, ord_uv: int | None, s
     head = f"{stk_nm or stk_cd}({stk_cd}) {ord_qty:,}주 @ {price:,}원"
     issues = result.lines(only_issues=True)
     if result.verdict == "block":
-        return f"[BLOCK] 진입 필터 차단 — {head}\n" + "\n".join(issues)
+        return f"[차단] 진입 필터 차단 — {head}\n" + "\n".join(issues)
     # warn 경로에서도 계획 RR 상세는 lines()에 포함됨
     review = review_orders(
         [ReviewItem(stk_cd, f"{stk_nm or stk_cd}({stk_cd})", SIDE_BUY, f"{ord_qty:,}주 @ {price:,}원 수동 매수", issues)],
@@ -217,7 +217,7 @@ def _portfolio_risk_qty(
         return (
             f"매수 거부 — {stk_nm or stk_cd}({stk_cd}) {ord_qty:,}주 × {price:,}원 = {amount:,}원이 "
             f"계좌 총자산 {portfolio.total_assets:,}원을 넘습니다.\n"
-            f"금액으로 사려면 max 를 붙이세요: buy {stk_nm or stk_cd} max {ord_qty}"
+            f"금액으로 사려면 max(금액 한도)를 붙이세요: buy {stk_nm or stk_cd} max {ord_qty}"
         )
     decision = risk_manager().evaluate_buy(
         portfolio, stk_cd, ord_qty * price, markets=markets, name=stk_nm or stk_cd
@@ -351,7 +351,7 @@ def _register_exit(host_url: str, stk_cd: str, stk_nm: str, qty: int, price: int
             source=current_strategy(),
         )
     except Exception as exc:
-        return f"\n[ERR] 자동 청산 등록 실패: {exc}"
+        return f"\n[오류] 자동 청산 등록 실패: {exc}"
     if entry is None:
         return ""
     plan = (
@@ -362,7 +362,7 @@ def _register_exit(host_url: str, stk_cd: str, stk_nm: str, qty: int, price: int
 
 def handle_buy_tick(command: str) -> str | None:
     """
-    buy … tick 주문. tick 패턴이 아니면 None.
+    buy … 틱 주문. 틱 패턴이 아니면 None.
     """
     host_url = session.get_host_url()
     if not host_url:
@@ -375,7 +375,7 @@ def handle_buy_tick(command: str) -> str | None:
             ord_qty = int(qty_raw)
             ticks = int(tick_raw)
         except ValueError:
-            return "수량과 tick은 정수로 입력해 주세요."
+            return "수량과 틱은 정수로 입력해 주세요."
     else:
         m = _BUY_QTY_TICK.match(command.strip())
         if m:
@@ -384,7 +384,7 @@ def handle_buy_tick(command: str) -> str | None:
                 ord_qty = int(qty_raw)
                 ticks = int(tick_raw)
             except ValueError:
-                return "수량과 tick은 정수로 입력해 주세요."
+                return "수량과 틱은 정수로 입력해 주세요."
         else:
             m = _BUY_MAX_TICK.match(command.strip())
             if not m:
@@ -394,7 +394,7 @@ def handle_buy_tick(command: str) -> str | None:
                 max_amount = int(max_raw)
                 ticks = int(tick_raw)
             except ValueError:
-                return "금액과 tick은 정수로 입력해 주세요."
+                return "금액과 틱은 정수로 입력해 주세요."
             if max_amount <= 0:
                 return "금액은 1원 이상이어야 합니다."
 
@@ -428,7 +428,7 @@ def handle_buy_tick(command: str) -> str | None:
     if ord_qty <= 0:
         return "수량은 1 이상이어야 합니다."
     if ticks < 0:
-        return "tick은 0 이상이어야 합니다."
+        return "틱은 0 이상이어야 합니다."
 
     price_result = _fetch_current_price(host_url, stk_cd)
     if isinstance(price_result, str):
@@ -480,7 +480,7 @@ def _resolve_buy_symbol(command: str) -> tuple[str, str | None]:
 
 
 def handle_buy(command: str) -> str:
-    """buy {종목코드|종목명} {수량} [지정가] | buy … max … | buy … tick …
+    """buy {종목코드|종목명} {수량} [지정가] | buy … max … | buy … 틱 지정가 …
     여러 종목은 콤마로 구분 (buy 삼성전자,카카오 10 · buy 삼성전자 10, 카카오 5)."""
     from utils.multi_order import run_orders, split_orders, strip_thousands
 
@@ -511,9 +511,9 @@ def _handle_single_buy(command: str) -> str:
         return (
             "사용법:\n"
             "  buy {종목코드|종목명} {수량} [지정가]\n"
-            "  buy {종목코드|종목명} {수량} tick {틱}\n"
-            "  buy {종목코드|종목명} max {금액} tick {틱}\n"
-            "  buy {종목코드|종목명} max {금액} (예: buy 삼성전자 max 100000)\n"
+            "  buy {종목코드|종목명} {수량} tick {틱} (tick=틱)\n"
+            "  buy {종목코드|종목명} max {금액} tick {틱} (tick=틱)\n"
+            "  buy {종목코드|종목명} max {금액} (max=금액 한도, 예: buy 삼성전자 max 100000)\n"
             "  여러 종목: 콤마로 구분 (예: buy 삼성전자,카카오 10 · buy 삼성전자 10, 카카오 5)"
         )
 
@@ -525,7 +525,7 @@ def _handle_single_buy(command: str) -> str:
 
     if parts[2].lower() == "max":
         if len(parts) != 4:
-            return "사용법: buy {종목코드} max {금액} (예: buy 005130 max 100000)"
+            return "사용법: buy {종목코드} max {금액} (max=금액 한도, 예: buy 005130 max 100000)"
         try:
             max_amount = int(parts[3])
         except ValueError:
@@ -559,7 +559,7 @@ def _handle_single_buy(command: str) -> str:
     except ValueError:
         return (
             "수량은 정수로 입력해 주세요.\n"
-            "금액 기준 매수: buy {종목코드} max {금액} (예: buy 005130 max 100000)"
+            "금액 기준 매수: buy {종목코드} max {금액} (max=금액 한도, 예: buy 005130 max 100000)"
         )
 
     ord_uv = None

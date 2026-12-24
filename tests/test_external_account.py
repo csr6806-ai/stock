@@ -165,8 +165,8 @@ class CommandTest(_TmpStore):
         self.assertIn("1. 카카오 (035720) - 수량 882", handle_watch("watch real 한투 list"))
 
     def test_errors(self) -> None:
-        self.assertTrue(self.cmd.handle_watch_real("한투 add 카카오 abc 1").startswith("[ERR]"))
-        self.assertTrue(self.cmd.handle_watch_real("없는계좌 list").startswith("[ERR]"))
+        self.assertTrue(self.cmd.handle_watch_real("한투 add 카카오 abc 1").startswith("[오류]"))
+        self.assertTrue(self.cmd.handle_watch_real("없는계좌 list").startswith("[오류]"))
         self.assertIn("등록된 타사 계좌가 없습니다", self.cmd.handle_watch_real(""))
 
 

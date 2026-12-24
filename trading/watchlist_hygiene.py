@@ -480,9 +480,9 @@ def format_hygiene(result: HygieneResult) -> str:
         detail = d.reason
         if d.score is not None and "점수" not in detail:
             detail = f"점수 {d.score}점 / {d.days}일 경과"
-        lines.append(f"- 정리 제안(PRUNE): {d.label} - {detail}")
+        lines.append(f"- 정리 후보: {d.label} - {detail}")
     if not prunes:
-        lines.append("- 정리 제안(PRUNE): 없음")
+        lines.append("- 정리 후보: 없음")
     if result.removed:
         lines.append(f"> auto 삭제: {', '.join(result.removed)}")
     elif prunes:

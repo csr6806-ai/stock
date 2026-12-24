@@ -43,14 +43,14 @@ def handle_soft_exit_confirmation(text: str, *, other_pending: bool = False) -> 
             )
             if fresh_notes:
                 send_message(
-                    f"[{pending.account}] soft-exit freshness 스킵\n"
+                    f"[{pending.account}] 완화 청산 시세 최신성 건너뜀\n"
                     + "\n".join(f"* {n}" for n in fresh_notes[:12])
                 )
             chosen = kept
         except Exception as exc:
             print(f"[soft-exit] freshness: {exc}", flush=True)
         if not chosen:
-            send_message(f"[{pending.account}] 유효 soft-exit 항목이 없습니다 (freshness/STALE).")
+            send_message(f"[{pending.account}] 유효한 완화 청산 항목이 없습니다 (시세가 오래됨).")
             return True
         try:
             from trading.external_watch_state import record_soft_exit_acks

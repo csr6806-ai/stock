@@ -30,7 +30,7 @@ class AutoBuyMaxDepositCmdTest(unittest.TestCase):
         with p1, p2, p3:
             out = auto_cmd.handle_auto("auto buy")
             locked = auto_cmd.start_locked
-        self.assertIn("Auto Buy 시작", out)
+        self.assertIn("자동매수 시작", out)
         self.assertIn("조건 0,1,2,3,4", out)
         self.assertIn("최대예수금 모드", out)
         self.assertIn("최대 예수금", out)
@@ -54,7 +54,7 @@ class AutoBuyMaxDepositCmdTest(unittest.TestCase):
             p1, p2, p3 = self._patch_buy(12_000_000)
             with p1, p2, p3:
                 out = auto_cmd.handle_auto(cmd)
-            self.assertIn("Auto Buy 시작", out, msg=cmd)
+            self.assertIn("자동매수 시작", out, msg=cmd)
             self.assertNotIn("사용법", out, msg=cmd)
 
     def test_explicit_amount_still_works(self) -> None:

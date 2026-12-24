@@ -4,7 +4,7 @@
   panic mode {block|review|approve}  Panic 시장 매수 정책 변경 (기본 review)
   panic perf                    기록된 판정(logs/panic/panic_review.csv)의 1·5·20거래일 수익률 (판정별)
   panic bt [조건식번호] [종목수] 과거 지수 -3% 급락일 백테스트 (생략 시 보유 종목, 기본 20종목)
-approve 모드: auto buy·watch buy 리포트 뒤 [ADD] 추매 승인 종목 승인 대기 (AI 전문가 그룹 검토 표시)
+approve 모드: auto buy·watch buy 리포트 뒤 [추가매수] 추매 승인 종목 승인 대기 (AI 전문가 그룹 검토 표시)
              → y 전체 매수 / 번호 해당 종목만 / n 취소 (5분)
 """
 
@@ -29,15 +29,15 @@ from utils.settings import PANIC_MODES, get_auto_sell_settings, get_panic_mode, 
 BT_DEFAULT_STOCKS = 20
 BT_MAX_STOCKS = 40
 _MODE_TEXT = {
-    "block": "block — Panic 시장 매수 차단 (패닉 추매 검토 안 함, 기존 동작)",
+    "block": "block — 패닉장 매수 차단 (패닉 추매 검토 안 함, 기존 동작)",
     "review": "review — 패닉 추매 판정만 리포트에 노출 · 주문 없음 (기본)",
-    "approve": "approve — [ADD] 추매 승인 종목만 텔레그램 y 승인 후 매수 (5분 미응답 자동 취소)",
+    "approve": "approve — [추가매수] 추매 승인 종목만 텔레그램 y 승인 후 매수 (5분 미응답 자동 취소)",
 }
 
 USAGE = (
     "사용법:\n"
     "  panic — 현재 모드 + 시장별 패닉 성격(투매형 / 추세 붕괴형 / 혼합형 · 반등 점수)\n"
-    "  panic mode {block|review|approve} — Panic 시장 매수 정책 (기본 review: 판정만 노출, 주문 없음)\n"
+    "  panic mode {block|review|approve} — 패닉장 매수 정책 (기본 review: 판정만 노출, 주문 없음)\n"
     "  panic perf — 기록된 패닉 추매 판정의 1·5·20거래일 수익률 (판정별)\n"
     f"  panic bt [조건식번호] [종목수] — 과거 지수 -3% 급락일 판정 백테스트 (생략 시 보유 종목, 기본 {BT_DEFAULT_STOCKS}종목)"
 )
@@ -142,7 +142,7 @@ def offer_pending(pending: panic_review.PanicPending | None) -> None:
     if pending is None:
         return
     if auto_sell.has_pending():
-        send_message("Auto Sell 승인 대기 중이라 패닉 추매 승인 대기는 열지 않았습니다. 매도 승인 처리 후 다시 실행해 주세요.")
+        send_message("자동매도 승인 대기 중이라 패닉 추매 승인 대기는 열지 않았습니다. 매도 승인 처리 후 다시 실행해 주세요.")
         return
     if get_panic_mode() != "approve" or not pending.orders:
         return

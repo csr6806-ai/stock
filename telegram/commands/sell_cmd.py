@@ -99,7 +99,7 @@ def handle_auto_sell(
     if query:
         code, err = resolve_stk_cd_query(query, host=host)
         if err or not code:
-            return f"Auto Sell 취소: {err or f'종목을 찾을 수 없습니다 ({query})'}"
+            return f"자동매도 취소: {err or f'종목을 찾을 수 없습니다 ({query})'}"
 
     def _job() -> None:
         from utils.settings import require_trade_confirm
@@ -109,10 +109,10 @@ def handle_auto_sell(
                 host, code, progress=send_message, on_expire=_on_expire, news=news, event_check=event_check
             )
         except AutoSellError as exc:
-            send_message(f"Auto Sell 취소: {exc}")
+            send_message(f"자동매도 취소: {exc}")
             return
         send_html_blocks(format_diagnosis(result))
-        maybe_auto_execute_pending(host, result, label="Auto Sell")
+        maybe_auto_execute_pending(host, result, label="자동매도")
 
     busy = start_locked("autosell", _job, defer_if_busy=defer_if_busy)
     if busy:
@@ -127,7 +127,7 @@ def handle_auto_sell(
         note += "\n* 재료 일정 점검 포함 — 재료 소멸(Sell on News) 종목은 최소 1/3 비중 축소"
     approve = "승인(y) 후 시장가 매도" if require_trade_confirm() else "자동 집행(y 생략) 후 시장가 매도"
     return (
-        f"Auto Sell 진단 시작 — {code or '보유 전 종목'} 잔고·시세 대조 후 듀얼 트랙 분석 (종목당 약 3초)\n"
+        f"자동매도 진단 시작 — {code or '보유 전 종목'} 잔고·시세 대조 후 듀얼 트랙 분석 (종목당 약 3초)\n"
         f"익절 트랙(저항·과열·목표 수익률·이익 보존) / 위험 트랙(시황·섹터 상대 강도·1/5/20/60일 수급 패턴·손실 가속·지지 이탈·음봉 거래량, 비중 10%↑ ×1.2) 각 100점 → "
         f"어느 한쪽 {TRIGGER}점 이상 · 절대 손절(수익률 {HARD_STOP_RETURN_PCT:g}% 이하 + 위험 {HARD_STOP_RISK}점 이상) · "
         f"최후 손절선(수익률 -{final_levels_pct()[0]:g}% 이하) · 최종 익절선(수익률 +{final_levels_pct()[1]:g}% 이상)은 3/3(전량), "
@@ -138,10 +138,10 @@ def handle_auto_sell(
 
 def _on_expire(orders: list[PendingSell]) -> None:
     names = ", ".join(o.label for o in orders)
-    send_message(f"Auto Sell 승인 대기 시간이 지나 매도 대기 {len(orders)}건을 자동 취소했습니다. ({names})")
+    send_message(f"자동매도 승인 대기 시간이 지나 매도 대기 {len(orders)}건을 자동 취소했습니다. ({names})")
 
 
-def maybe_auto_execute_pending(host: str, result: DiagnosisResult, *, label: str = "Auto Sell") -> None:
+def maybe_auto_execute_pending(host: str, result: DiagnosisResult, *, label: str = "자동매도") -> None:
     """모의 · auto trade auto 이면 진단 직후 y 없이 매도 집행. 호출 전에 format_diagnosis 를 보낸 뒤 쓴다."""
     from utils.settings import require_trade_confirm
 
@@ -203,30 +203,30 @@ def handle_sell_confirmation(text: str, *, other_pending: bool = False) -> bool:
         return True
     if sel.kind == "cancel":
         orders = auto_sell.clear_pending()
-        send_message(f"Auto Sell 매도를 취소했습니다. (대기 {len(orders)}건 해제)")
+        send_message(f"자동매도 매도를 취소했습니다. (대기 {len(orders)}건 해제)")
         return True
     orders = auto_sell.clear_pending()
     if orders:
-        send_message(f"승인(y) 대신 다른 입력이 들어와 Auto Sell 매도 대기 {len(orders)}건을 취소했습니다.")
+        send_message(f"승인(y) 대신 다른 입력이 들어와 자동매도 매도 대기 {len(orders)}건을 취소했습니다.")
     return False
 
 
 def _execute(orders: list[PendingSell]) -> None:
     host = session.get_host_url()
     if not host or not session.is_logged_in():
-        send_message("Auto Sell 매도 취소: 로그인 세션이 없습니다.")
+        send_message("자동매도 매도 취소: 로그인 세션이 없습니다.")
         return
 
     def on_fail(ex: SellExecution) -> None:
-        send_message(f"[Auto Sell] {ex.order.label} {ex.error}")
+        send_message(f"[자동매도] {ex.order.label} {ex.error}")
 
     try:
         execs = auto_sell.execute_pending(host, orders, on_fail=on_fail)
     except AutoSellError as exc:
-        send_message(f"Auto Sell 매도 취소: {exc}")
+        send_message(f"자동매도 매도 취소: {exc}")
         return
     except Exception as exc:
-        send_message(f"Auto Sell 매도 중 오류: {exc}")
+        send_message(f"자동매도 매도 중 오류: {exc}")
         return
     send_message(format_execution(execs))
 
@@ -311,19 +311,19 @@ def _stock_block(h: auto_sell.Holding, opp: SellOpportunity, blocked: str = "") 
         blocked = blocked[:77] + "..."
     if verdict == "데이터 오류":
         return (
-            f"{bold(f'[ERR] 데이터 오류 — {label}')}\n"
+            f"{bold(f'[오류] 데이터 오류 — {label}')}\n"
             f"{_safe_html('* 사유: ' + _mask_sensitive(opp.error) + ' -> 진단 스킵')}"
         )
     if verdict == "진단 실패":
         return (
-            f"{bold(f'[ERR] 진단 실패 — {label}')}\n"
+            f"{bold(f'[오류] 진단 실패 — {label}')}\n"
             f"{_safe_html('* 사유: ' + _mask_sensitive(opp.error) + ' -> 매도 대상 제외')}"
         )
     plan = None
     if verdict == "매도 강력 권장":
         head = f"[FULL] 전량 매도 권장 ({h.qty:,}주)"
     elif verdict == "안정 보유":
-        head = f"[HOLD] 안정 보유 ({h.qty:,}주 유지)"
+        head = f"[유지] 안정 보유 ({h.qty:,}주 유지)"
     elif verdict == "비중 축소":
         try:
             plan = auto_sell.plan_for(h, opp)
@@ -409,7 +409,7 @@ def format_diagnosis(result: DiagnosisResult) -> list[str]:
     header = "\n".join(
         [
             _DIVIDER,
-            bold("[1] Auto Sell 매도 진단 리포트"),
+            bold("[1] 자동매도 매도 진단 리포트"),
             _DIVIDER,
             esc(f"* 계좌: {get_trading_mode_label()} · {result.run_at:%m/%d %H:%M} · 총 {len(opps)}종목"),
             *(
@@ -431,7 +431,7 @@ def format_diagnosis(result: DiagnosisResult) -> list[str]:
             esc(
                 f"* 기준: [FULL] 3/3 전량({TRIGGER}점↑/절대손절) · [2/3] 누적 "
                 f"({WATCH_HIGH}~{TRIGGER - 1}점) · [1/3] 누적 ({WATCH}~{WATCH_HIGH - 1}점) · "
-                f"[HOLD] 안정({WATCH}점↓)"
+                f"[유지] 안정({WATCH}점↓)"
             ),
             esc(
                 "* 손실 구간(수익률 -3%↓ + 위험 50점↑)은 누적 2/3 · "
@@ -559,7 +559,7 @@ def _execution_block(ex: SellExecution) -> list[str]:
     o = ex.order
     if not ex.ok:
         keep = " · 손절 감시 유지" if ex.stop_registered else ""
-        return [f"[ERR] {o.label}", f"* {ex.error}{keep}"]
+        return [f"[오류] {o.label}", f"* {ex.error}{keep}"]
     lines = [f"[OK] {o.icon} {o.label} — {o.mode} 매도"]
     left = f" · 잔여 {ex.remaining:,}주" if ex.remaining else ""
     if ex.fill_qty >= ex.qty:
@@ -599,7 +599,7 @@ def _execution_block(ex: SellExecution) -> list[str]:
 
 def format_execution(execs: list[SellExecution]) -> str:
     ok = sum(ex.ok for ex in execs)
-    title = "Auto Sell 매도 집행 완료" if ok else "Auto Sell 매도 실패"
+    title = "자동매도 매도 집행 완료" if ok else "자동매도 매도 실패"
     lines = [
         _DIVIDER,
         f"[1] {title}",

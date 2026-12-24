@@ -63,7 +63,7 @@ USAGE = (
     "  watch groups — 영웅문 관심그룹 목록 + 그룹별 종목 (실시간 조회)\n"
     "  watch group {그룹명} — 그 그룹 종목 리스트·현재가 (예: watch group 관심종목)\n"
     "  watch import {그룹명} — 영웅문 관심그룹 종목을 관심종목에 추가 (예: watch import 지수)\n"
-    "  watch hygiene [그룹명] — 관심종목 정예화 (룰+AI, 장애 시 rule-fallback · PRUNE → y 삭제)\n"
+    "  watch hygiene [그룹명] — 관심종목 정예화 (룰+AI, 장애 시 규칙 대체 · 정리 후보 → y 삭제)\n"
     "  watch timing — 실시간 디바운싱·MTF·선제 청산 현황\n"
     "[그룹명] 을 붙이면 로컬 관심종목 대신 영웅문 관심그룹을 실시간 조회 (예: watch recm 지수)\n"
     "  watch real [계좌] — 타사 계좌(한투 등) 수동 잔고 실시간 수익률 (watch real 로 사용법)"
@@ -223,7 +223,7 @@ def _groups_text(host: str) -> str:
     first = ""
     for idx, load in enumerate(loads, 1):
         if isinstance(load, str):
-            lines.append(f"{idx}. [ERR] {load}")
+            lines.append(f"{idx}. [오류] {load}")
             continue
         name = load.group.name or load.group.code
         first = first or name

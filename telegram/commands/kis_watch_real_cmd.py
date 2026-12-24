@@ -97,7 +97,7 @@ def _sync(account_query: str, *, apply: bool, force: bool = False) -> str:
     except KisSessionError as exc:
         return str(exc)
     except Exception as exc:
-        return f"[ERR] sync 실패: {exc}"
+        return f"[오류] sync 실패: {exc}"
 
 
 def _require_kis() -> str | None:
@@ -121,9 +121,9 @@ def _placeholder_job(account: str, placeholder: str, build: Callable[[], str], f
         try:
             _deliver(build())
         except ExternalAccountError as exc:
-            _deliver(f"[ERR] {exc}")
+            _deliver(f"[오류] {exc}")
         except Exception as exc:
-            _deliver(f"[ERR] [{account}] {fail}: {exc}")
+            _deliver(f"[오류] [{account}] {fail}: {exc}")
 
     return _job
 
@@ -135,7 +135,7 @@ def _evaluate(account_query: str, *, with_ai: bool = True) -> str:
     try:
         account = watch_real_cmd._account_or_err(account_query)
     except ExternalAccountError as exc:
-        return f"[ERR] {exc}"
+        return f"[오류] {exc}"
     count = len(manager.holdings(account))
 
     def _build() -> str:
@@ -166,7 +166,7 @@ def _analyze(account_query: str) -> str:
     try:
         account = watch_real_cmd._account_or_err(account_query)
     except ExternalAccountError as exc:
-        return f"[ERR] {exc}"
+        return f"[오류] {exc}"
     count = len(manager.holdings(account))
 
     def _progress(msg: str) -> None:
@@ -186,7 +186,7 @@ def _analyze(account_query: str) -> str:
                 before = manager.holdings(account)
                 if before and not live:
                     return (
-                        f"[ERR] [{account}] 계좌 분석 중단 — 한투 실잔고 0건 · JSON {len(before)}종목\n"
+                        f"[오류] [{account}] 계좌 분석 중단 — 한투 실잔고 0건 · JSON {len(before)}종목\n"
                         "> kis login real / kis r 로 잔고 확인 후\n"
                         "> kis watch real 한투 sync 또는 sync apply 로 JSON 을 맞춘 뒤 다시 anal"
                     )
@@ -203,7 +203,7 @@ def _analyze(account_query: str) -> str:
         if not pf.evaluated:
             failed = len(getattr(pf, "failed", []) or [])
             return (
-                f"[ERR] [{account}] 계좌 분석 실패: 현재가 조회 성공 종목 0건"
+                f"[오류] [{account}] 계좌 분석 실패: 현재가 조회 성공 종목 0건"
                 + (f" (실패 {failed}건)" if failed else "")
             )
         analysis = analyze_external_account_kis(pf, progress=_progress)
