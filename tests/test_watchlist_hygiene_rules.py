@@ -165,7 +165,7 @@ class FormatHygieneTest(unittest.TestCase):
         self.assertIn("rule-fallback", text)
         self.assertIn("전체 5종목 (상한 40종목)", text)
         self.assertIn("보호 제외: 2종목", text)
-        self.assertIn("정리 제안(PRUNE): NAVER(035420)", text)
+        self.assertIn("정리 후보: NAVER(035420)", text)
         self.assertIn("점수 34점 / 16일 경과", text)
         self.assertNotRegex(text, r"[\U0001F300-\U0001FAFF]")
 

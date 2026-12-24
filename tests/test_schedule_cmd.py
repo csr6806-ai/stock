@@ -103,7 +103,7 @@ class ScheduleMutationsTest(_IsolatedSchedules):
         handle_sched(["add", "buy", "09:10"])
         self.assertIn("09:10", st.get_auto_buy_schedule()["schedule"])
         text = handle_sched(["list"])
-        self.assertIn("정기 Auto Buy (buy)", text)
+        self.assertIn("정기 자동매수 (buy)", text)
         self.assertIn("최대 예수금", text)
 
     def test_real_account_set_and_new(self) -> None:

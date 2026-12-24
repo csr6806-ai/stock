@@ -63,7 +63,7 @@ def _applied(title: str, changes: dict[str, dict[str, tuple]]) -> str:
 
 
 def _reject(reason: str) -> str:
-    return "\n".join([f"[ERR] 임계값 변경 거부 — {reason}", "> 파일·메모리 모두 변경하지 않았습니다.", "", USAGE])
+    return "\n".join([f"[오류] 임계값 변경 거부 — {reason}", "> 파일·메모리 모두 변경하지 않았습니다.", "", USAGE])
 
 
 def handle_params(command: str) -> str:

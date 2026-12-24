@@ -112,7 +112,7 @@ class CommandTest(_IsolatedManager):
 
     def test_bad_sum_reply(self) -> None:
         reply = handle_weight("setweight flow=50 chart=25 sector=5 market=5 liquidity=5 event=5")
-        self.assertTrue(reply.startswith("[ERR]"))
+        self.assertTrue(reply.startswith("[오류]"))
         self.assertIn("현재 합계: 95%", reply)
         self.assertIn("변경하지 않았습니다", reply)
         self.assertFalse(self.settings.exists())
@@ -120,7 +120,7 @@ class CommandTest(_IsolatedManager):
 
     def test_unknown_key_reply(self) -> None:
         reply = handle_weight("setweight foo=10")
-        self.assertTrue(reply.startswith("[ERR]"))
+        self.assertTrue(reply.startswith("[오류]"))
         self.assertIn("알 수 없는 항목 'foo'", reply)
 
     def test_show_and_reset(self) -> None:

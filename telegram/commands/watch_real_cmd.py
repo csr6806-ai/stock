@@ -39,7 +39,7 @@ USAGE = (
     "타사 계좌 실시간 관리 (주문 없음 · 키움 현재가로 평가)\n"
     "  watch real — 등록 계좌 목록\n"
     "  watch real {계좌} [noai] — 계좌 정보: 실시간 수익률·비중 + AI 계좌 종합 점검 (예: watch real 한투 · noai 는 AI 생략)\n"
-    "  watch real anal {계좌} — 계좌 분석: 점수+액션(부분익절·정체) · 규칙 soft-exit · AI 긴장/사다리 (예: watch real anal 한투)\n"
+    "  watch real anal {계좌} — 계좌 분석: 점수+액션(부분익절·정체) · 규칙 완화 청산 · AI 긴장/사다리 (예: watch real anal 한투)\n"
     "  watch real {계좌} log [일수] — 당일(기본 1)·N일 jsonl 요약 (스냅샷·펄스·AI)\n"
     "  watch real {계좌} pulse [건수] — 최근 리스크 펄스 조회 (기본 10)\n"
     "  watch real depth | watch real {계좌} depth — 실제 보유 심층·교차계좌 리스크 (시세 조회)\n"
@@ -61,7 +61,7 @@ def _resolve(query: str) -> tuple[str, str] | str:
     if not code:
         code = find_code_in_index(query)
     if not code:
-        return f"[ERR] {err or f'종목을 찾을 수 없습니다: {query}'}"
+        return f"[오류] {err or f'종목을 찾을 수 없습니다: {query}'}"
     return code, lookup_stock_name(code, host=_host()) or (query if not query.isdigit() else "")
 
 
@@ -104,7 +104,7 @@ def handle_watch_real(rest: str) -> str:
         if sub == "clear" and not args:
             return _clear(account_query)
     except RuntimeError as exc:
-        return f"[ERR] 외부 계좌 저장소 오류: {exc}"
+        return f"[오류] 외부 계좌 저장소 오류: {exc}"
     return USAGE
 
 
@@ -168,7 +168,7 @@ def _depth_one(account_query: str) -> str:
     try:
         account = _account_or_err(account_query)
     except ExternalAccountError as exc:
-        return f"[ERR] {exc}"
+        return f"[오류] {exc}"
     count = len(manager.holdings(account))
 
     def _build() -> str:
@@ -235,9 +235,9 @@ def _placeholder_job(account: str, placeholder: str, build: Callable[[], str], f
         try:
             _deliver(build())
         except ExternalAccountError as exc:
-            _deliver(f"[ERR] {exc}")
+            _deliver(f"[오류] {exc}")
         except Exception as exc:
-            _deliver(f"[ERR] [{account}] {fail}: {exc}")
+            _deliver(f"[오류] [{account}] {fail}: {exc}")
 
     return _job
 
@@ -250,7 +250,7 @@ def _evaluate(account_query: str, *, with_ai: bool = True) -> str:
     try:
         account = _account_or_err(account_query)
     except ExternalAccountError as exc:
-        return f"[ERR] {exc}"
+        return f"[오류] {exc}"
     count = len(manager.holdings(account))
 
     def _build() -> str:
@@ -278,7 +278,7 @@ def _analyze(account_query: str) -> str:
     try:
         account = _account_or_err(account_query)
     except ExternalAccountError as exc:
-        return f"[ERR] {exc}"
+        return f"[오류] {exc}"
     count = len(manager.holdings(account))
 
     def _build() -> str:
@@ -313,7 +313,7 @@ def _list_text(account_query: str) -> str:
     try:
         account = _account_or_err(account_query)
     except ExternalAccountError as exc:
-        return f"[ERR] {exc}"
+        return f"[오류] {exc}"
     rows = manager.holdings(account)
     if not rows:
         return f"[{account}] 등록된 보유 종목이 없습니다."
@@ -332,7 +332,7 @@ def _add(account_query: str, text: str) -> str:
     try:
         lot = parse_lot_line(text)
     except ValueError as exc:
-        return f"[ERR] {exc}"
+        return f"[오류] {exc}"
     if lot is None:
         return USAGE
     found = _resolve(lot.code or lot.name)
@@ -365,11 +365,11 @@ def _set_holding(account_query: str, text: str) -> str:
     try:
         account = _account_or_err(account_query)
     except ExternalAccountError as exc:
-        return f"[ERR] {exc}"
+        return f"[오류] {exc}"
     try:
         lot = parse_lot_line(text)
     except ValueError as exc:
-        return f"[ERR] {exc}"
+        return f"[오류] {exc}"
     if lot is None:
         return USAGE
     found = _resolve(lot.code or lot.name)
@@ -378,7 +378,7 @@ def _set_holding(account_query: str, text: str) -> str:
     lot.code, lot.name = found
     before = _find_holding(account, lot.code)
     if before is None:
-        return f"[ERR] [{account}] 계좌에 없는 종목입니다 — 신규는 add 를 쓰세요: {_resolve_label(lot)}"
+        return f"[오류] [{account}] 계좌에 없는 종목입니다 — 신규는 add 를 쓰세요: {_resolve_label(lot)}"
     if lot.qty <= 0:
         manager.remove(account, lot.code)
         return f"[OK] [{account}] {before.name} ({lot.code}) 수량 0 → 삭제 · 남은 {len(manager.holdings(account))}종목"
@@ -396,18 +396,18 @@ def _set_qty(account_query: str, text: str) -> str:
     try:
         account = _account_or_err(account_query)
     except ExternalAccountError as exc:
-        return f"[ERR] {exc}"
+        return f"[오류] {exc}"
     try:
         who, qty = parse_qty_line(text)
     except ValueError as exc:
-        return f"[ERR] {exc}"
+        return f"[오류] {exc}"
     found = _resolve(who)
     if isinstance(found, str):
         return found
     code, name = found
     before = _find_holding(account, code)
     if before is None:
-        return f"[ERR] [{account}] 계좌에 없는 종목입니다: {who}"
+        return f"[오류] [{account}] 계좌에 없는 종목입니다: {who}"
     if qty <= 0:
         manager.remove(account, code)
         return f"[OK] [{account}] {before.name} ({code}) 수량 0 → 삭제 · 남은 {len(manager.holdings(account))}종목"
@@ -427,10 +427,10 @@ def _remove(account_query: str, query: str) -> str:
     try:
         account = _account_or_err(account_query)
     except ExternalAccountError as exc:
-        return f"[ERR] {exc}"
+        return f"[오류] {exc}"
     target = _find_holding(account, query)
     if target is None or manager.remove(account, target.code) is None:
-        return f"[ERR] [{account}] 계좌에 없는 종목입니다: {query}"
+        return f"[오류] [{account}] 계좌에 없는 종목입니다: {query}"
     return f"[OK] [{account}] {target.name} ({target.code}) 삭제 · 남은 {len(manager.holdings(account))}종목"
 
 
@@ -438,6 +438,6 @@ def _clear(account_query: str) -> str:
     try:
         account = _account_or_err(account_query)
     except ExternalAccountError as exc:
-        return f"[ERR] {exc}"
+        return f"[오류] {exc}"
     manager.delete_account(account)
     return f"[OK] [{account}] 계좌와 등록 잔고를 삭제했습니다."

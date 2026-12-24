@@ -22,20 +22,20 @@ def handle_hygiene_confirmation(text: str, *, other_pending: bool = False) -> bo
     if sel.kind == "invalid":
         if norm not in YES_INPUTS and norm not in NO_INPUTS and not text.strip()[:1].isdigit():
             return False
-        send_message(f"{sel.error} (hygiene PRUNE 대기 유지)")
+        send_message(f"{sel.error} (관심종목 정리 대기 유지)")
         return True
     if sel.kind == "cancel":
         hy.clear_prune_pending()
-        send_message("watch hygiene PRUNE 을 취소했습니다.")
+        send_message("관심종목 정리 후보를 취소했습니다.")
         return True
     if sel.kind in ("all", "pick"):
         pending = hy.take_prune_pending()
         if pending is None:
-            send_message("hygiene PRUNE 대기가 만료됐습니다.")
+            send_message("관심종목 정리 대기가 만료됐습니다.")
             return True
         chosen, _ = pick(pending.prunes, sel)
         if not chosen:
-            send_message("선택한 PRUNE 이 없습니다.")
+            send_message("선택한 정리 후보가 없습니다.")
             return True
         removed = hy.apply_prunes(pending.group, chosen)
         send_message(

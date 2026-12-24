@@ -242,7 +242,7 @@ class ParamsCommandTest(_TmpParamsMixin, unittest.TestCase):
         reply = handle_params("setparam demo.LOOKBACK_DAYS 45")
         self.assertIn("60 -> 45", reply)
         self.assertEqual(self.ns["LOOKBACK_DAYS"], 45)
-        self.assertIn("[ERR]", handle_params("setparam demo.PENALTY 3"))
+        self.assertIn("[오류]", handle_params("setparam demo.PENALTY 3"))
         self.assertIn("LOOKBACK_DAYS", handle_params("params"))  # 기본값과 다른 키 표시
         self.assertIn("45 -> 60", handle_params("setparam reset demo"))
         self.assertIn("변경 없음", handle_params("params reload"))

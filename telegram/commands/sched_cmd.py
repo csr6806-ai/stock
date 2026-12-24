@@ -145,7 +145,7 @@ def handle_sched_list() -> str:
         f"* [{'ON' if pick.get('morning_enabled') else 'OFF'}] 오전 매수 후보 (morning): 평일 {pick['morning_time']}",
         f"* [{'ON' if pick.get('enabled') else 'OFF'}] 내일의 매수 후보 (pick): 평일 {pick['time']}",
         f"* [{'ON' if sell.get('enabled', True) else 'OFF'}] 정기 매도 진단 (sell): 평일 {_fmt_times(sell.get('schedule') or [])}",
-        f"* [{'ON' if buy.get('enabled', True) else 'OFF'}] 정기 Auto Buy (buy): 평일 {_fmt_times(buy.get('schedule') or [])}"
+        f"* [{'ON' if buy.get('enabled', True) else 'OFF'}] 정기 자동매수 (buy): 평일 {_fmt_times(buy.get('schedule') or [])}"
         f" · {_fmt_buy_budget(buy.get('budget'))} · 조건 {buy.get('cond_seq') or '-'}"
         + (" · news" if buy.get("news") else ""),
     ]
@@ -226,7 +226,7 @@ def _target_label(key: str, account: str | None = None) -> str:
         "morning": "오전 매수 후보",
         "pick": "내일의 매수 후보",
         "sell": "정기 매도 진단",
-        "buy": "정기 Auto Buy",
+        "buy": "정기 자동매수",
         "real": "타사 계좌 점검",
         "perf": "추천·복기 성과 갱신",
         "briefing": "AI 시스템 브리핑",

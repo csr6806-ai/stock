@@ -53,12 +53,12 @@ USAGE = (
     "사용법:\n"
     "  auto / auto buy — D+2 추정예수금 전액 · 조건 0 1 2 3 4\n"
     "  auto buy {투자금액} [조건식번호] [news] — recmtotal 총점 매수하한↑ 종목을 점수 순위대로 매수 (3분할, 같은 종목은 하루 1회, 총점 70점 초과는 오전·오후 각 1회)\n"
-    "    (Gemini 게이트 + 지정가 follow-up(buy_time) · 매도 U티어 정렬 · 리밸런스 우량보호)\n"
+    "    (Gemini 게이트 + 지정가 매수 시점 추적 · 매도 긴급도 등급 정렬 · 리밸런스 우량보호)\n"
     "    예: auto · auto buy · auto buy 1000000 · auto buy max · auto buy news\n"
     "  auto score — 종합 점수 매수 하한 조회 · auto score {0~100} — 변경 (예: auto score 50)\n"
     "  auto trade — 자동매매 승인 모드 조회 · auto trade confirm|auto — 수동승인/자동집행 변경\n"
     "    (모의투자는 설정과 무관하게 y 없이 자동 집행 · 실전만 confirm/auto 적용)\n"
-    "  auto review — 보유 포지션 Gemini 장중 리뷰 (주문 없음 · 스케줄 auto_position_advisor)\n"
+    "  auto review — 보유 포지션 Gemini 장중 리뷰 (주문 없음 · 정기 보유 점검 일정)\n"
     "  auto sell [종목코드|종목명] [news] — 매도 종합 점수 진단, 승인(y) 또는 자동집행 후 시장가 매도 (생략 시 전체)\n"
     "  news — AI 뉴스·공시 반영 (buy: 총점 ±30·치명적 악재 차단 / sell: 악재 점수만큼 위험 가산)\n"
     "  auto list — 자동 손절 감시 종목\n"
@@ -125,7 +125,7 @@ def _handle_score(raw: str | None) -> str:
     if raw is None or not str(raw).strip():
         return (
             f"auto buy 종합 점수 매수 하한: {current}점\n"
-            f"> 변경: auto score {{0~100}} (예: auto score 50) · settings.json auto_buy.min_score"
+            f"> 변경: auto score {{0~100}} (예: auto score 50) · 자동매수 최소 점수(설정: auto_buy.min_score)"
         )
     text = str(raw).strip().replace("점", "")
     if not text.isdigit():
@@ -133,7 +133,7 @@ def _handle_score(raw: str | None) -> str:
     try:
         after = set_auto_buy_min_score(int(text))
     except ValueError as exc:
-        return f"[ERR] {exc}\n> 예: auto score 50"
+        return f"[오류] {exc}\n> 예: auto score 50"
     return f"auto buy 매수 하한 변경: {current}점 → {after}점 (즉시 반영)"
 
 
@@ -162,12 +162,12 @@ def _handle_review() -> str:
 
             send_message(run_review(host).format())
         except Exception as exc:
-            send_message(f"[auto review] 실패: {exc}")
+            send_message(f"[자동 점검] 실패: {exc}")
 
     busy = start_locked("autoreview", _job)
     if busy:
         return busy
-    return "auto review 시작 — 보유 포지션 Gemini 점검 (주문 없음)"
+    return "자동 점검 시작 — 보유 포지션 Gemini 점검 (주문 없음)"
 
 
 def _log_progress(message: str) -> None:
@@ -209,7 +209,7 @@ def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = Fa
         return "로그인이 필요합니다."
     closed = market_closed_reason()
     if closed:
-        return f"Auto Buy 거부: {closed}"
+        return f"자동매수 거부: {closed}"
     fit_note = ""
     try:
         if use_max_deposit:
@@ -217,7 +217,7 @@ def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = Fa
             budget = deposit
             if budget < MIN_BUDGET:
                 return (
-                    f"Auto Buy 취소: D+2 추정예수금 {deposit:,}원이 "
+                    f"자동매수 취소: D+2 추정예수금 {deposit:,}원이 "
                     f"최소 투자금액 {MIN_BUDGET:,}원 미만입니다."
                 )
         else:
@@ -226,15 +226,15 @@ def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = Fa
             if budget < requested:
                 fit_note = f"\n[예산 조정] 요청 {requested:,}원 → D+2 예수금 {deposit:,}원"
     except AutoBuyError as exc:
-        return f"Auto Buy 취소: {exc}"
+        return f"자동매수 취소: {exc}"
     except Exception as exc:
-        return f"Auto Buy 취소: 예수금 조회 중 오류 — {exc}"
+        return f"자동매수 취소: 예수금 조회 중 오류 — {exc}"
 
     def _job() -> None:
         try:
             result = run_auto_buy(host, budget, cond_seq, progress=_log_progress, news=news)
         except AutoBuyError as exc:
-            send_message(f"Auto Buy 취소: {exc}")
+            send_message(f"자동매수 취소: {exc}")
             return
         send_message(format_report(result))
         offer_pending(result.panic_pending)
@@ -256,10 +256,10 @@ def _handle_buy(args: list[str], news: bool = False, *, defer_if_busy: bool = Fa
         else f"{MAX_STEP}분할 매수 (종목별 타겟 예산의 1/{MAX_STEP}씩, 평가 500만원 이하면 최대 7회)"
     )
     return (
-        f"Auto Buy 시작 — {condition_labels(cond_seqs) if len(cond_seqs) > 1 else condition_label(cond_seqs[0])}"
+        f"자동매수 시작 — {condition_labels(cond_seqs) if len(cond_seqs) > 1 else condition_label(cond_seqs[0])}"
         f" · 조건 {cond_seq} · 예산 {budget_note} (D+2 추정예수금 {deposit:,}원){warmup_note}{fit_note}\n"
-        "시황 게이트(소속 시장 Panic → 일반 매수 차단 · Bear는 계좌 주식비중·종목배정 완화 적용"
-        f"{'' if cfg['panic_mode'] == 'block' else ' · Panic 시장은 패닉 추매 검토만 (panic mode ' + cfg['panic_mode'] + ')'}) → "
+        "시황 게이트(소속 시장 패닉장 → 일반 매수 차단 · 약세장은 계좌 주식비중·종목배정 완화 적용"
+        f"{'' if cfg['panic_mode'] == 'block' else ' · 패닉장은 패닉 추매 검토만 (panic mode ' + cfg['panic_mode'] + ')'}) → "
         f"recmtotal({weights_text()}{' + AI 뉴스' if news else ''}) 최대 {cfg['max_stocks']}종목 채점 → "
         f"{cfg['min_score']}점 이상 1순위부터 {split_note} → 접수 즉시 손절가 자동 감시 (종목당 약 6초"
         + (", 뉴스 분석 최대 약 2분 추가 · 치명적 악재 종목 0점 차단)" if news else ")")
@@ -270,8 +270,16 @@ def _handle_list() -> str:
     entries = auto_stop.list_stops()
     if not entries:
         return "자동 청산 감시 종목이 없습니다."
+    try:
+        from trading.exit_policy import confirm_sec, tp_confirm_sec
+
+        stop_keep = int(confirm_sec())
+        tp_keep = int(tp_confirm_sec())
+        keep_note = f" · 손절 유지 확인 {stop_keep}초 · 익절 유지 확인 {tp_keep}초"
+    except Exception:
+        keep_note = ""
     lines = [
-        f"* 자동 청산 감시 {len(entries)}종목 ({auto_stop.POLL_INTERVAL_SEC}초 주기 · ATR 손절 / 1·2차 익절 / 트레일링)"
+        f"* 자동 청산 감시 {len(entries)}종목 ({auto_stop.POLL_INTERVAL_SEC}초 주기 · 변동성(ATR) 손절 / 1차 익절·2차 익절 / 트레일링{keep_note})"
     ]
     for e in entries:
         state = "보유" if e.status == auto_stop.STATUS_HELD else "체결 대기"
@@ -295,7 +303,7 @@ def _handle_del(code: str) -> str:
     if not entry:
         return f"{code} 은(는) 자동 청산 감시 목록에 없습니다. (auto list 로 확인)"
     note = (
-        "\n※ 전 보유 종목 감시(exit_policy.cover_all_holdings)가 켜져 있어 1분 안에 평단 기준으로 다시 등록됩니다. "
+        "\n※ 전 종목 보호 정책이 켜져 있어 1분 안에 평단 기준으로 다시 등록됩니다. "
         "거래정지·영구 제외는 auto purge {종목} 또는 blacklist add 를 쓰세요."
         if get_exit_policy().get("cover_all_holdings", True) else ""
     )
@@ -349,7 +357,7 @@ def _handle_purge(query: str) -> str:
     bits.append(
         "※ 증권사 잔고·미체결은 그대로입니다. 거래정지 해제 후 sell / ccl pend 로 정리하세요."
     )
-    return "[auto purge]\n- " + "\n- ".join(bits)
+    return "[자동 정리]\n- " + "\n- ".join(bits)
 
 
 def _handle_frac() -> str:

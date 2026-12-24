@@ -80,7 +80,7 @@ SYSTEM_PROMPT = """당신은 ai-stock 프로젝트(키움 REST 자동매매 + �
 - **우선순위(최상):** runtime_health.needs_fix 이 true 이거나 recent_ops_errors / compile_errors 가 있으면
   improve_type 은 반드시 "버그" 로 두고, 해당 오류 메시지·출처(source)·파일 경로를 근거로
   기존에 동작하던 기능이 깨진 회귀 또는 런타임 예외를 고치는 improve·dev_prompt 를 작성한다.
-  (예: float(NAType), TypeError, Auto Buy 실패, 문법 오류 모듈)
+  (예: float(NAType), TypeError, 자동매수 실패, 문법 오류 모듈)
 - stats 의 숫자(승률·근거 연결률·기록 건수·제외 행 수 등)를 근거로 왜 오늘 이 과제가 가장 시급한지 짚는다. 데이터에 없는 사실을 지어내지 않는다.
 - stats.trades.records_since 이전 매매에는 근거·성과 기록이 없는 것이 정상이다 (도입 직후 근거 연결 0건·추천 기록 0건은 결함이 아니다).
 - 복기 과제는 세 관점으로 검토: developer(구현 효율·데이터 정합성), trader(매매 엣지 발굴·심리 통제), ai_expert(향후 ML/LLM 학습 데이터 가치). 각 200자 이내.
