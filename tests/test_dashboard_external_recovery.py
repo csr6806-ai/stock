@@ -138,6 +138,56 @@ class ExternalRecoveryLoaderTest(unittest.TestCase):
         self.assertEqual(bad["holdings"], [])
         self.assertTrue(bad["warnings"])
 
+    def test_missing_account_snapshot_uses_same_code_price(self) -> None:
+        self._write_accounts(
+            {
+                "accounts": {
+                    "한투": {
+                        "holdings": [
+                            {"code": "449170", "name": "TIGER KOFR금리액티브(합성)", "qty": 46, "avg_price": 110728.8},
+                            {"code": "085660", "name": "차바이오텍", "qty": 97, "avg_price": 8197.42},
+                        ]
+                    },
+                    "삼증": {
+                        "holdings": [
+                            {"code": "449170", "name": "TIGER KOFR금리액티브(합성)", "qty": 209, "avg_price": 111046.6794},
+                        ]
+                    },
+                }
+            }
+        )
+        self.snap.write_text(
+            "\n".join(
+                [
+                    json.dumps({"ts": "2026-12-24T08:33:04", "account": "한투", "code": "449170", "price": 110700}),
+                    json.dumps({"ts": "2026-12-24T16:03:50", "account": "삼증", "code": "449170", "price": 110880}),
+                    json.dumps({"ts": "2026-12-24T16:10:00", "account": "한투", "code": "085660", "price": 8300}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self.loader._EXT_CACHE.update({"key": None, "at": 0.0, "payload": None})
+        out = self.loader.load_external_accounts_analysis("한투")
+        by_code = {h["code"]: h for h in out["holdings"]}
+        self.assertEqual(by_code["449170"]["price_source"], "snapshot")
+        self.assertEqual(by_code["449170"]["current_price"], 110880)
+        self.assertEqual(by_code["449170"]["pnl_krw"], int(round((110880 - 110728.8) * 46)))
+        self.assertEqual(by_code["085660"]["price_source"], "snapshot")
+        self.assertEqual(by_code["085660"]["current_price"], 8300)
+        self.assertNotEqual(out["price_source"], "avg_price_fallback")
+
+        self.snap.write_text(
+            json.dumps({"ts": "2026-12-24T16:03:50", "account": "삼증", "code": "449170", "price": 110880}) + "\n",
+            encoding="utf-8",
+        )
+        self.loader._EXT_CACHE.update({"key": None, "at": 0.0, "payload": None})
+        only_shared = self.loader.load_external_accounts_analysis("한투")
+        shared = {h["code"]: h for h in only_shared["holdings"]}
+        self.assertEqual(shared["449170"]["current_price"], 110880)
+        self.assertEqual(shared["449170"]["price_source"], "snapshot")
+        self.assertEqual(shared["085660"]["price_source"], "avg_price_fallback")
+
     def test_holding_field_fallback_without_snapshot(self) -> None:
         self._write_accounts(
             {
