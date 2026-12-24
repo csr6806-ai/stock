@@ -937,7 +937,7 @@ def _slim_review_row(row: dict, *, keep: tuple[str, ...]) -> dict:
 
 def load_trade_review(*, days: int = 7) -> dict:
     """매수 추격·매도 재주문·유예매도 + 청산 손익 복기 스냅샷 (웹 대시보드용)."""
-    days = max(1, min(int(days or 7), 30))
+    days = max(1, min(int(days or 7), 60))
     warnings: list[str] = []
     buy: dict[str, Any] = {}
     sell: dict[str, Any] = {}

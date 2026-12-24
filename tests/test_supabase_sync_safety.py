@@ -180,8 +180,8 @@ class SupabaseSyncSafetyTest(unittest.TestCase):
             return True, "ok"
 
         def fake_review(*, days: int = 7):
-            if days == 30:
-                raise RuntimeError("no 30")
+            if days in (30, 60):
+                raise RuntimeError("no long window")
             return {"days": days, "buy": {"total": days}, "as_of": "now", "data_warning": ""}
 
         with mock.patch.object(ss, "upsert_snapshot", side_effect=fake_upsert), mock.patch.object(

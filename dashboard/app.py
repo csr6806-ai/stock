@@ -178,6 +178,7 @@ async def api_events_stream(request: Request) -> Response:
         last_mtime = event_file_mtime()
         # initial ping
         yield "event: ping\ndata: {}\n\n"
+        idle = 0
         while True:
             if await request.is_disconnected():
                 break
@@ -187,9 +188,23 @@ async def api_events_stream(request: Request) -> Response:
                 events = load_dashboard_events(limit=20)
                 payload = json.dumps({"events": events}, ensure_ascii=False)
                 yield f"event: events\ndata: {payload}\n\n"
+                idle = 0
+            else:
+                idle += 1
+                if idle >= 5:
+                    idle = 0
+                    yield "event: ping\ndata: {}\n\n"
             await asyncio.sleep(3)
 
-    return StreamingResponse(gen(), media_type="text/event-stream")
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.get("/api/positions")
