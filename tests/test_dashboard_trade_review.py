@@ -212,7 +212,7 @@ class TradeReviewSnapshotTest(unittest.TestCase):
 
         calls: list[tuple] = []
 
-        def fake_upsert(key, payload, data_warning=""):
+        def fake_upsert(key, payload, data_warning="", client=None):
             calls.append((key, payload, data_warning))
             return True, "ok"
 
@@ -235,7 +235,7 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         with mock.patch.object(supabase_sync, "is_configured", return_value=True), mock.patch.object(
             supabase_sync, "upsert_snapshot", side_effect=fake_upsert
         ), mock.patch.object(
-            supabase_sync, "insert_event", return_value=(True, "ok")
+            supabase_sync, "insert_events_batch", return_value=(0, 0, "")
         ), mock.patch(
             "dashboard.data_loader.load_overview", return_value={"data_warning": ""}
         ), mock.patch(
@@ -245,7 +245,12 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         ), mock.patch(
             "dashboard.data_loader.load_trade_review", side_effect=fake_review
         ), mock.patch(
+            "dashboard.data_loader.load_external_accounts_analysis",
+            side_effect=RuntimeError("skip"),
+        ), mock.patch(
             "utils.dashboard_events.load_dashboard_events", return_value=[]
+        ), mock.patch.object(
+            supabase_sync, "_trailing_snapshot", return_value=None
         ):
             out = supabase_sync.push_all(events_limit=10)
 
@@ -253,11 +258,12 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         review_calls = [c for c in calls if c[0] == "review"]
         self.assertEqual(len(review_calls), 1)
         payload = review_calls[0][1]
+        self.assertEqual(payload.get("default_window"), "7")
         self.assertIn("windows", payload)
-        self.assertEqual(set(payload["windows"].keys()), {"1", "3", "7"})
+        self.assertEqual(set(payload["windows"].keys()), {"1", "3", "7", "30"})
         self.assertEqual(payload["windows"]["1"]["days"], 1)
         self.assertEqual(payload["windows"]["3"]["buy"]["total"], 3)
-        self.assertEqual(payload["days"], 7)
+        self.assertNotIn("days", payload)
 
 
     def test_load_analytics_exit_details(self) -> None:

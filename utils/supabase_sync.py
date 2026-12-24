@@ -5,23 +5,61 @@
   SUPABASE_SERVICE_ROLE_KEY
 
 CLI:
-  python -m utils.supabase_sync push          # overview/positions/analytics/review + 최근 이벤트
-  python -m utils.supabase_sync push-events   # 로컬 JSONL → dashboard_events
+  python -m utils.supabase_sync status
+  python -m utils.supabase_sync push
+  python -m utils.supabase_sync push-events
+  python -m utils.supabase_sync push-external
 """
 
 from __future__ import annotations
 
 import argparse
+import atexit
+import hashlib
 import json
 import os
+import queue
 import sys
+import threading
+import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
 
 _KST = ZoneInfo("Asia/Seoul")
+_ROOT = Path(__file__).resolve().parent.parent
+_TRAILING_OUTCOME_PATH = _ROOT / "logs" / "trailing_stop" / "exit_outcomes.jsonl"
+
+_SYNC_DEFAULTS: dict[str, Any] = {
+    "enabled": True,
+    "async_event_worker": True,
+    "queue_maxsize": 500,
+    "event_batch_size": 20,
+    "bulk_batch_size": 50,
+    "flush_interval_sec": 2.0,
+    "event_timeout_sec": 8.0,
+    "snapshot_timeout_sec": 15.0,
+    "max_retries": 2,
+    "sync_external_accounts": True,
+    "sync_trailing_review": True,
+    "trailing_review_limit": 200,
+}
+
+_RETRY_STATUS = {429, 500, 502, 503, 504}
+_BACKOFF_SEC = (0.5, 1.5)
+
+_queue: queue.Queue | None = None
+_queue_maxsize = 0
+_worker: threading.Thread | None = None
+_worker_stop = threading.Event()
+_worker_lock = threading.Lock()
+_drop_count = 0
+_last_success_at = ""
+_event_key_supported: bool | None = None
+_atexit_registered = False
 
 
 def _env(name: str, *alts: str) -> str:
@@ -54,30 +92,100 @@ def is_configured() -> bool:
     return bool(url.startswith("http") and key and "YOUR_" not in url and "YOUR_" not in key)
 
 
-def _headers() -> dict[str, str]:
+def _redact(text: str) -> str:
+    out = str(text or "")
+    key = service_role_key()
+    if key:
+        out = out.replace(key, "***")
+    return out
+
+
+def sync_settings() -> dict[str, Any]:
+    """settings-default 의 supabase_sync 위에 settings.json 값을 덮는다. 파일은 쓰지 않는다."""
+    merged = dict(_SYNC_DEFAULTS)
+    for path in (
+        _ROOT / "config" / "data" / "settings-default.json",
+        _ROOT / "config" / "data" / "settings.json",
+    ):
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            continue
+        block = raw.get("supabase_sync") if isinstance(raw, dict) else None
+        if isinstance(block, dict):
+            merged.update(block)
+    return merged
+
+
+def _headers(*, prefer: str = "resolution=merge-duplicates,return=minimal") -> dict[str, str]:
     return {
         "apikey": service_role_key(),
         "Authorization": f"Bearer {service_role_key()}",
         "Content-Type": "application/json",
-        "Prefer": "resolution=merge-duplicates,return=minimal",
+        "Prefer": prefer,
     }
 
 
-def _request(method: str, path: str, *, json_body: Any = None, params: dict | None = None) -> tuple[bool, str]:
+def _client(timeout: float) -> httpx.Client:
+    return httpx.Client(timeout=timeout)
+
+
+def _request(
+    method: str,
+    path: str,
+    *,
+    json_body: Any = None,
+    params: dict | None = None,
+    timeout: float = 15.0,
+    prefer: str = "resolution=merge-duplicates,return=minimal",
+    client: httpx.Client | None = None,
+) -> tuple[bool, str, int]:
     if not is_configured():
-        return False, "supabase not configured"
+        return False, "supabase not configured", 0
     url = f"{supabase_url()}/rest/v1/{path.lstrip('/')}"
+    retries = max(0, int(sync_settings().get("max_retries") or 0))
+    owns = client is None
+    http = client or _client(timeout)
+    last_status = 0
+    last_msg = "request failed"
     try:
-        with httpx.Client(timeout=20.0) as client:
-            resp = client.request(method, url, headers=_headers(), json=json_body, params=params)
-        if resp.status_code >= 400:
-            return False, f"{resp.status_code}: {resp.text[:300]}"
-        return True, "ok"
-    except Exception as exc:
-        return False, f"{type(exc).__name__}: {exc}"
+        for attempt in range(retries + 1):
+            try:
+                resp = http.request(
+                    method,
+                    url,
+                    headers=_headers(prefer=prefer),
+                    json=json_body,
+                    params=params,
+                )
+                last_status = int(resp.status_code)
+                if last_status < 400:
+                    return True, "ok", last_status
+                last_msg = _redact(f"{last_status}: {resp.text[:300]}")
+                if last_status not in _RETRY_STATUS or attempt >= retries:
+                    return False, last_msg, last_status
+            except httpx.TransportError as exc:
+                last_status = 0
+                last_msg = _redact(f"{type(exc).__name__}: {exc}")
+                if attempt >= retries:
+                    return False, last_msg, last_status
+            except Exception as exc:
+                return False, _redact(f"{type(exc).__name__}: {exc}"), last_status
+            delay = _BACKOFF_SEC[min(attempt, len(_BACKOFF_SEC) - 1)]
+            time.sleep(delay)
+        return False, last_msg, last_status
+    finally:
+        if owns:
+            http.close()
 
 
-def upsert_snapshot(key: str, payload: dict, *, data_warning: str = "") -> tuple[bool, str]:
+def upsert_snapshot(
+    key: str,
+    payload: dict,
+    *,
+    data_warning: str = "",
+    client: httpx.Client | None = None,
+) -> tuple[bool, str]:
     as_of = payload.get("as_of") or datetime.now(_KST).isoformat(timespec="seconds")
     row = {
         "key": key,
@@ -86,10 +194,30 @@ def upsert_snapshot(key: str, payload: dict, *, data_warning: str = "") -> tuple
         "as_of": as_of,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
-    return _request("POST", "dashboard_snapshots", json_body=row, params={"on_conflict": "key"})
+    timeout = float(sync_settings().get("snapshot_timeout_sec") or 15.0)
+    ok, msg, _status = _request(
+        "POST",
+        "dashboard_snapshots",
+        json_body=row,
+        params={"on_conflict": "key"},
+        timeout=timeout,
+        client=client,
+    )
+    if ok:
+        _mark_success()
+    return ok, msg
 
 
-def insert_event(row: dict) -> tuple[bool, str]:
+def _make_event_key(row: dict) -> str:
+    ts = str(row.get("ts") or row.get("created_at") or "")
+    category = str(row.get("category") or "")
+    title = str(row.get("title") or "")
+    body = str(row.get("body") or "")[:500]
+    raw = f"{ts}|{category}|{title}|{body}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _event_payload(row: dict, *, include_key: bool) -> dict:
     body = {
         "ts": row.get("ts") or datetime.now(_KST).isoformat(timespec="seconds"),
         "category": str(row.get("category") or "")[:40],
@@ -98,33 +226,353 @@ def insert_event(row: dict) -> tuple[bool, str]:
         "meta": {
             k: v
             for k, v in row.items()
-            if k not in ("ts", "category", "title", "body")
+            if k not in ("ts", "category", "title", "body", "event_key")
         },
     }
-    headers = _headers()
-    headers["Prefer"] = "return=minimal"
-    url = f"{supabase_url()}/rest/v1/dashboard_events"
+    if include_key:
+        body["event_key"] = str(row.get("event_key") or _make_event_key(row))
+    return body
+
+
+def _missing_event_key(status: int, message: str) -> bool:
+    if status != 400:
+        return False
+    text = (message or "").lower()
+    return "event_key" in text or "pgrst204" in text
+
+
+def _missing_conflict_target(status: int, message: str) -> bool:
+    if status != 400:
+        return False
+    text = (message or "").lower()
+    return "on conflict" in text or "no unique" in text or "exclusion constraint" in text
+
+
+def insert_events_batch(
+    rows: list[dict],
+    *,
+    client: httpx.Client | None = None,
+    batch_size: int | None = None,
+) -> tuple[int, int, str]:
+    """이벤트 배열을 batch_size 단위로 POST. 반환: (성공 건수, 실패 건수, 마지막 오류)."""
+    global _event_key_supported
+    clean = [row for row in rows if isinstance(row, dict)]
+    if not clean:
+        return 0, 0, ""
+    if not is_configured():
+        return 0, len(clean), "supabase not configured"
+    cfg = sync_settings()
+    size = int(batch_size or cfg.get("bulk_batch_size") or 50)
+    size = max(1, size)
+    timeout = float(cfg.get("event_timeout_sec") or 8.0)
+    owns = client is None
+    http = client or _client(timeout)
+    ok_n = 0
+    fail_n = 0
+    last_err = ""
     try:
-        with httpx.Client(timeout=15.0) as client:
-            resp = client.post(url, headers=headers, json=body)
-        if resp.status_code >= 400:
-            return False, f"{resp.status_code}: {resp.text[:300]}"
+        for start in range(0, len(clean), size):
+            chunk = clean[start : start + size]
+            include_key = _event_key_supported is not False
+            prefer = (
+                "resolution=ignore-duplicates,return=minimal"
+                if include_key
+                else "return=minimal"
+            )
+            params = {"on_conflict": "event_key"} if include_key else None
+            payload = [_event_payload(row, include_key=include_key) for row in chunk]
+            ok, msg, status = _request(
+                "POST",
+                "dashboard_events",
+                json_body=payload,
+                params=params,
+                timeout=timeout,
+                prefer=prefer,
+                client=http,
+            )
+            if not ok and include_key and _missing_event_key(status, msg):
+                _event_key_supported = False
+                print("[supabase_sync] event_key 컬럼 없음 — 일반 배치 적재로 폴백", flush=True)
+                payload = [_event_payload(row, include_key=False) for row in chunk]
+                ok, msg, status = _request(
+                    "POST",
+                    "dashboard_events",
+                    json_body=payload,
+                    params=None,
+                    timeout=timeout,
+                    prefer="return=minimal",
+                    client=http,
+                )
+            elif not ok and include_key and _missing_conflict_target(status, msg):
+                print("[supabase_sync] event_key 유니크 제약 없음 — 키만 포함해 재전송", flush=True)
+                ok, msg, status = _request(
+                    "POST",
+                    "dashboard_events",
+                    json_body=payload,
+                    params=None,
+                    timeout=timeout,
+                    prefer="return=minimal",
+                    client=http,
+                )
+            elif ok and include_key:
+                _event_key_supported = True
+            if ok:
+                ok_n += len(chunk)
+                _mark_success()
+            else:
+                fail_n += len(chunk)
+                last_err = msg
+        return ok_n, fail_n, last_err
+    finally:
+        if owns:
+            http.close()
+
+
+def insert_event(row: dict) -> tuple[bool, str]:
+    ok_n, fail_n, err = insert_events_batch([row], batch_size=1)
+    if ok_n and not fail_n:
         return True, "ok"
-    except Exception as exc:
-        return False, f"{type(exc).__name__}: {exc}"
+    return False, err or "insert failed"
+
+
+def _mark_success() -> None:
+    global _last_success_at
+    _last_success_at = datetime.now(_KST).isoformat(timespec="seconds")
+
+
+def _ensure_worker() -> None:
+    global _queue, _queue_maxsize, _worker, _atexit_registered
+    if not is_configured():
+        return
+    cfg = sync_settings()
+    if not cfg.get("enabled", True):
+        return
+    with _worker_lock:
+        maxsize = max(1, int(cfg.get("queue_maxsize") or 500))
+        if _queue is None or _queue_maxsize != maxsize:
+            _queue = queue.Queue(maxsize=maxsize)
+            _queue_maxsize = maxsize
+        if _worker is None or not _worker.is_alive():
+            _worker_stop.clear()
+            _worker = threading.Thread(target=_worker_loop, name="supabase-event-worker", daemon=True)
+            _worker.start()
+        if not _atexit_registered:
+            atexit.register(lambda: flush_event_queue(timeout=3.0))
+            _atexit_registered = True
+
+
+def _worker_loop() -> None:
+    cfg = sync_settings()
+    batch_size = max(1, int(cfg.get("event_batch_size") or 20))
+    flush_interval = max(0.2, float(cfg.get("flush_interval_sec") or 2.0))
+    timeout = float(cfg.get("event_timeout_sec") or 8.0)
+    pending: list[dict] = []
+    last_flush = time.monotonic()
+    client = _client(timeout)
+    try:
+        while not _worker_stop.is_set():
+            wait = max(0.05, flush_interval - (time.monotonic() - last_flush))
+            try:
+                item = _queue.get(timeout=wait) if _queue is not None else None
+            except queue.Empty:
+                item = None
+            if isinstance(item, dict):
+                pending.append(item)
+            due = pending and (
+                len(pending) >= batch_size or (time.monotonic() - last_flush) >= flush_interval or item is None
+            )
+            if due:
+                try:
+                    insert_events_batch(pending, client=client, batch_size=batch_size)
+                except Exception:
+                    pass
+                pending = []
+                last_flush = time.monotonic()
+        if pending:
+            try:
+                insert_events_batch(pending, client=client, batch_size=batch_size)
+            except Exception:
+                pass
+    finally:
+        client.close()
 
 
 def push_event_best_effort(row: dict) -> None:
-    """record_dashboard_event 훅용 — 실패해도 예외 없음."""
-    if not is_configured():
+    """record_dashboard_event 훅용 — 큐에만 넣고 즉시 반환. HTTP 는 워커가 처리."""
+    global _drop_count
+    if not isinstance(row, dict):
+        return
+    if not is_configured() or not sync_settings().get("enabled", True):
         return
     try:
-        insert_event(row)
+        _ensure_worker()
+        if _queue is None:
+            return
+        _queue.put_nowait(dict(row))
+    except queue.Full:
+        _drop_count += 1
     except Exception:
         pass
 
 
-def push_all(*, events_limit: int = 200) -> dict[str, str]:
+def flush_event_queue(*, timeout: float = 3.0) -> bool:
+    """큐에 남은 이벤트를 제한 시간 안에 비운다."""
+    deadline = time.monotonic() + max(0.1, float(timeout))
+    q = _queue
+    if q is None:
+        return True
+    while time.monotonic() < deadline:
+        if q.empty():
+            return True
+        time.sleep(0.05)
+    return q.empty()
+
+
+def _reset_runtime_for_tests() -> None:
+    global _queue, _queue_maxsize, _worker, _drop_count, _event_key_supported, _last_success_at
+    _worker_stop.set()
+    worker = _worker
+    if worker is not None and worker.is_alive() and worker is not threading.current_thread():
+        worker.join(timeout=1.0)
+    _worker_stop.clear()
+    _queue = None
+    _queue_maxsize = 0
+    _worker = None
+    _drop_count = 0
+    _event_key_supported = None
+    _last_success_at = ""
+
+
+def queue_status() -> dict[str, Any]:
+    worker = _worker
+    return {
+        "queue_size": _queue.qsize() if _queue is not None else 0,
+        "queue_maxsize": _queue_maxsize,
+        "dropped": _drop_count,
+        "worker_alive": bool(worker is not None and worker.is_alive()),
+        "last_success_at": _last_success_at,
+    }
+
+
+def _review_snapshot(loader: Any) -> dict:
+    windows: dict[str, Any] = {}
+    for days in (1, 3, 7):
+        windows[str(days)] = loader.load_trade_review(days=days)
+    try:
+        windows["30"] = loader.load_trade_review(days=30)
+    except Exception:
+        pass
+    base = windows.get("7") or {}
+    return {
+        "default_window": "7",
+        "windows": windows,
+        "as_of": base.get("as_of") or datetime.now(_KST).isoformat(timespec="seconds"),
+        "data_warning": str(base.get("data_warning") or ""),
+    }
+
+
+def _safe_upsert(out: dict[str, str], key: str, payload: dict, client: httpx.Client) -> None:
+    try:
+        ok, msg = upsert_snapshot(
+            key,
+            payload,
+            data_warning=str(payload.get("data_warning") or ""),
+            client=client,
+        )
+        out[key] = "ok" if ok else msg
+    except Exception as exc:
+        out[key] = _redact(f"{type(exc).__name__}: {exc}")
+
+
+def _push_external(out: dict[str, str], client: httpx.Client) -> None:
+    cfg = sync_settings()
+    if not cfg.get("sync_external_accounts", True):
+        return
+    try:
+        from dashboard.data_loader import load_external_accounts_analysis
+    except Exception as exc:
+        out["external_accounts"] = _redact(f"skip: {type(exc).__name__}")
+        return
+    for account, key in (
+        ("all", "external_accounts_all"),
+        ("삼증", "external_accounts_삼증"),
+        ("한투", "external_accounts_한투"),
+    ):
+        try:
+            payload = load_external_accounts_analysis(account=account)
+            if not isinstance(payload, dict):
+                out[key] = "skip: empty"
+                continue
+            _safe_upsert(out, key, payload, client)
+        except Exception as exc:
+            out[key] = _redact(f"skip: {type(exc).__name__}: {exc}")
+
+
+def _trailing_snapshot(limit: int) -> dict | None:
+    path = _TRAILING_OUTCOME_PATH
+    if not path.is_file():
+        return None
+    rows: list[dict] = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        safe = {k: v for k, v in row.items() if k != "code"}
+        rows.append(safe)
+    recent = rows[-max(1, int(limit)) :]
+    summary: dict[str, Any] = {}
+    try:
+        from trading.trailing_stop import summarize_trailing_outcomes
+
+        summary = summarize_trailing_outcomes(days=30)
+    except Exception:
+        summary = {"total": len(recent)}
+    return {
+        "as_of": datetime.now(_KST).isoformat(timespec="seconds"),
+        "count": len(recent),
+        "summary": summary,
+        "records": recent,
+        "data_warning": "",
+    }
+
+
+def _push_trailing(out: dict[str, str], client: httpx.Client) -> None:
+    cfg = sync_settings()
+    if not cfg.get("sync_trailing_review", True):
+        return
+    try:
+        limit = int(cfg.get("trailing_review_limit") or 200)
+        payload = _trailing_snapshot(limit)
+        if payload is None:
+            out["trailing_mfe_review"] = "skip: missing"
+            return
+        _safe_upsert(out, "trailing_mfe_review", payload, client)
+    except Exception as exc:
+        out["trailing_mfe_review"] = _redact(f"skip: {type(exc).__name__}: {exc}")
+
+
+def push_external_snapshots() -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not is_configured():
+        return {"error": "SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY 필요"}
+    timeout = float(sync_settings().get("snapshot_timeout_sec") or 15.0)
+    with _client(timeout) as client:
+        _push_external(out, client)
+        _push_trailing(out, client)
+    return out
+
+
+def push_all(*, events_limit: int = 200, batch_size: int | None = None) -> dict[str, str]:
     """로컬 data_loader · dashboard_events → Supabase."""
     out: dict[str, str] = {}
     if not is_configured():
@@ -133,59 +581,43 @@ def push_all(*, events_limit: int = 200) -> dict[str, str]:
     from dashboard import data_loader as loader
     from utils.dashboard_events import load_dashboard_events
 
-    overview = loader.load_overview()
-    ok, msg = upsert_snapshot("overview", overview, data_warning=str(overview.get("data_warning") or ""))
-    out["overview"] = "ok" if ok else msg
+    cfg = sync_settings()
+    timeout = float(cfg.get("snapshot_timeout_sec") or 15.0)
+    size = int(batch_size or cfg.get("bulk_batch_size") or 50)
+    with _client(timeout) as client:
+        overview = loader.load_overview()
+        _safe_upsert(out, "overview", overview, client)
 
-    positions = loader.load_positions()
-    ok, msg = upsert_snapshot("positions", positions, data_warning=str(positions.get("data_warning") or ""))
-    out["positions"] = "ok" if ok else msg
+        positions = loader.load_positions()
+        _safe_upsert(out, "positions", positions, client)
 
-    analytics = loader.load_analytics(days=30)
-    ok, msg = upsert_snapshot("analytics", analytics, data_warning=str(analytics.get("data_warning") or ""))
-    out["analytics"] = "ok" if ok else msg
+        analytics = loader.load_analytics(days=30)
+        _safe_upsert(out, "analytics", analytics, client)
 
-    # 웹 복기 탭 1/3/7일 전환용 windows 포함 (기본 payload는 7일)
-    windows = {str(d): loader.load_trade_review(days=d) for d in (1, 3, 7)}
-    review = {
-        **windows["7"],
-        "windows": windows,
-    }
-    ok, msg = upsert_snapshot("review", review, data_warning=str(review.get("data_warning") or ""))
-    out["review"] = "ok" if ok else msg
+        review = _review_snapshot(loader)
+        _safe_upsert(out, "review", review, client)
 
-    events = load_dashboard_events(limit=events_limit) or []
-    ok_n = 0
-    err = ""
-    for ev in events:
-        if not isinstance(ev, dict):
-            continue
-        ok, msg = insert_event(ev)
-        if ok:
-            ok_n += 1
-        else:
-            err = msg
-    out["events"] = f"inserted~{ok_n}" + (f" last_err={err}" if err else "")
+        _push_external(out, client)
+        _push_trailing(out, client)
+
+        events = [ev for ev in (load_dashboard_events(limit=events_limit) or []) if isinstance(ev, dict)]
+        ok_n, fail_n, err = insert_events_batch(events, client=client, batch_size=size)
+        out["events"] = f"inserted~{ok_n}" + (f" failed~{fail_n}" if fail_n else "") + (f" last_err={err}" if err else "")
     return out
 
 
-def push_events_only(*, limit: int = 500) -> dict[str, str]:
+def push_events_only(*, limit: int = 500, batch_size: int | None = None) -> dict[str, str]:
     if not is_configured():
         return {"error": "not configured"}
     from utils.dashboard_events import load_dashboard_events
 
-    events = load_dashboard_events(limit=limit) or []
-    ok_n = 0
-    err = ""
-    for ev in events:
-        if not isinstance(ev, dict):
-            continue
-        ok, msg = insert_event(ev)
-        if ok:
-            ok_n += 1
-        else:
-            err = msg
-    return {"events": f"inserted~{ok_n}", "error": err}
+    cfg = sync_settings()
+    size = int(batch_size or cfg.get("bulk_batch_size") or 50)
+    events = [ev for ev in (load_dashboard_events(limit=limit) or []) if isinstance(ev, dict)]
+    timeout = float(cfg.get("event_timeout_sec") or 8.0)
+    with _client(timeout) as client:
+        ok_n, fail_n, err = insert_events_batch(events, client=client, batch_size=size)
+    return {"events": f"inserted~{ok_n}", "failed": fail_n, "error": err}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -193,24 +625,34 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="python -m utils.supabase_sync")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("push", help="overview/positions/analytics/review + 최근 이벤트 적재")
-    pe = sub.add_parser("push-events", help="로컬 이벤트만 적재")
+    push = sub.add_parser("push", help="스냅샷 전체 + 최근 이벤트 배치 적재")
+    push.add_argument("--events-limit", type=int, default=200)
+    push.add_argument("--batch-size", type=int, default=50)
+    pe = sub.add_parser("push-events", help="로컬 이벤트만 배치 적재")
     pe.add_argument("--limit", type=int, default=500)
-    sub.add_parser("status", help="설정 여부만 확인 (시크릿 미출력)")
+    pe.add_argument("--batch-size", type=int, default=50)
+    sub.add_parser("push-external", help="외부계좌·트레일링 복기 스냅샷만 업서트")
+    sub.add_parser("status", help="설정·큐 상태 확인 (시크릿 미출력)")
     args = parser.parse_args(argv)
 
     if args.cmd == "status":
+        state = queue_status()
         print(json.dumps({
             "configured": is_configured(),
             "url_set": bool(supabase_url()),
             "service_role_set": bool(service_role_key()),
+            **state,
         }, ensure_ascii=False))
         return 0
     if args.cmd == "push":
-        print(json.dumps(push_all(), ensure_ascii=False, indent=2))
+        print(json.dumps(push_all(events_limit=args.events_limit, batch_size=args.batch_size), ensure_ascii=False, indent=2))
+        flush_event_queue(timeout=3.0)
         return 0
     if args.cmd == "push-events":
-        print(json.dumps(push_events_only(limit=args.limit), ensure_ascii=False, indent=2))
+        print(json.dumps(push_events_only(limit=args.limit, batch_size=args.batch_size), ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "push-external":
+        print(json.dumps(push_external_snapshots(), ensure_ascii=False, indent=2))
         return 0
     return 1
 

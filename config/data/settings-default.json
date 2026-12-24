@@ -837,5 +837,19 @@
     "score_adjust_enabled": false,
     "dual_buy_bonus_pts": 2.0,
     "handoff_relief_pts": 1.0
+  },
+  "supabase_sync": {
+    "enabled": true,
+    "async_event_worker": true,
+    "queue_maxsize": 500,
+    "event_batch_size": 20,
+    "bulk_batch_size": 50,
+    "flush_interval_sec": 2.0,
+    "event_timeout_sec": 8.0,
+    "snapshot_timeout_sec": 15.0,
+    "max_retries": 2,
+    "sync_external_accounts": true,
+    "sync_trailing_review": true,
+    "trailing_review_limit": 200
   }
 }

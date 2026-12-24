@@ -217,7 +217,7 @@ def record_dashboard_event(
                     EVENTS_PATH.write_text("\n".join(lines[-MAX_EVENTS:]) + "\n", encoding="utf-8")
             except OSError:
                 pass
-        # Supabase 동기화(설정 시에만). 실패해도 로컬 기록은 유지.
+        # Supabase 동기화(설정 시에만). 큐에만 넣고 즉시 반환 — 네트워크 대기로 매매를 막지 않음.
         try:
             from utils.supabase_sync import push_event_best_effort
 
