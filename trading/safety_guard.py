@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -168,7 +170,16 @@ def check_loss_streak(results: list[dict], since: str, now: datetime, cfg: dict)
     streak, last = loss_streak(results, since)
     if streak < limit:
         return SafetyCheck("loss_streak", label, True, f"연속 손실 {streak}/{limit}회", scope=SCOPE_ACCOUNT), False
-    until = datetime.fromisoformat(last) + timedelta(minutes=pause)
+    try:
+        last_dt = datetime.fromisoformat(last)
+        if last_dt.tzinfo is not None and now.tzinfo is None:
+            last_dt = last_dt.replace(tzinfo=None)
+        elif last_dt.tzinfo is None and now.tzinfo is not None:
+            last_dt = last_dt.replace(tzinfo=now.tzinfo)
+        until = last_dt + timedelta(minutes=pause)
+    except (ValueError, TypeError) as exc:
+        _emit(logging.WARNING, f"연속 손절 시각 손상 — 해당 기록 무시 ({last!r}: {exc})")
+        return SafetyCheck("loss_streak", label, True, "연속 손절 시각 손상 — 해당 기록 무시", scope=SCOPE_ACCOUNT), False
     if now < until:
         detail = f"연속 손실 {streak}회 ≥ {limit}회 → {until:%m/%d %H:%M}까지 매수 중단 ({pause:g}분)"
         return SafetyCheck("loss_streak", label, False, detail, scope=SCOPE_ACCOUNT), False
@@ -362,9 +373,29 @@ def _load_state(now: datetime) -> dict:
 
 def _save_state(data: dict) -> None:
     _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = _STATE_FILE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp.replace(_STATE_FILE)
+    tmp_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=_STATE_FILE.parent,
+            prefix=".safety_state_",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = fh.name
+            json.dump(data, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, _STATE_FILE)
+    except Exception:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
 
 
 def start_warmup(*, reason: str = "", now: datetime | None = None, cfg: dict | None = None) -> int:
@@ -388,12 +419,29 @@ def clear_warmup(*, now: datetime | None = None, why: str = "") -> None:
     now = now or datetime.now()
     with _lock:
         state = _load_state(now)
-        if int(state.get("warmup_remaining") or 0) <= 0 and not state.get("warmup_reason"):
+        if not _clear_warmup_locked(state):
             return
-        state["warmup_remaining"] = 0
-        state["warmup_reason"] = ""
         _save_state(state)
     _emit(logging.INFO, f"워밍업 종료{(' — ' + why) if why else ''}")
+
+
+def _note_warmup_buy_locked(state: dict) -> tuple[int, bool]:
+    rem = int(state.get("warmup_remaining") or 0)
+    if rem <= 0:
+        return 0, False
+    rem -= 1
+    state["warmup_remaining"] = rem
+    if rem <= 0:
+        state["warmup_reason"] = ""
+    return rem, True
+
+
+def _clear_warmup_locked(state: dict) -> bool:
+    if int(state.get("warmup_remaining") or 0) <= 0 and not state.get("warmup_reason"):
+        return False
+    state["warmup_remaining"] = 0
+    state["warmup_reason"] = ""
+    return True
 
 
 def note_warmup_buy(*, now: datetime | None = None) -> int:
@@ -401,15 +449,11 @@ def note_warmup_buy(*, now: datetime | None = None) -> int:
     now = now or datetime.now()
     with _lock:
         state = _load_state(now)
-        rem = int(state.get("warmup_remaining") or 0)
-        if rem <= 0:
-            return 0
-        rem -= 1
-        state["warmup_remaining"] = rem
-        if rem <= 0:
-            state["warmup_reason"] = ""
-        _save_state(state)
-    _emit(logging.INFO, f"워밍업 매수 소비 → remaining={rem}")
+        rem, consumed = _note_warmup_buy_locked(state)
+        if consumed:
+            _save_state(state)
+    if consumed:
+        _emit(logging.INFO, f"워밍업 매수 소비 → remaining={rem}")
     return rem
 
 
@@ -475,24 +519,29 @@ def record_buy_order(code: str, amount: int, *, now: datetime | None = None) -> 
         state = _load_state(now)
         state["buys"] = int(state["buys"]) + 1
         state["buy_amount"] = int(state["buy_amount"]) + max(int(amount), 0)
+        rem, consumed = _note_warmup_buy_locked(state)
         _save_state(state)
     _emit(logging.INFO, f"매수 접수 집계 code={code} amount={amount:,} → 당일 {state['buys']}회 · {state['buy_amount']:,}원")
-    note_warmup_buy(now=now)
+    if consumed:
+        _emit(logging.INFO, f"워밍업 매수 소비 → remaining={rem}")
 
 
 def record_trade_result(code: str, *, loss: bool, now: datetime | None = None) -> None:
     """매도 주문 접수 시 손익 결과 기록 (연속 손절 판정용). 기록 실패는 매도 흐름을 막지 않는다."""
     now = now or datetime.now()
     try:
+        cleared = False
         with _lock:
             state = _load_state(now)
             state["results"] = (state["results"] + [
                 {"code": code, "loss": bool(loss), "at": now.isoformat(timespec="seconds")}
             ])[-MAX_RESULTS:]
+            if not loss:
+                cleared = _clear_warmup_locked(state)
             _save_state(state)
             streak, _ = loss_streak(state["results"], state["streak_reset_at"])
-        if not loss:
-            clear_warmup(now=now, why=f"익절 확정({code})")
+        if cleared:
+            _emit(logging.INFO, f"워밍업 종료 — 익절 확정({code})")
         limit = int(get_safety_guard().get("loss_streak", 0))
         level = logging.WARNING if loss and limit > 0 and streak >= limit else logging.INFO
         _emit(level, f"매도 결과 code={code} {'손실' if loss else '이익'} → 연속 손실 {streak}회 (한도 {limit}회)")
@@ -547,13 +596,6 @@ def _run_checks(host: str, verdict: SafetyVerdict, cfg: dict, now: datetime, cou
     with _lock:
         state = _load_state(now)
     streak_check, resume = check_loss_streak(state["results"], state["streak_reset_at"], now, cfg)
-    if resume:
-        with _lock:
-            state = _load_state(now)
-            state["streak_reset_at"] = now.isoformat(timespec="seconds")
-            _save_state(state)
-        _emit(logging.INFO, f"연속 손절 중단 시간 경과 → 연속 횟수 초기화 ({streak_check.detail})")
-        start_warmup(reason=f"연속 손절 쿨다운 해제 — {streak_check.detail}", now=now, cfg=cfg)
 
     verdict.checks += [
         check_daily_loss(portfolio.day_pnl if portfolio else None, total_assets, cfg),
@@ -572,6 +614,13 @@ def _run_checks(host: str, verdict: SafetyVerdict, cfg: dict, now: datetime, cou
     verdict.checks.append(check_portfolio_risk(portfolio, code, verdict.amount, markets, verdict.name))
     if count_order:
         verdict.checks.append(check_order_limit(state, verdict.amount, total_assets, cfg))
+    if resume and not any(c.blocking for c in verdict.checks):
+        with _lock:
+            state = _load_state(now)
+            state["streak_reset_at"] = now.isoformat(timespec="seconds")
+            _save_state(state)
+        _emit(logging.INFO, f"연속 손절 중단 시간 경과 → 연속 횟수 초기화 ({streak_check.detail})")
+        start_warmup(reason=f"연속 손절 쿨다운 해제 — {streak_check.detail}", now=now, cfg=cfg)
 
 
 def _log_verdict(v: SafetyVerdict) -> None:
@@ -675,6 +724,10 @@ def guarded_buy(
     if verdict.blocked:
         return blocked_order_result(verdict)
     result = fn_kt10000(host, code, qty, price)
-    if count_order and result.get("return_code") in (0, "0", None):
+    rc = result.get("return_code") if isinstance(result, dict) else None
+    is_ok = rc in (0, "0")
+    if count_order and is_ok:
         record_buy_order(code, verdict.amount)
+    elif count_order and not is_ok:
+        _emit(logging.WARNING, f"주문 응답 return_code 비정상({rc!r}) — 일일 매수 집계 제외({code})")
     return result
