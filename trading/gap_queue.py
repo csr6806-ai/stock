@@ -10,9 +10,12 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
+import tempfile
 import threading
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +24,7 @@ from utils.settings import get_entry_guard
 _ROOT = Path(__file__).resolve().parent.parent
 _STATE_FILE = _ROOT / "config" / "data" / "pending_gap_queue.json"
 _lock = threading.Lock()
+logger = logging.getLogger(__name__)
 
 STATUS_WAITING = "waiting"
 STATUS_READY = "ready"
@@ -38,6 +42,9 @@ class GapItem:
     enqueued_at: str = ""
     status: str = STATUS_WAITING
     detail: str = ""
+    ready_at: str = ""
+    demoted_count: int = 0
+    last_reason: str = ""
 
     @property
     def label(self) -> str:
@@ -102,6 +109,17 @@ def _strength_value(strength) -> float | None:
     return sum(series) / len(series)
 
 
+def _strength_stats(samples) -> tuple[float | None, float | None]:
+    """유한한 양수만으로 (평균, 최근값). 샘플이 없으면 (None, None)."""
+    series = _strength_series(samples)
+    if not series:
+        return None, None
+    vals = [v for v in series if v == v and v > 0]
+    if not vals:
+        return None, None
+    return sum(vals) / len(vals), vals[-1]
+
+
 def _before(now: datetime, hhmm: str) -> bool:
     try:
         h, m = (int(x) for x in hhmm.split(":")[:2])
@@ -122,7 +140,10 @@ def _load(now: datetime | None = None) -> dict:
     now = now or datetime.now()
     try:
         data = json.loads(_STATE_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, TypeError):
+    except FileNotFoundError:
+        return _empty_state(now)
+    except (OSError, json.JSONDecodeError, TypeError) as exc:
+        logger.warning("gap_queue 상태 로드 실패: %s", exc)
         return _empty_state(now)
     if str(data.get("date") or "") != _today_key(now):
         return _empty_state(now)
@@ -132,9 +153,28 @@ def _load(now: datetime | None = None) -> dict:
 
 def _save(data: dict) -> None:
     _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = _STATE_FILE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp.replace(_STATE_FILE)
+    tmp_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=_STATE_FILE.parent,
+            prefix=".gap_queue_",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = fh.name
+            fh.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, _STATE_FILE)
+    except Exception:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
 
 
 def _as_item(row: dict) -> GapItem:
@@ -147,6 +187,9 @@ def _as_item(row: dict) -> GapItem:
         enqueued_at=str(row.get("enqueued_at") or ""),
         status=str(row.get("status") or STATUS_WAITING),
         detail=str(row.get("detail") or ""),
+        ready_at=str(row.get("ready_at") or ""),
+        demoted_count=int(row.get("demoted_count") or 0),
+        last_reason=str(row.get("last_reason") or ""),
     )
 
 
@@ -189,18 +232,38 @@ def enqueue(
     return item
 
 
-def mark_status(code: str, status: str, *, detail: str = "", now: datetime | None = None) -> GapItem | None:
+def mark_status(
+    code: str,
+    status: str,
+    *,
+    detail: str = "",
+    now: datetime | None = None,
+    expected_status: str | tuple[str, ...] | None = None,
+) -> bool:
+    """상태를 바꾼다. expected_status가 있으면 현재 상태가 일치할 때만 저장한다."""
     now = now or datetime.now()
+    allowed = None
+    if expected_status is not None:
+        allowed = (expected_status,) if isinstance(expected_status, str) else tuple(expected_status)
     with _lock:
         data = _load(now)
-        found = None
+        found = False
         for row in data.get("items") or []:
             if str(row.get("code")) != code:
                 continue
+            current = str(row.get("status") or "")
+            if allowed is not None and current not in allowed:
+                return False
             row["status"] = status
             if detail:
                 row["detail"] = detail
-            found = _as_item(row)
+                row["last_reason"] = detail
+            if status == STATUS_READY:
+                row["ready_at"] = now.isoformat(timespec="seconds")
+            elif status == STATUS_WAITING and current == STATUS_READY:
+                row["ready_at"] = ""
+                row["demoted_count"] = int(row.get("demoted_count") or 0) + 1
+            found = True
             break
         if found:
             _save(data)
@@ -208,7 +271,12 @@ def mark_status(code: str, status: str, *, detail: str = "", now: datetime | Non
 
 
 def consume(code: str, *, now: datetime | None = None) -> GapItem | None:
-    return mark_status(code, STATUS_CONSUMED, detail="진입 소비", now=now)
+    if not mark_status(code, STATUS_CONSUMED, detail="진입 소비", now=now):
+        return None
+    for item in list_items(now=now, active_only=False):
+        if item.code == code:
+            return item
+    return None
 
 
 def expire_due(*, now: datetime | None = None) -> list[GapItem]:
@@ -285,6 +353,10 @@ def evaluate_gap_queue_entry(
         min_strength = float(cfg.get("gap_early_release_min_strength", 115.0))
     except (TypeError, ValueError):
         min_strength = 115.0
+    try:
+        last_min_strength = float(cfg.get("gap_early_release_last_min_strength", 100.0))
+    except (TypeError, ValueError):
+        last_min_strength = 100.0
 
     if _at_or_after(now, expire_at):
         return STATUS_EXPIRED, "만료시각 경과"
@@ -293,7 +365,9 @@ def evaluate_gap_queue_entry(
         return STATUS_WAITING, "개장초반 보호대기"
 
     series = _strength_series(strength)
-    strength_value = _strength_value(strength)
+    strength_value, latest_strength = _strength_stats(strength)
+    if strength_value is None:
+        strength_value = _strength_value(strength)
 
     if _before(now, wait_until):
         if (not early_on) or early_from >= wait_until:
@@ -305,8 +379,17 @@ def evaluate_gap_queue_entry(
             and strength_chk.ok is True
             and strength_value is not None
             and strength_value >= min_strength
+            and latest_strength is not None
+            and latest_strength >= last_min_strength
         ):
             return STATUS_READY, "조기해제 통과"
+        if (
+            strength_value is not None
+            and strength_value >= min_strength
+            and latest_strength is not None
+            and latest_strength < last_min_strength
+        ):
+            return STATUS_WAITING, f"최근 체결강도 약화({latest_strength:.1f} < {last_min_strength:.1f})"
         return STATUS_WAITING, "조기해제 조건미달 대기"
 
     vwap = check_vwap(minutes, int(price), cfg)
@@ -321,6 +404,59 @@ def evaluate_gap_queue_entry(
     return STATUS_READY, "안착 확인 — " + (" · ".join(parts) if parts else "재검증 통과")
 
 
+def should_demote_ready(item: GapItem, quote: dict | None, cfg: dict | None, now: datetime) -> str:
+    """ready TTL 이후 VWAP 이탈 또는 최근 강도 하한 미달이면 강등 사유를 반환한다."""
+    cfg = cfg or get_entry_guard()
+    if not quote:
+        return ""
+    from trading.entry_guard import check_vwap
+
+    try:
+        floor = float(cfg.get("gap_ready_recheck_min_strength", 95.0))
+    except (TypeError, ValueError):
+        floor = 95.0
+    price = int(quote.get("price") or 0)
+    vwap = check_vwap(quote.get("minutes"), price, cfg)
+    _avg, latest = _strength_stats(quote.get("strength"))
+    if vwap.ok is False:
+        return "ready 재검증 VWAP 이탈"
+    if latest is not None and latest < floor:
+        return f"ready 재검증 최근 체결강도 약화({latest:.1f} < {floor:.1f})"
+    return ""
+
+
+def _ready_age_min(item: GapItem, now: datetime) -> float | None:
+    text = str(item.ready_at or "").strip()
+    if not text:
+        return None
+    try:
+        started = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if started.tzinfo and now.tzinfo is None:
+        started = started.replace(tzinfo=None)
+    return (now - started).total_seconds() / 60.0
+
+
+def _quote_of(item: GapItem, host: str | None, quote_fn) -> tuple[dict | None, bool]:
+    if quote_fn:
+        try:
+            q = quote_fn(item.code)
+        except Exception as exc:
+            logger.warning("gap_queue 시세 조회 실패 %s: %s", item.code, exc)
+            return None, False
+        if not q:
+            logger.warning("gap_queue 시세 조회 실패 %s: 빈 응답", item.code)
+            return None, False
+        return q, True
+    if host:
+        price, minutes, strength = _fetch_quote(host, item.code)
+        if price <= 0 and minutes is None and strength is None:
+            return None, False
+        return {"price": price, "minutes": minutes, "strength": strength}, True
+    return {"price": 0, "minutes": None, "strength": None}, True
+
+
 def refresh_queue(
     host: str | None = None,
     *,
@@ -330,25 +466,66 @@ def refresh_queue(
     """대기 항목 만료·재검증. quote_fn(code)->{price, minutes, strength} 주입 가능(테스트)."""
     now = now or datetime.now()
     expire_due(now=now)
+    cfg = get_entry_guard()
+    try:
+        ttl = float(cfg.get("gap_ready_ttl_min", 20))
+    except (TypeError, ValueError):
+        ttl = 20.0
+    recheck = bool(cfg.get("gap_ready_recheck_enabled", True))
     updated: list[GapItem] = []
     for item in list_items(now=now, active_only=True):
         if item.status == STATUS_READY:
+            if not recheck:
+                updated.append(item)
+                continue
+            age = _ready_age_min(item, now)
+            if age is None:
+                mark_status(item.code, STATUS_READY, detail=item.detail or "ready 시각 보정", now=now, expected_status=STATUS_READY)
+                refreshed = next((row for row in list_items(now=now, active_only=False) if row.code == item.code), item)
+                updated.append(refreshed)
+                continue
+            if age < ttl:
+                updated.append(item)
+                continue
+            quote, ok = _quote_of(item, host, quote_fn)
+            if not ok:
+                logger.warning("gap_queue ready 재검증 시세 실패 — ready 유지 %s", item.code)
+                updated.append(item)
+                continue
+            reason = should_demote_ready(item, quote, cfg, now)
+            if reason:
+                mark_status(
+                    item.code,
+                    STATUS_WAITING,
+                    detail=reason,
+                    now=now,
+                    expected_status=STATUS_READY,
+                )
+            else:
+                mark_status(
+                    item.code,
+                    STATUS_READY,
+                    detail="ready 재검증 통과",
+                    now=now,
+                    expected_status=STATUS_READY,
+                )
+            refreshed = next((row for row in list_items(now=now, active_only=False) if row.code == item.code), item)
+            updated.append(refreshed)
+            continue
+        quote, ok = _quote_of(item, host, quote_fn)
+        if not ok:
             updated.append(item)
             continue
-        price, minutes, strength = 0, None, None
-        if quote_fn:
-            q = quote_fn(item.code) or {}
-            price = int(q.get("price") or 0)
-            minutes = q.get("minutes")
-            strength = q.get("strength")
-        elif host:
-            price, minutes, strength = _fetch_quote(host, item.code)
         status, detail = evaluate_gap_queue_entry(
-            now=now, price=price, minutes=minutes, strength=strength
+            now=now,
+            price=int(quote.get("price") or 0),
+            minutes=quote.get("minutes"),
+            strength=quote.get("strength"),
+            cfg=cfg,
         )
-        marked = mark_status(item.code, status, detail=detail, now=now)
-        if marked:
-            updated.append(marked)
+        mark_status(item.code, status, detail=detail, now=now, expected_status=STATUS_WAITING)
+        refreshed = next((row for row in list_items(now=now, active_only=False) if row.code == item.code), item)
+        updated.append(refreshed)
     return updated
 
 
@@ -361,15 +538,18 @@ def _fetch_quote(host: str, code: str) -> tuple[int, list | None, list | None]:
     try:
         info = fn_ka10001(host, code)
         price = abs(to_int(info.get("cur_prc")))
-    except Exception:
+    except Exception as exc:
+        logger.warning("gap_queue 현재가 조회 실패 %s: %s", code, exc)
         price = 0
     try:
         minutes = fetch_today_minutes(host, code)
-    except Exception:
+    except Exception as exc:
+        logger.warning("gap_queue 분봉 조회 실패 %s: %s", code, exc)
         minutes = None
     try:
         strength = fetch_trade_strength(host, code)
-    except Exception:
+    except Exception as exc:
+        logger.warning("gap_queue 체결강도 조회 실패 %s: %s", code, exc)
         strength = None
     return price, minutes, strength
 
@@ -384,6 +564,8 @@ def format_gap_early_release_report(
     early_lines: list[str] | None = None,
     wait_lines: list[str] | None = None,
     expire_at: str = "11:30",
+    weak_latest_n: int = 0,
+    demoted_n: int = 0,
 ) -> str:
     """갭 대기큐 조기해제 현황 (이모지 없음)."""
     from trading.report_format import SEP
@@ -400,6 +582,8 @@ def format_gap_early_release_report(
         lines.append(f"- {row}")
     for row in wait_lines or []:
         lines.append(f"- {row}")
+    lines.append(f"* 최근 체결강도 약화 보류: {weak_latest_n}종목")
+    lines.append(f"* ready 재검증 강등(waiting 복귀): {demoted_n}종목")
     lines.append(f"- 만료기준: {expire_at} (기존 11:00 대비 오전 눌림목 +30분 수용)")
     lines.append("> 요약: 강세 주도주 조기 진입 허용 및 개장초반(09:00~09:29) 노이즈 방어 유지")
     lines.append(SEP)
