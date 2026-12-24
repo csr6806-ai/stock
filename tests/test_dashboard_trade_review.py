@@ -207,6 +207,38 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         sell_sum.assert_called_once_with(days=3)
         defer_sum.assert_called_once_with(days=3)
 
+    def test_load_trade_review_allows_60_days(self) -> None:
+        from dashboard import data_loader as loader
+
+        class _EmptyReview:
+            trips = []
+
+        with mock.patch(
+            "trading.trade_review.summarize_buy_followup_outcomes",
+            return_value={"total": 0, "records": []},
+        ) as buy_sum, mock.patch(
+            "trading.trade_review.summarize_sell_followup_outcomes",
+            return_value={"total": 0, "records": []},
+        ), mock.patch(
+            "trading.trade_review.summarize_deferred_sell_outcomes",
+            return_value={"total": 0, "records": []},
+        ), mock.patch(
+            "trading.trade_review.format_followup_review_block",
+            return_value=[],
+        ), mock.patch(
+            "trading.trade_review.format_deferred_sell_review_block",
+            return_value=[],
+        ), mock.patch(
+            "trading.trade_review.review_trades",
+            return_value=_EmptyReview(),
+        ):
+            snap = loader.load_trade_review(days=60)
+            capped = loader.load_trade_review(days=90)
+
+        self.assertEqual(snap["days"], 60)
+        self.assertEqual(capped["days"], 60)
+        buy_sum.assert_any_call(days=60)
+
     def test_supabase_push_includes_review_windows(self) -> None:
         from utils import supabase_sync
 
@@ -260,7 +292,7 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         payload = review_calls[0][1]
         self.assertEqual(payload.get("default_window"), "7")
         self.assertIn("windows", payload)
-        self.assertEqual(set(payload["windows"].keys()), {"1", "3", "7", "30"})
+        self.assertEqual(set(payload["windows"].keys()), {"1", "3", "7", "30", "60"})
         self.assertEqual(payload["windows"]["1"]["days"], 1)
         self.assertEqual(payload["windows"]["3"]["buy"]["total"], 3)
         self.assertNotIn("days", payload)

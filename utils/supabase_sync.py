@@ -458,10 +458,11 @@ def _review_snapshot(loader: Any) -> dict:
     windows: dict[str, Any] = {}
     for days in (1, 3, 7):
         windows[str(days)] = loader.load_trade_review(days=days)
-    try:
-        windows["30"] = loader.load_trade_review(days=30)
-    except Exception:
-        pass
+    for days in (30, 60):
+        try:
+            windows[str(days)] = loader.load_trade_review(days=days)
+        except Exception:
+            pass
     base = windows.get("7") or {}
     return {
         "default_window": "7",

@@ -65,11 +65,13 @@ class DashboardAuthApiTest(unittest.TestCase):
         self.assertEqual(r3.status_code, 401)
         r4 = self.client.get("/api/enhancement-history")
         self.assertEqual(r4.status_code, 401)
+        r5 = self.client.get("/api/events/stream")
+        self.assertEqual(r5.status_code, 401)
         health = self.client.get("/health")
         self.assertEqual(health.status_code, 200)
         body = health.json()
         self.assertEqual(body.get("status"), "ok")
-        self.assertEqual(body.get("ui_version"), "0.5.003")
+        self.assertEqual(body.get("ui_version"), "0.5.04")
 
     def test_login_success_and_rate_limit(self) -> None:
         ok = self.client.post(
@@ -85,6 +87,12 @@ class DashboardAuthApiTest(unittest.TestCase):
         # session works
         r = self.client.get("/api/overview")
         self.assertEqual(r.status_code, 200)
+        with self.client.stream("GET", "/api/events/stream") as stream:
+            self.assertEqual(stream.status_code, 200)
+            self.assertIn("text/event-stream", stream.headers.get("content-type", ""))
+            self.assertEqual(stream.headers.get("cache-control"), "no-cache")
+            first = next(stream.iter_text())
+            self.assertIn("event: ping", first)
 
         # rate limit: >5 failures
         self.client.post("/logout")
