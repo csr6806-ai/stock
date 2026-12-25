@@ -112,6 +112,12 @@ class DostkWsEngine:
 
         self._ws: websockets.WebSocketClientProtocol | None = None
         self._logged_in = False
+        self._ws_gen = 0
+        self._cond_retry = False
+        self._log_isolation_errors = 0
+        self._rpc_timeout_cancels = 0
+        self._resub_recoveries = 0
+        self._reg_skipped = 0
         self._send_lock: asyncio.Lock | None = None
         self._connect_lock: asyncio.Lock | None = None
         self._recv_task: asyncio.Task | None = None
@@ -198,7 +204,12 @@ class DostkWsEngine:
     def _run_coro(self, coro: Any, *, timeout: float | None = None) -> Any:
         loop = self._ensure_thread()
         future = asyncio.run_coroutine_threadsafe(coro, loop)
-        return future.result(timeout=timeout)
+        try:
+            return future.result(timeout=timeout)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            self._rpc_timeout_cancels += 1
+            raise
 
     def _wait_session(self, coro: Any, stop_event: threading.Event) -> Any:
         """세션 코루틴이 끝날 때까지 기다리되, 한 번에 timeout=None 으로 무한 대기하지 않는다."""
@@ -221,7 +232,7 @@ class DostkWsEngine:
         attempt = max(1, int(attempt))
         base = min(_BACKOFF_CAP_SEC, 1.0 * (2 ** min(attempt - 1, 5)))
         delay = base * random.uniform(0.8, 1.2)
-        return max(_BACKOFF_MIN_SEC, delay)
+        return max(_BACKOFF_MIN_SEC, min(_BACKOFF_CAP_SEC, delay))
 
     async def _backoff_sleep(self, attempt: int, stop_event: threading.Event) -> None:
         await self._idle_wait(self._reconnect_delay(attempt), stop_event)
@@ -322,8 +333,12 @@ class DostkWsEngine:
                 continue
             except (OSError, asyncio.IncompleteReadError) as exc:
                 print(f"[WARN] [ws-engine] 수신 소켓 오류: {exc}", flush=True)
-                self._logged_in = False
-                self._ws = None
+                await self._drop_ws(ws)
+                self._signal_wake()
+                continue
+            except Exception as exc:
+                print(f"[WARN] [ws-engine] 수신 프로토콜 오류: {exc}", flush=True)
+                await self._drop_ws(ws)
                 self._signal_wake()
                 continue
 
@@ -370,7 +385,11 @@ class DostkWsEngine:
             await self._stop_recv_task()
             await self._drop_ws()
 
-            ws = await websockets.connect(url, close_timeout=_WS_CLOSE_TIMEOUT_SEC)
+            ws = await websockets.connect(
+                url,
+                open_timeout=10.0,
+                close_timeout=_WS_CLOSE_TIMEOUT_SEC,
+            )
             self._ws = ws
             try:
                 print(f"[ws-engine] 연결: {url}", flush=True)
@@ -402,6 +421,7 @@ class DostkWsEngine:
                             msg = data.get("return_msg") or "WebSocket 로그인 실패"
                             raise RuntimeError(msg)
                         self._logged_in = True
+                        self._ws_gen += 1
                         refresh_from_settings().mark_reconnect()
                         print("[ws-engine] 로그인 성공", flush=True)
                         await self._ensure_recv_task()
@@ -432,9 +452,14 @@ class DostkWsEngine:
             return []
         return rows
 
-    async def _dispatch_cond_real(self, data: dict[str, Any], run: _CondSearchRun) -> None:
+    async def _dispatch_cond_real(
+        self,
+        data: dict[str, Any],
+        run: _CondSearchRun,
+        rows: list[Any] | None = None,
+    ) -> None:
         debouncer = get_debouncer()
-        for row in self._payload_rows(data):
+        for row in self._payload_rows(data) if rows is None else rows:
             if not isinstance(row, dict):
                 continue
             values = row.get("values") or {}
@@ -451,8 +476,13 @@ class DostkWsEngine:
                 continue
             self._safe_callback("on_code", run.on_code, cond_seq, code, event)
 
-    def _dispatch_quote_real(self, data: dict[str, Any], run: _TrstQuoteRun) -> None:
-        for row in self._payload_rows(data):
+    def _dispatch_quote_real(
+        self,
+        data: dict[str, Any],
+        run: _TrstQuoteRun,
+        rows: list[Any] | None = None,
+    ) -> None:
+        for row in self._payload_rows(data) if rows is None else rows:
             if not isinstance(row, dict):
                 continue
             values = row.get("values") or {}
@@ -476,14 +506,19 @@ class DostkWsEngine:
 
         trst = self._trst_run
         if trst is not None and trst.log_inbound:
-            log_ws_inbound(data)
+            try:
+                log_ws_inbound(data)
+            except Exception as exc:
+                self._log_isolation_errors += 1
+                print(f"[WARN] [ws-engine] inbound log 격리: {exc}", flush=True)
 
         if trnm == "REAL":
+            rows = self._payload_rows(data)
             if trst is not None:
-                self._dispatch_quote_real(data, trst)
+                self._dispatch_quote_real(data, trst, rows=rows)
             cond = self._cond_run
             if cond is not None:
-                await self._dispatch_cond_real(data, cond)
+                await self._dispatch_cond_real(data, cond, rows=rows)
             return
 
         run = self._cond_run
@@ -493,7 +528,11 @@ class DostkWsEngine:
         if trnm == "CNSRLST":
             if not _tr_ok(data.get("return_code")):
                 msg = data.get("return_msg") or "CNSRLST 실패"
-                raise RuntimeError(msg)
+                run.subscribed = False
+                self._cond_retry = True
+                self._signal_wake()
+                print(f"[ws-engine] {msg}", flush=True)
+                return
             print("[ws-engine] CNSRLST 완료, CNSRREQ 전송", flush=True)
             for seq in run.cond_seqs:
                 if run.stop_event.is_set():
@@ -562,6 +601,19 @@ class DostkWsEngine:
             await self._send_json({"trnm": "CNSRCLR", "seq": str(seq)})
         print(f"[ws-engine] CNSRCLR 전송 (조건식: {', '.join(seqs)})", flush=True)
 
+    @staticmethod
+    def _normalize_codes(raw_codes) -> list[str]:
+        seen: set[str] = set()
+        out: list[str] = []
+        for raw in raw_codes or []:
+            code = str(raw or "").strip()
+            if not code or code in seen:
+                continue
+            seen.add(code)
+            out.append(code)
+        out.sort()
+        return out
+
     async def _send_quote_reg(self, codes: list[str]) -> None:
         if not codes or self._ws is None:
             return
@@ -615,6 +667,7 @@ class DostkWsEngine:
         try:
             last_reg = 0.0
             attempt = 0
+            sub_ws_gen = -1
             while self._keep_trst_running(run) and not self._shutdown:
                 token = session.get_token()
                 socket_base = session.get_socket_url()
@@ -627,19 +680,32 @@ class DostkWsEngine:
                     await self._connect_and_login(url, token)
                     attempt = 0
                     now = asyncio.get_running_loop().time()
-                    codes = run.get_codes()
+                    codes = self._normalize_codes(run.get_codes())
+                    if self._ws_gen != sub_ws_gen:
+                        run.subscribed = False
+                        if sub_ws_gen >= 0:
+                            self._resub_recoveries += 1
+                        sub_ws_gen = self._ws_gen
                     if codes and (not run.subscribed or now - last_reg >= _HOLDINGS_REG_INTERVAL_SEC):
-                        await self._send_quote_reg(codes)
-                        run.subscribed = True
-                        run.last_codes = list(codes)
-                        last_reg = now
+                        if codes == run.last_codes and run.subscribed:
+                            self._reg_skipped += 1
+                        else:
+                            await self._send_quote_reg(codes)
+                            run.subscribed = True
+                            run.last_codes = list(codes)
+                            last_reg = now
 
                     while self._keep_trst_running(run) and self._ws is not None:
+                        if self._ws_gen != sub_ws_gen:
+                            run.subscribed = False
+                            self._resub_recoveries += 1
+                            sub_ws_gen = self._ws_gen
+                            break
                         await self._idle_wait(0.5, run.stop_event)
                         now = asyncio.get_running_loop().time()
                         if now - last_reg < _HOLDINGS_REG_INTERVAL_SEC:
                             continue
-                        codes = run.get_codes()
+                        codes = self._normalize_codes(run.get_codes())
                         if codes != run.last_codes:
                             if codes:
                                 await self._send_quote_reg(codes)
@@ -649,13 +715,19 @@ class DostkWsEngine:
                                 run.subscribed = False
                                 run.last_codes = []
                             last_reg = now
+                        else:
+                            self._reg_skipped += 1
+                            last_reg = now
 
-                    if run.subscribed:
+                    gen_changed = self._ws is not None and self._logged_in and self._ws_gen != sub_ws_gen
+                    if run.subscribed and not gen_changed:
                         await self._send_quote_remove()
                         run.subscribed = False
 
                     if run.stop_event.is_set() or self._shutdown:
                         break
+                    if gen_changed:
+                        continue
                     attempt += 1
                     await self._backoff_sleep(attempt, run.stop_event)
                 except Exception as exc:
@@ -666,7 +738,6 @@ class DostkWsEngine:
                         except Exception:
                             pass
                         run.subscribed = False
-                    self._logged_in = False
                     await self._close_ws_if_idle()
                     if not self._keep_trst_running(run):
                         break
@@ -674,8 +745,9 @@ class DostkWsEngine:
                     await self._backoff_sleep(attempt, run.stop_event)
         finally:
             run.finished.set()
-            if self._trst_run is run:
-                self._trst_run = None
+            with self._state_lock:
+                if self._trst_run is run:
+                    self._trst_run = None
 
     def _keep_cond_running(self, run: _CondSearchRun) -> bool:
         if run.stop_event.is_set():
@@ -689,6 +761,7 @@ class DostkWsEngine:
 
         try:
             attempt = 0
+            sub_ws_gen = -1
             while self._keep_cond_running(run) and not self._shutdown:
                 token = session.get_token()
                 socket_base = session.get_socket_url()
@@ -700,18 +773,32 @@ class DostkWsEngine:
                 try:
                     await self._connect_and_login(url, token)
                     attempt = 0
+                    if self._ws_gen != sub_ws_gen and sub_ws_gen >= 0:
+                        self._resub_recoveries += 1
+                    sub_ws_gen = self._ws_gen
+                    self._cond_retry = False
+                    run.subscribed = False
                     await self._send_json({"trnm": "CNSRLST"})
                     print("[ws-engine] CNSRLST 요청 (조건검색 세션)", flush=True)
 
-                    while self._keep_cond_running(run) and self._ws is not None:
+                    while self._keep_cond_running(run) and self._ws is not None and not self._cond_retry:
+                        if self._ws_gen != sub_ws_gen:
+                            run.subscribed = False
+                            self._resub_recoveries += 1
+                            break
                         await self._idle_wait(0.5, run.stop_event)
 
-                    if run.subscribed:
+                    stay = self._ws is not None and self._logged_in and (
+                        self._cond_retry or self._ws_gen != sub_ws_gen
+                    )
+                    if run.subscribed and not stay:
                         await self._send_cnsrclr(list(run.cond_seqs))
                         run.subscribed = False
 
                     if run.stop_event.is_set() or self._shutdown:
                         break
+                    if stay:
+                        continue
                     attempt += 1
                     await self._backoff_sleep(attempt, run.stop_event)
                 except Exception as exc:
@@ -722,7 +809,6 @@ class DostkWsEngine:
                         except Exception:
                             pass
                         run.subscribed = False
-                    self._logged_in = False
                     await self._close_ws_if_idle()
                     if not self._keep_cond_running(run):
                         break
@@ -730,8 +816,9 @@ class DostkWsEngine:
                     await self._backoff_sleep(attempt, run.stop_event)
         finally:
             run.finished.set()
-            if self._cond_run is run:
-                self._cond_run = None
+            with self._state_lock:
+                if self._cond_run is run:
+                    self._cond_run = None
 
     async def _rpc_async(
         self,
@@ -804,7 +891,10 @@ class DostkWsEngine:
         )
 
         with self._state_lock:
-            if self._cond_run is not None and not self._cond_run.stop_event.is_set():
+            existing = self._cond_run
+            if existing is not None and (
+                not existing.stop_event.is_set() or not existing.finished.is_set()
+            ):
                 raise RuntimeError("조건검색 WebSocket 세션이 이미 실행 중입니다.")
             self._cond_run = run
         try:
@@ -822,7 +912,10 @@ class DostkWsEngine:
         log_inbound: bool = True,
     ) -> None:
         with self._state_lock:
-            if self._trst_run is not None and not self._trst_run.stop_event.is_set():
+            existing = self._trst_run
+            if existing is not None and (
+                not existing.stop_event.is_set() or not existing.finished.is_set()
+            ):
                 raise RuntimeError("트레일링 스탑 WebSocket 시세 구독이 이미 실행 중입니다.")
             run = _TrstQuoteRun(
                 stop_event=stop_event,
@@ -838,10 +931,14 @@ class DostkWsEngine:
             pass
 
     def shutdown(self) -> None:
-        if self._cond_run:
-            self._cond_run.stop_event.set()
-        if self._trst_run:
-            self._trst_run.stop_event.set()
+        with self._lifecycle_lock:
+            self._shutdown = True
+            cond = self._cond_run
+            trst = self._trst_run
+        if cond:
+            cond.stop_event.set()
+        if trst:
+            trst.stop_event.set()
         in_engine_thread = threading.current_thread() is self._thread
         if self._loop and self._loop.is_running() and not in_engine_thread:
 
@@ -858,7 +955,6 @@ class DostkWsEngine:
                 )
             except Exception:
                 pass
-        self._shutdown = True
         self._signal_wake()
         if self._thread and self._thread.is_alive() and not in_engine_thread:
             self._thread.join(timeout=_SHUTDOWN_WAIT_SEC)
@@ -888,15 +984,28 @@ def format_ws_engine_stability_report() -> str:
     """실시간 WebSocket 엔진 안정화 요약 (이모지 없음)."""
     from trading.report_format import SEP
 
+    eng = _engine
+    logged = bool(eng and eng._logged_in)
+    gen = int(eng._ws_gen) if eng else 0
+    cond_on = bool(eng and eng._cond_run is not None)
+    trst_on = bool(eng and eng._trst_run is not None)
+    resub = int(eng._resub_recoveries) if eng else 0
+    skipped = int(eng._reg_skipped) if eng else 0
+    log_err = int(eng._log_isolation_errors) if eng else 0
+    rpc_cancel = int(eng._rpc_timeout_cancels) if eng else 0
     return "\n".join(
         [
             SEP,
-            "[1] 실시간 WebSocket 엔진 안정화 요약",
-            "* 락/동시성: _ensure_thread·_ping_reply·_run 상태 경합 차단 완료",
-            "- 누수 방지: 로그인 실패 소켓 정리, _rpc_waiters 타임아웃 즉시 제거",
-            "- 장애 격리: 비정상 JSON·콜백 예외 시 _recv_forever 유지 및 NaN/Inf 차단",
-            "- 성능/복구: 지수 백오프(1s~30s, 지터) 적용, 무한 블로킹 timeout 해제",
-            "> 요약: 24시간 실시간 엔진 무응답·메모리누수·CPU 폴링 낭비 해소",
+            "[1] 실시간 웹소켓 엔진 상태",
+            f"* 연결 상태: {'정상' if logged else '대기'} (세대 #{gen} / {'로그인 유지' if logged else '로그인 없음'})",
+            f"* 조건검색 구독: {'활성' if cond_on else '없음'} (재구독 복구 {resub}회)",
+            f"* 트레일링 구독: {'활성' if trst_on else '없음'} (중복 REG 생략 {skipped}회)",
+            f"* 백오프 한도: 최소 {_BACKOFF_MIN_SEC}초 / 최대 {_BACKOFF_CAP_SEC}초",
+            "",
+            "[2] 수신 및 안정성 지표",
+            f"- 로깅 격리 오류: {log_err}건",
+            f"- RPC 타임아웃 취소: {rpc_cancel}건",
+            "> 한쪽 세션 오류 시에도 반대쪽 정상 세션의 수신 루프는 중단되지 않습니다.",
             SEP,
         ]
     )
