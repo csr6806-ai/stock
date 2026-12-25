@@ -734,6 +734,11 @@
     "kis_min_order_amount_krw": 100000,
     "kis_skip_audit_enabled": true
   },
+  "kis_auto_buy": {
+    "max_down_drift_pct": 2.0,
+    "portfolio_missing_policy": "soft_half",
+    "score_pacing_sec": 0.08
+  },
   "condition_strategy": {
     "amount_caps_enabled": true,
     "amount_cap_mode": "strict_min",
