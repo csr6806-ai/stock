@@ -37,6 +37,13 @@ class WeekdaySessionTest(unittest.TestCase):
         with mock.patch("utils.market_hours.get_market_hours", return_value=("09:00", "15:30")):
             self.assertTrue(is_weekday_session(now=noon))
 
+    def test_holiday_closed(self) -> None:
+        from utils.market_hours import is_weekday_session
+
+        christmas = datetime(2026, 12, 25, 12, 0)
+        with mock.patch("utils.market_hours.get_market_hours", return_value=("09:00", "15:30")):
+            self.assertFalse(is_weekday_session(now=christmas))
+
 
 class ResumeSkipTest(unittest.TestCase):
     def test_resume_auto_stops_skips_after_hours(self) -> None:

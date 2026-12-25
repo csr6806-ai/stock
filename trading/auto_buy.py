@@ -1092,8 +1092,14 @@ def evaluate_compound_soften(
 
 
 def market_closed_reason() -> str | None:
-    if datetime.now().weekday() >= 5:
+    from utils.krx_calendar import krx_holiday_name
+
+    now = datetime.now()
+    if now.weekday() >= 5:
         return "주말에는 auto buy 를 실행하지 않습니다."
+    holiday = krx_holiday_name(now)
+    if holiday:
+        return f"휴장일({holiday})에는 자동 매수·자동 매도를 실행하지 않습니다."
     if not is_market_open():
         start, end = get_market_hours()
         return f"장 운영 시간(mkhr {start}~{end})이 아니라 매수를 거부합니다."
@@ -1325,7 +1331,9 @@ def collect_panic(result: AutoBuyResult) -> None:
 
 def prepare_panic_pending(result: AutoBuyResult, limit_ticks: int, source: str) -> None:
     """approve 모드만 승인 대기 주문을 만든다 (review·block 은 어떤 경우에도 None)."""
-    if result.panic_mode != "approve" or not is_market_open():
+    from utils.market_hours import is_trading_session
+
+    if result.panic_mode != "approve" or not is_trading_session():
         return
     orders = orders_from(result.panic_items)
     remaining = result.budget - result.spent

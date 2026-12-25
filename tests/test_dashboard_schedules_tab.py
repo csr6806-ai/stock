@@ -115,6 +115,15 @@ class ScheduleHealthTest(unittest.TestCase):
         weekend = self._eval(now=datetime(2026, 12, 26, 10, 0, tzinfo=KST), slots=["09:15"], job={})
         self.assertEqual(weekend["health"], "weekend_wait")
         self.assertNotEqual(weekend["health"], "missed")
+        holiday = self._eval(
+            now=datetime(2026, 12, 25, 10, 0, tzinfo=KST),
+            slots=["09:15"],
+            job={},
+            trading_day_only=True,
+            heartbeat_at="2026-12-25T09:59:00+09:00",
+        )
+        self.assertEqual(holiday["health"], "weekend_wait")
+        self.assertNotEqual(holiday["health"], "missed")
         self.assertEqual(self._eval(job={"last_status": "error", "today": "2026-12-24", "today_error_count": 1})["health"], "error")
         self.assertEqual(self._eval(heartbeat_at="2026-12-24T09:50:00+09:00")["health"], "stale")
         self.assertEqual(self._eval(job={"today": "2026-12-24", "slots": {}})["health"], "missed")

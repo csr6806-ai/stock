@@ -8,7 +8,7 @@ import time
 from realtime.condition_search_client import run_condition_search_in_thread
 from utils import session
 from utils.jggs_assignments import list_items
-from utils.market_hours import is_market_open
+from utils.market_hours import is_trading_session as is_market_open
 from utils.settings import get_jggs_stex_tp, get_market_hours
 from utils.stock_lookup import format_stock_label
 from utils.stock_placeholder import STOCK_CODE_PLACEHOLDER, apply_stock_code

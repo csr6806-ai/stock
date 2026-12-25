@@ -2,7 +2,7 @@ import threading
 
 from utils.account import get_api_account_number
 from telegram.tel_send import send_message
-from utils.market_hours import is_market_open
+from utils.market_hours import is_trading_session
 
 stop_event = threading.Event()
 _running = False
@@ -56,7 +56,7 @@ def _check_and_execute() -> None:
     if not host or not session.is_logged_in():
         return
 
-    if not is_market_open():
+    if not is_trading_session():
         return
 
     tpr = get_take_profit_rate()

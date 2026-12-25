@@ -1873,6 +1873,7 @@ def evaluate_schedule_health(
     heartbeat_at: str | None,
     grace_min: int = 10,
     heartbeat_stale_sec: int = 180,
+    trading_day_only: bool = False,
 ) -> dict[str, str]:
     """스케줄 한 건의 현재 건강 상태를 판정한다."""
     if now.tzinfo is None:
@@ -1888,6 +1889,16 @@ def evaluate_schedule_health(
             "health_label": _HEALTH_LABELS["weekend_wait"],
             "health_reason": "평일 전용 스케줄이라 주말에는 실행하지 않습니다.",
         }
+    if trading_day_only:
+        from utils.krx_calendar import krx_holiday_name
+
+        holiday = krx_holiday_name(now)
+        if holiday:
+            return {
+                "health": "weekend_wait",
+                "health_label": _HEALTH_LABELS["weekend_wait"],
+                "health_reason": f"휴장일({holiday})이라 자동 매매를 실행하지 않습니다.",
+            }
     last_status = str(job.get("last_status") or "")
     today = now.strftime("%Y-%m-%d")
     today_errors = int(job.get("today_error_count") or 0) if job.get("today") == today else 0
@@ -1928,14 +1939,26 @@ def evaluate_schedule_health(
     return {"health": "ok", "health_label": _HEALTH_LABELS["ok"], "health_reason": "오늘 실행 기록이 있습니다."}
 
 
-def _next_run_at(now: datetime, slots: list[str], *, enabled: bool, weekday_only: bool) -> str:
+def _next_run_at(
+    now: datetime,
+    slots: list[str],
+    *,
+    enabled: bool,
+    weekday_only: bool,
+    trading_day_only: bool = False,
+) -> str:
     if not enabled or not slots:
         return ""
     ordered = sorted(set(slots))
-    for offset in range(0, 8):
+    for offset in range(0, 16):
         day = now.date() + timedelta(days=offset)
         if weekday_only and day.weekday() >= 5:
             continue
+        if trading_day_only:
+            from utils.krx_calendar import is_krx_trading_day
+
+            if not is_krx_trading_day(day):
+                continue
         for slot in ordered:
             due = _slot_dt(day, slot)
             if due is not None and due > now:
@@ -2025,8 +2048,9 @@ def _schedule_catalog(now: datetime) -> list[dict[str, Any]]:
         scheduler="exit",
         enabled=bool(sell.get("enabled", True)),
         weekday_only=True,
+        trading_day_only=True,
         slots=sell_slots,
-        schedule_text=("평일 " + " · ".join(sell_slots)) if sell_slots else "평일 시각 없음",
+        schedule_text=("거래일 " + " · ".join(sell_slots)) if sell_slots else "거래일 시각 없음",
     )
     buy = _auto_buy_schedule_readonly()
     buy_slots = [str(t) for t in (buy.get("schedule") or [])]
@@ -2037,8 +2061,9 @@ def _schedule_catalog(now: datetime) -> list[dict[str, Any]]:
         scheduler="exit",
         enabled=bool(buy.get("enabled", True)),
         weekday_only=True,
+        trading_day_only=True,
         slots=buy_slots,
-        schedule_text=("평일 " + " · ".join(buy_slots)) if buy_slots else "평일 시각 없음",
+        schedule_text=("거래일 " + " · ".join(buy_slots)) if buy_slots else "거래일 시각 없음",
     )
     real_jobs = get_watch_real_jobs()
     real_slots = sorted({str(t) for _a, t, _m in real_jobs})
@@ -2139,8 +2164,9 @@ def _schedule_catalog(now: datetime) -> list[dict[str, Any]]:
         scheduler="exit",
         enabled=True,
         weekday_only=True,
+        trading_day_only=True,
         slots=[market_start],
-        schedule_text=f"평일 장 개시 {market_start}",
+        schedule_text=f"거래일 장 개시 {market_start}",
     )
     add(
         key="resume_monitors",
@@ -2149,8 +2175,9 @@ def _schedule_catalog(now: datetime) -> list[dict[str, Any]]:
         scheduler="exit",
         enabled=True,
         weekday_only=True,
+        trading_day_only=True,
         slots=[market_start],
-        schedule_text=f"평일 장 개시 {market_start}",
+        schedule_text=f"거래일 장 개시 {market_start}",
     )
     return items
 
@@ -2245,6 +2272,7 @@ def _load_schedules_status(*, now: datetime | None = None, use_cache: bool = Tru
         sched_row = hb_map.get(spec["scheduler"])
         if isinstance(sched_row, dict):
             hb = str(sched_row.get("heartbeat_at") or "")
+        trading_day_only = bool(spec.get("trading_day_only"))
         health = evaluate_schedule_health(
             enabled=bool(spec["enabled"]),
             weekday_only=bool(spec["weekday_only"]),
@@ -2254,12 +2282,14 @@ def _load_schedules_status(*, now: datetime | None = None, use_cache: bool = Tru
             heartbeat_at=hb,
             grace_min=cfg["missed_grace_min"],
             heartbeat_stale_sec=cfg["heartbeat_stale_sec"],
+            trading_day_only=trading_day_only,
         )
         next_at = _next_run_at(
             now,
             list(spec["slots"]),
             enabled=bool(spec["enabled"]),
             weekday_only=bool(spec["weekday_only"]),
+            trading_day_only=trading_day_only,
         )
         last_status = str(job.get("last_status") or "")
         items_out.append(
@@ -2283,7 +2313,12 @@ def _load_schedules_status(*, now: datetime | None = None, use_cache: bool = Tru
             }
         )
         slot_map = job.get("slots") if job.get("today") == today and isinstance(job.get("slots"), dict) else {}
-        show_today = bool(spec["enabled"]) and not (spec["weekday_only"] and weekend)
+        holiday_skip = False
+        if spec.get("trading_day_only"):
+            from utils.krx_calendar import is_krx_trading_day
+
+            holiday_skip = not weekend and not is_krx_trading_day(now.date())
+        show_today = bool(spec["enabled"]) and not (spec["weekday_only"] and weekend) and not holiday_skip
         for slot in spec["slots"]:
             due = _slot_dt(now.date(), slot)
             if due is None:
@@ -2292,6 +2327,8 @@ def _load_schedules_status(*, now: datetime | None = None, use_cache: bool = Tru
             if not spec["enabled"]:
                 state = "off"
             elif spec["weekday_only"] and weekend:
+                state = "weekend_wait"
+            elif holiday_skip:
                 state = "weekend_wait"
             elif recorded and recorded.get("status") == "error":
                 state = "error"
