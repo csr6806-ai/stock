@@ -44,6 +44,38 @@ def _rr_from_guard(guard: GuardResult | None) -> float | None:
     return None
 
 
+def kis_auto_buy_settings() -> dict:
+    """kis_auto_buy 기본값 + settings.json. 키 누락은 코드 기본값."""
+    from utils.settings import DEFAULT_FILE, load_json, load_settings
+
+    merged: dict = {
+        "max_down_drift_pct": 2.0,
+        "portfolio_missing_policy": "soft_half",
+        "score_pacing_sec": 0.08,
+    }
+    try:
+        merged.update(load_json(DEFAULT_FILE).get("kis_auto_buy") or {})
+    except Exception:
+        pass
+    try:
+        merged.update(load_settings().get("kis_auto_buy") or {})
+    except Exception:
+        pass
+    return merged
+
+
+def _missing_portfolio_policy(kis_cfg: dict) -> str:
+    extra = kis_auto_buy_settings()
+    raw = str(
+        kis_cfg.get("portfolio_missing_policy")
+        or extra.get("portfolio_missing_policy")
+        or "soft_half"
+    ).strip().lower()
+    if raw not in ("warn_pass", "soft_half", "block"):
+        return "soft_half"
+    return raw
+
+
 def evaluate_kis_buy_gates(
     code: str,
     name: str,
@@ -55,17 +87,38 @@ def evaluate_kis_buy_gates(
     pending: list[tuple[str, int]] | None = None,
     markets: dict | None = None,
     snap: KisGuardSnapshot | None = None,
+    max_qty_cap: int | None = None,
+    qty_fn=None,
 ) -> KisGateOutcome:
     """주문 직전 공통 가드. blocked=True 이면 주문 금지."""
     kis_cfg = get_kis()
     eg = get_entry_guard()
-    soft_scale = max(0.1, min(1.0, float(eg.get("near_miss_scale", 0.5))))
+    try:
+        soft_scale = max(0.1, min(1.0, float(eg.get("near_miss_scale", 0.5))))
+    except (TypeError, ValueError):
+        soft_scale = 0.5
     out = KisGateOutcome(blocked=False, qty=qty, alloc=alloc, scale=1.0)
     pending = list(pending or [])
     markets = markets or {}
 
     if bool(kis_cfg.get("enforce_entry_guard", True)):
-        snap = snap or build_guard_snapshot(code, name=name)
+        try:
+            snap = snap or build_guard_snapshot(code, name=name)
+        except Exception as exc:
+            print(f"[kis_buy_guards] 스냅샷 실패 {code}: {exc}", flush=True)
+            if bool(kis_cfg.get("guard_fail_closed", True)):
+                out.blocked = True
+                out.guard_status = "block"
+                out.guard_detail = "진입 스냅샷 실패"
+                out.qty = 0
+                return out
+            snap = None
+        if snap is None:
+            out.blocked = True
+            out.guard_status = "block"
+            out.guard_detail = "진입 스냅샷 없음"
+            out.qty = 0
+            return out
         if price <= 0:
             price = int(snap.price or 0)
         upper = int(snap.upper or 0)
@@ -105,39 +158,84 @@ def evaluate_kis_buy_gates(
             out.guard_detail = f"근접완화 {labels} ×{out.scale:g}"
             out.guard_status = "soft"
 
-    if bool(kis_cfg.get("enforce_portfolio_risk", True)) and portfolio is not None and alloc > 0:
-        decision = risk_manager().evaluate_buy(
-            portfolio,
-            code,
-            int(alloc * out.scale),
-            markets=markets,
-            pending=pending,
-            name=name,
-            soft=True,
-        )
-        if decision.rejected or decision.action == ACTION_REJECT or decision.allowed <= 0:
-            out.blocked = True
-            out.guard_status = "block"
-            reason = decision.message or "섹터/시황 비중 제한"
-            out.guard_detail = f"{out.guard_detail} / {reason}".strip(" /") if out.guard_detail else reason
-            out.qty = 0
-            return out
-        if decision.allowed < alloc:
-            risk_scale = decision.allowed / alloc if alloc else 1.0
-            out.scale = min(out.scale, max(0.0, risk_scale))
-            note = decision.message or f"비중 축소 → {decision.allowed:,}원"
-            out.guard_detail = f"{out.guard_detail} / {note}".strip(" /") if out.guard_detail else note
+    if bool(kis_cfg.get("enforce_portfolio_risk", True)) and alloc > 0:
+        if portfolio is None:
+            policy = _missing_portfolio_policy(kis_cfg)
+            print(
+                f"[kis_buy_guards] 잔고 스냅샷 없음 · portfolio_missing_policy={policy}",
+                flush=True,
+            )
+            if policy == "block":
+                out.blocked = True
+                out.guard_status = "block"
+                out.guard_detail = "잔고 스냅샷 없음"
+                out.qty = 0
+                return out
+            if policy == "soft_half":
+                out.scale = min(out.scale, 0.5)
+                out.guard_status = "soft"
+                note = "잔고 없음 · 절반 축소"
+                out.guard_detail = (
+                    f"{out.guard_detail} / {note}".strip(" /") if out.guard_detail else note
+                )
+        else:
+            risk_input_alloc = int(alloc * out.scale)
+            try:
+                decision = risk_manager().evaluate_buy(
+                    portfolio,
+                    code,
+                    risk_input_alloc,
+                    markets=markets,
+                    pending=pending,
+                    name=name,
+                    soft=True,
+                )
+            except Exception as exc:
+                print(f"[kis_buy_guards] portfolio risk 실패 {code}: {exc}", flush=True)
+                out.blocked = True
+                out.guard_status = "block"
+                out.guard_detail = "포트폴리오 리스크 조회 실패"
+                out.qty = 0
+                return out
+            if decision.rejected or decision.action == ACTION_REJECT or decision.allowed <= 0:
+                out.blocked = True
+                out.guard_status = "block"
+                reason = decision.message or "섹터/시황 비중 제한"
+                out.guard_detail = (
+                    f"{out.guard_detail} / {reason}".strip(" /") if out.guard_detail else reason
+                )
+                out.qty = 0
+                return out
+            if decision.allowed < risk_input_alloc:
+                risk_scale = decision.allowed / alloc if alloc else 1.0
+                out.scale = min(out.scale, max(0.0, risk_scale))
+                if out.guard_status == "pass":
+                    out.guard_status = "soft"
+                note = decision.message or f"비중 축소 → {decision.allowed:,}원"
+                out.guard_detail = (
+                    f"{out.guard_detail} / {note}".strip(" /") if out.guard_detail else note
+                )
 
     scaled_alloc = max(0, int(alloc * out.scale))
     out.alloc = scaled_alloc
-    if price > 0:
+    if price > 0 and qty_fn is not None:
+        try:
+            out.qty = int(qty_fn(scaled_alloc, price))
+        except Exception as exc:
+            print(f"[kis_buy_guards] qty_fn 실패: {exc}", flush=True)
+            out.qty = scaled_alloc // price
+    elif price > 0:
         out.qty = scaled_alloc // price
     else:
         out.qty = 0
+    if max_qty_cap is not None:
+        out.qty = min(out.qty, max(0, int(max_qty_cap)))
     if out.qty < 1:
         out.blocked = True
         out.guard_status = "block"
-        out.guard_detail = out.guard_detail or f"감액 후 1주 미만 (배정 {scaled_alloc:,}원)"
+        out.guard_detail = out.guard_detail or "수량 0(한도/수수료 반영)"
+        if "수량 0" not in (out.guard_detail or ""):
+            out.guard_detail = f"{out.guard_detail} / 수량 0(한도/수수료 반영)".strip(" /")
     return out
 
 
@@ -154,5 +252,6 @@ def try_markets() -> dict:
         from trading.market_analyzer import get_market_status
 
         return get_market_status("") or {}
-    except Exception:
+    except Exception as exc:
+        print(f"[kis_buy_guards] 시황 조회 실패: {exc}", flush=True)
         return {}

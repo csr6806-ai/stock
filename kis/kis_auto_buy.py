@@ -9,7 +9,12 @@ from datetime import datetime
 
 from kis.kis_account import inquire_balance_all, _int
 from kis.kis_adapter import build_guard_snapshot, load_kis_portfolio
-from kis.kis_buy_guards import evaluate_kis_buy_gates, note_entry_success, try_markets
+from kis.kis_buy_guards import (
+    evaluate_kis_buy_gates,
+    kis_auto_buy_settings,
+    note_entry_success,
+    try_markets,
+)
 from kis.kis_condition import condition_stocks
 from kis.kis_order import inquire_psbl_buy_qty, order_cash_buy
 from kis.kis_quote import inquire_price
@@ -35,6 +40,10 @@ class KisBuyRow:
     rr: float | None = None
     drift_pct: float | None = None
     cap_reason: str = ""
+    ref_price: int = 0
+    live_price: int = 0
+    regime: str = ""
+    soften_reasons: list = field(default_factory=list)
 
     @property
     def label(self) -> str:
@@ -76,6 +85,16 @@ def _stop_pct_for_sizing(gate, snap, fallback: float) -> float:
     return fallback
 
 
+def _regime_label(markets: dict | None) -> str:
+    if not isinstance(markets, dict):
+        return ""
+    for key in ("regime", "regime_label", "market_regime", "label", "status"):
+        val = markets.get(key)
+        if val:
+            return str(val)
+    return ""
+
+
 def _audit_kis_skip(row: KisBuyRow, *, reason: str) -> None:
     """공통 buy_skip_audit.jsonl 기록. 쓰기 실패는 주문을 막지 않는다."""
     try:
@@ -91,21 +110,24 @@ def _write_kis_skip_audit(row: KisBuyRow, *, reason: str) -> None:
             return
         from trading.auto_buy import _SKIP_AUDIT
 
+        ref = int(row.ref_price or row.price or 0)
+        live = int(row.live_price or row.price or 0)
         payload = {
             "date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "code": str(row.code or ""),
             "name": str(row.name or ""),
             "score": float(row.score or 0.0),
-            "price": float(row.price or 0.0),
-            "ref_price": float(row.price or 0.0),
+            "price": float(live or ref),
+            "ref_price": float(ref),
+            "live_price": float(live),
             "reason": str(reason or row.skip or ""),
             "reason_code": str(row.cap_reason or ""),
             "cap_reason": str(row.cap_reason or ""),
             "drift_pct": row.drift_pct,
             "source": "kis_auto_buy",
-            "soften_reasons": [],
+            "soften_reasons": list(row.soften_reasons or []),
             "combined_scale": float(row.scale or 0.0),
-            "regime": "",
+            "regime": str(row.regime or ""),
         }
         target = _SKIP_AUDIT
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -147,8 +169,19 @@ def run_auto_buy(
     if not codes:
         raise KisSessionError("매수 대상 종목 없음")
     items: list[KisTotalItem] = []
+    try:
+        pace = float(kis_auto_buy_settings().get("score_pacing_sec", 0.08))
+    except (TypeError, ValueError):
+        pace = 0.08
+    pace = max(0.0, pace)
     for code in codes[: int(get_kis().get("recmtotal_max", 20))]:
-        scored = score_stock_kis(code)
+        try:
+            scored = score_stock_kis(code)
+        except Exception as exc:
+            print(f"[kis_auto_buy] 채점 실패 {code}: {type(exc).__name__}: {exc}", flush=True)
+            continue
+        if pace:
+            time.sleep(pace)
         if isinstance(scored, KisTotalItem) and scored.total >= min_score:
             items.append(scored)
     items.sort(key=lambda x: x.total, reverse=True)
@@ -181,6 +214,9 @@ def run_auto_buy(
             pr = _int((price_out.get("output") or {}).get("stck_prpr"))
             initial_pr = pr
             row.price = pr
+            row.ref_price = initial_pr
+            row.live_price = pr
+            row.regime = _regime_label(markets)
             if pr < 1:
                 row.skip = "현재가 없음"
                 row.guard_status = "block"
@@ -203,9 +239,21 @@ def run_auto_buy(
                     drift_lim = float(kis_cfg.get("kis_max_order_drift_pct", 1.5))
                 except (TypeError, ValueError):
                     drift_lim = 1.5
+                try:
+                    down_lim = abs(float(kis_auto_buy_settings().get("max_down_drift_pct", 2.0)))
+                except (TypeError, ValueError):
+                    down_lim = 2.0
+                row.live_price = snap_price
                 if row.drift_pct >= drift_lim:
-                    row.skip = f"가격 드리프트 초과 (+{row.drift_pct:.2f}%)"
-                    row.cap_reason = "DRIFT_GUARD"
+                    row.skip = f"상방 추격 드리프트 (+{row.drift_pct:.2f}%)"
+                    row.cap_reason = "DRIFT_UP"
+                    row.qty = 0
+                    _audit_kis_skip(row, reason=row.skip)
+                    rows.append(row)
+                    continue
+                if row.drift_pct <= -down_lim:
+                    row.skip = f"하방 급락 드리프트 ({row.drift_pct:.2f}%)"
+                    row.cap_reason = "DRIFT_DOWN"
                     row.qty = 0
                     _audit_kis_skip(row, reason=row.skip)
                     rows.append(row)
@@ -215,6 +263,7 @@ def run_auto_buy(
 
             if kis_cfg.get("enforce_entry_guard", True) and snap is not None and snap_price > 0:
                 row.price = snap_price
+                row.live_price = snap_price
                 pr = snap_price
 
             if kis_cfg.get("kis_risk_sizing_enabled", True):
@@ -241,8 +290,21 @@ def run_auto_buy(
 
             psbl = inquire_psbl_buy_qty(code)
             qty = max_affordable_qty(alloc, pr)
-            if psbl:
-                qty = min(psbl, qty)
+            if psbl is not None:
+                try:
+                    psbl_n = int(psbl)
+                except (TypeError, ValueError):
+                    psbl_n = 0
+                if psbl_n <= 0:
+                    row.skip = "주문가능수량 0"
+                    row.cap_reason = "PSBL_ZERO"
+                    row.qty = 0
+                    _audit_kis_skip(row, reason=row.skip)
+                    rows.append(row)
+                    continue
+                qty = min(psbl_n, qty)
+            else:
+                psbl_n = None
             try:
                 min_order = max(10_000, int(kis_cfg.get("kis_min_order_amount_krw", 100_000)))
             except (TypeError, ValueError):
@@ -265,14 +327,50 @@ def run_auto_buy(
                 pending=pending,
                 markets=markets,
                 snap=snap if kis_cfg.get("enforce_entry_guard", True) else None,
+                max_qty_cap=psbl_n,
+                qty_fn=max_affordable_qty,
             )
+            if kis_cfg.get("kis_risk_sizing_enabled", True):
+                try:
+                    buy_cfg = get_auto_buy_settings()
+                    fallback = float(buy_cfg.get("risk_sizing_stop_max_pct", 6.0) or 6.0)
+                except (TypeError, ValueError):
+                    fallback = 6.0
+                stop_after = _stop_pct_for_sizing(gate, snap, fallback)
+                stop_before = _stop_pct_for_sizing(None, snap, fallback)
+                if stop_after > stop_before and not gate.blocked:
+                    try:
+                        from trading.exit_policy import calc_risk_capped_alloc
+
+                        capped, _note = calc_risk_capped_alloc(
+                            gate.alloc,
+                            budget,
+                            stop_after,
+                            cfg={"risk_sizing_enabled": True},
+                        )
+                        if int(capped) < int(gate.alloc):
+                            gate.alloc = int(capped)
+                            gate.qty = max_affordable_qty(gate.alloc, pr)
+                            if psbl_n is not None:
+                                gate.qty = min(gate.qty, psbl_n)
+                            if not row.cap_reason:
+                                row.cap_reason = "1R_CAP"
+                    except Exception as exc:
+                        print(f"[WARN] kis 1R gate sizing skipped: {exc}", flush=True)
             row.scale = gate.scale
             row.guard_status = gate.guard_status
             row.guard_detail = gate.guard_detail
             row.rr = gate.rr
+            if gate.guard is not None:
+                row.soften_reasons = [
+                    str(getattr(c, "label", "") or "")
+                    for c in (getattr(gate.guard, "soft_passes", None) or [])
+                    if getattr(c, "label", "")
+                ]
             if gate.blocked:
                 row.skip = f"가드 차단 — {gate.guard_detail}"
-                row.cap_reason = "GUARD_BLOCK"
+                if not row.cap_reason:
+                    row.cap_reason = "GUARD_BLOCK"
                 row.qty = 0
                 _audit_kis_skip(row, reason=row.skip)
                 rows.append(row)
@@ -284,7 +382,8 @@ def run_auto_buy(
                 row.skip = gate.guard_detail or f"최소주문금액 미달 (배정 {alloc:,}원)"
                 if qty < 1 and not gate.guard_detail:
                     row.skip = f"1주 미만 (배정 {alloc:,}원)"
-                row.cap_reason = "MIN_ORDER"
+                if not row.cap_reason:
+                    row.cap_reason = "MIN_ORDER"
                 row.qty = 0
                 _audit_kis_skip(row, reason=row.skip)
                 rows.append(row)
@@ -304,6 +403,9 @@ def run_auto_buy(
             note_entry_success(code, new_entry=not held)
         except KisSessionError as exc:
             row.error = str(exc)[:100]
+        except Exception as exc:
+            row.error = f"{type(exc).__name__}: {str(exc)[:80]}"
+            print(f"[kis_auto_buy] 종목 처리 실패 {code}: {row.error}", flush=True)
         rows.append(row)
         time.sleep(1.1)
     return KisAutoBuyResult(budget, deposit, cond_seq, rows)
@@ -314,7 +416,8 @@ def format_auto_buy_report(result: KisAutoBuyResult) -> str:
     rows = result.rows
     blocked = [r for r in rows if r.guard_status == "block" or (r.skip and "가드" in r.skip)]
     ordered = [r for r in rows if r.ord_no]
-    passed = [r for r in rows if r.ord_no or (not r.skip and not r.error and r.guard_status in ("pass", "soft", ""))]
+    skipped = [r for r in rows if r.skip]
+    errors = [r for r in rows if r.error]
     # 후보 = 채점 후 주문 시도 대상 전체
     n = len(rows)
     k = len([r for r in rows if r.ord_no or (r.guard_status in ("pass", "soft") and not r.skip)])
@@ -324,6 +427,7 @@ def format_auto_buy_report(result: KisAutoBuyResult) -> str:
         "[1] 한투(KIS) 자동매수 및 공통 가드 결과",
         f"* 대상 후보: 총 {n}종목 (통과 {k}종목 / 차단 {m}종목)",
         f"* 예산 {result.budget:,}원 · 예수금 {result.deposit:,}원 · 조건 {result.cond_seq}",
+        f"* 체결: {len(ordered)}건 / 건너뜀: {len(skipped)}건 / 오류: {len(errors)}건",
     ]
     if ordered:
         for r in ordered:

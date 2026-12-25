@@ -104,7 +104,7 @@ class KisAutoBuyParityTest(unittest.TestCase):
             budget=1_000_000,
         )
         first = result.rows[0]
-        self.assertEqual(first.cap_reason, "DRIFT_GUARD")
+        self.assertEqual(first.cap_reason, "DRIFT_UP")
         self.assertEqual(first.qty, 0)
         self.assertIn("드리프트", first.skip)
         self.assertAlmostEqual(first.drift_pct or 0.0, 1.8, places=2)
@@ -121,7 +121,7 @@ class KisAutoBuyParityTest(unittest.TestCase):
             snaps={"AAA": 10060},
         )
         self.assertEqual(up.rows[0].ord_no, "ORD")
-        self.assertNotEqual(up.rows[0].cap_reason, "DRIFT_GUARD")
+        self.assertNotIn(up.rows[0].cap_reason, ("DRIFT_UP", "DRIFT_DOWN", "DRIFT_GUARD"))
         self.assertAlmostEqual(up.rows[0].drift_pct or 0.0, 0.6, places=2)
         self.assertEqual(order_up.call_count, 1)
 
@@ -178,7 +178,7 @@ class KisAutoBuyParityTest(unittest.TestCase):
             snaps={"AAA": 10180, "BBB": 10000},
             audit=_boom,
         )
-        self.assertEqual(result.rows[0].cap_reason, "DRIFT_GUARD")
+        self.assertEqual(result.rows[0].cap_reason, "DRIFT_UP")
         self.assertEqual(result.rows[1].ord_no, "ORD")
         self.assertEqual(order.call_count, 1)
 
