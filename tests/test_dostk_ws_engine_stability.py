@@ -198,11 +198,131 @@ class EngineStabilityTest(unittest.TestCase):
         with mock.patch("realtime.dostk_ws_engine.random.uniform", return_value=0.8):
             self.assertGreaterEqual(self.engine._reconnect_delay(1), 0.5)
         with mock.patch("realtime.dostk_ws_engine.random.uniform", return_value=1.2):
-            self.assertLessEqual(self.engine._reconnect_delay(6), 36.0)
+            self.assertLessEqual(self.engine._reconnect_delay(6), 30.0)
+            self.assertLessEqual(self.engine._reconnect_delay(20), 30.0)
 
         # 로그인 성공 직후 attempt 리셋은 세션 루프가 담당. 지연 계산 자체는 attempt 입력에만 의존.
         with mock.patch("realtime.dostk_ws_engine.random.uniform", return_value=1.0):
             self.assertEqual(self.engine._reconnect_delay(1), 1.0)
+
+    def test_shared_session_error_keeps_login_when_peer_active(self) -> None:
+        loop = self.engine._ensure_thread()
+        cond = mock.Mock()
+        cond.stop_event = threading.Event()
+        self.engine._cond_run = cond
+        self.engine._logged_in = True
+        self.engine._ws = _FakeWS()
+
+        async def _run() -> None:
+            # 트레일링 쪽만 실패해도 조건검색이 살아 있으면 로그인을 내리지 않는다
+            self.engine._trst_run = None
+            await self.engine._close_ws_if_idle()
+
+        asyncio.run_coroutine_threadsafe(_run(), loop).result(timeout=5)
+        self.assertTrue(self.engine._logged_in)
+        self.assertIsNotNone(self.engine._ws)
+
+    def test_ws_gen_change_resends_cnsrlst(self) -> None:
+        sent: list[str] = []
+
+        async def _send(payload):
+            sent.append(str(payload.get("trnm")))
+
+        from realtime.dostk_ws_engine import _CondSearchRun
+
+        started = time.time()
+
+        def _continue() -> bool:
+            return time.time() - started < 1.6
+
+        stop = threading.Event()
+
+        async def _session() -> None:
+            self.engine._ws = _FakeWS()
+            self.engine._logged_in = True
+            self.engine._ws_gen = 1
+            with mock.patch.object(self.engine, "_connect_and_login", mock.AsyncMock()), mock.patch.object(
+                self.engine, "_send_json", side_effect=_send
+            ), mock.patch("utils.session.get_token", return_value="tok"), mock.patch(
+                "utils.session.get_socket_url", return_value="ws://x"
+            ):
+                task = asyncio.create_task(
+                    self.engine._run_cond_search_async(
+                        _CondSearchRun(
+                            cond_seqs=["0"],
+                            stop_event=stop,
+                            on_code=lambda *a: None,
+                            on_snapshot=None,
+                            should_continue=_continue,
+                            stex_tp="A",
+                        )
+                    )
+                )
+                await asyncio.sleep(0.2)
+                self.engine._ws_gen = 2
+                self.engine._signal_wake()
+                await asyncio.sleep(0.8)
+                stop.set()
+                self.engine._signal_wake()
+                await asyncio.wait_for(task, timeout=3)
+
+        loop = self.engine._ensure_thread()
+        asyncio.run_coroutine_threadsafe(_session(), loop).result(timeout=8)
+        self.assertGreaterEqual(sent.count("CNSRLST"), 2)
+
+    def test_inbound_log_error_does_not_drop_quote(self) -> None:
+        seen: list[str] = []
+        run = mock.Mock()
+        run.log_inbound = True
+        run.on_quote = lambda code, price: seen.append(code)
+        self.engine._trst_run = run
+        data = {"trnm": "REAL", "data": [{"item": "005930", "values": {"10": "70000"}}]}
+
+        async def _run() -> None:
+            with mock.patch("realtime.dostk_ws_engine.log_ws_inbound", side_effect=OSError("disk")):
+                await self.engine._handle_inbound(data)
+
+        loop = self.engine._ensure_thread()
+        asyncio.run_coroutine_threadsafe(_run(), loop).result(timeout=5)
+        self.assertEqual(seen, ["005930"])
+
+    def test_reordered_and_duplicate_codes_skip_reg(self) -> None:
+        self.assertEqual(
+            self.engine._normalize_codes(["005930", "000660"]),
+            self.engine._normalize_codes(["000660", "005930"]),
+        )
+        self.assertEqual(self.engine._normalize_codes(["005930", "005930"]), ["005930"])
+
+    def test_request_timeout_cancels_future(self) -> None:
+        future = mock.Mock()
+        future.result.side_effect = TimeoutError("late")
+        with mock.patch.object(self.engine, "_ensure_thread", return_value=mock.Mock()), mock.patch(
+            "realtime.dostk_ws_engine.asyncio.run_coroutine_threadsafe", return_value=future
+        ):
+            with self.assertRaises(TimeoutError):
+                self.engine.request_after_login("ws://x", "tok", {"trnm": "CNSRLST"}, expect_trnm="CNSRLST", timeout=0.01)
+        future.cancel.assert_called()
+
+    def test_real_frame_extracts_rows_once(self) -> None:
+        run = mock.Mock()
+        run.log_inbound = False
+        run.on_quote = lambda *a: None
+        self.engine._trst_run = run
+        data = {"trnm": "REAL", "data": [{"item": "005930", "values": {"10": "70000"}}]}
+        calls = {"n": 0}
+        original = self.engine._payload_rows
+
+        def _count(payload):
+            calls["n"] += 1
+            return original(payload)
+
+        async def _run() -> None:
+            with mock.patch.object(self.engine, "_payload_rows", side_effect=_count):
+                await self.engine._handle_inbound(data)
+
+        loop = self.engine._ensure_thread()
+        asyncio.run_coroutine_threadsafe(_run(), loop).result(timeout=5)
+        self.assertEqual(calls["n"], 1)
 
     def test_stability_report_emoji_free(self) -> None:
         text = format_ws_engine_stability_report()
