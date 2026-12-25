@@ -15,6 +15,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from utils.settings import get_auto_sell_settings, load_settings
 
@@ -184,35 +185,82 @@ def _is_hard_floor_breach(order, live_price: int, cfg: dict | None = None) -> bo
     return ret <= -float(floor_pct)
 
 
+_KST = ZoneInfo("Asia/Seoul")
+
+
+def _legacy_invalidate_pct(cfg: dict) -> float | None:
+    """0 이하·파싱 실패는 대칭 폴백에 쓰지 않는다."""
+    if "defer_invalidate_pct" not in cfg:
+        return None
+    try:
+        legacy = abs(float(cfg.get("defer_invalidate_pct")))
+    except (TypeError, ValueError):
+        return 3.0
+    if legacy <= 0:
+        return None
+    return legacy
+
+
 def _asymmetric_bounds(cfg: dict) -> tuple[float, float]:
     """(up_pct, down_pct). 신규 키 우선 · 없으면 레거시 defer_invalidate_pct 대칭."""
-    legacy = None
+    legacy = _legacy_invalidate_pct(cfg)
+    up_default = legacy if legacy is not None else 2.5
+    down_default = -legacy if legacy is not None else -2.0
     try:
-        if "defer_invalidate_pct" in cfg:
-            legacy = abs(float(cfg.get("defer_invalidate_pct", 3.0)))
-    except (TypeError, ValueError):
-        legacy = 3.0
-    try:
-        up = float(
-            cfg.get(
-                "defer_invalidate_up_pct",
-                cfg.get("defer_up_invalidate_pct", legacy if legacy is not None else 2.5),
-            )
+        raw_up = cfg.get(
+            "defer_invalidate_up_pct",
+            cfg.get("defer_up_invalidate_pct", up_default),
         )
+        up = float(raw_up)
     except (TypeError, ValueError):
         up = 2.5
+    if up <= 0:
+        up = 2.5
     try:
-        down = float(
-            cfg.get(
-                "defer_invalidate_down_pct",
-                cfg.get("defer_down_escalate_pct", -legacy if legacy is not None else -2.0),
-            )
+        raw_down = cfg.get(
+            "defer_invalidate_down_pct",
+            cfg.get("defer_down_escalate_pct", down_default),
         )
+        down = float(raw_down)
     except (TypeError, ValueError):
         down = -2.0
-    if down > 0:
+    if down == 0:
+        down = -2.0
+    elif down > 0:
         down = -abs(down)
-    return max(0.0, up), down
+    return up, down
+
+
+def _to_epoch(raw) -> float | None:
+    """ISO·epoch·datetime → epoch. naive 는 Asia/Seoul 로 해석."""
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        value = float(raw)
+        return value if math.isfinite(value) else None
+    if isinstance(raw, datetime):
+        dt = raw
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_KST)
+        return dt.timestamp()
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    normalized = text.replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError:
+        try:
+            dt = datetime.fromisoformat(text[:19])
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=_KST)
+    return dt.timestamp()
 
 
 def infer_defer_reason(order) -> str:
@@ -267,27 +315,10 @@ def evaluate_deferred_item(
         if soft_exit_escalate_enabled is None
         else bool(soft_exit_escalate_enabled)
     )
+    fresh_down = bool(cfg.get("defer_fresh_down_escalate", True))
     reason = str(reason or "trailing").strip() or "trailing"
 
-    def _to_epoch(raw) -> float | None:
-        if raw is None:
-            return None
-        if isinstance(raw, (int, float)):
-            return float(raw)
-        if isinstance(raw, datetime):
-            return raw.timestamp()
-        text = str(raw).strip()
-        if not text:
-            return None
-        try:
-            return datetime.fromisoformat(text[:19]).timestamp()
-        except ValueError:
-            try:
-                return float(text)
-            except ValueError:
-                return None
-
-    now_epoch = _to_epoch(now_ts) if now_ts is not None else datetime.now().timestamp()
+    now_epoch = _to_epoch(now_ts) if now_ts is not None else datetime.now(_KST).timestamp()
     if now_epoch is None:
         now_epoch = datetime.now().timestamp()
     queued_epoch = _to_epoch(queued_ts)
@@ -361,6 +392,17 @@ def evaluate_deferred_item(
             age_sec,
             drift_pct,
             f"신선도 만료·중간대 drift={drift_pct:+.2f}% → 재진단(fail-safe 손절계 실행)",
+            reason=reason,
+        )
+
+    # Fresh · 소프트 에스컬레이션이 꺼져 있어도 하방 급락은 긴급 상향
+    if fresh_down and drift_pct <= down:
+        return DeferEvalResult(
+            "ESCALATE_SELL",
+            "P0_EMERGENCY",
+            age_sec,
+            drift_pct,
+            f"신선·급락 {drift_pct:+.2f}%≤{down:g}%",
             reason=reason,
         )
 
@@ -442,6 +484,8 @@ _STATUS_TO_ACTION = {
     "escalated_drop": "ESCALATE_SELL",
     "invalidated_rebound": "INVALIDATE_REBOUND",
     "hold_cancel": "HOLD_CANCEL",
+    "rediagnose_dropped": "RECHECK_REQUIRED",
+    "rediagnose_failed": "RECHECK_REQUIRED",
     "recheck": "RECHECK_REQUIRED",
     "recheck_required": "RECHECK_REQUIRED",
     "deferred_expired": "deferred_expired",
@@ -689,6 +733,15 @@ def summarize_defer_outcomes(
         "by_action": by_action,
         "by_reason": by_reason,
         "hints": hints,
+        "executed": int((by_action.get("EXECUTE_SELL") or {}).get("count") or 0),
+        "escalated": int((by_action.get("ESCALATE_SELL") or {}).get("count") or 0),
+        "hold_cancel": int((by_action.get("HOLD_CANCEL") or {}).get("count") or 0),
+        "rediagnose_dropped": sum(
+            1 for row in rows if str(row.get("status") or "") == "rediagnose_dropped"
+        ),
+        "rediagnose_failed": sum(
+            1 for row in rows if str(row.get("status") or "") == "rediagnose_failed"
+        ),
     }
 
 
@@ -887,6 +940,8 @@ def activate_deferred_sells(host: str) -> int:
     snap_orders: list = []
     invalid_notes: list[str] = []
     escalate_notes: list[str] = []
+    pending_outcomes: dict[str, dict] = {}
+    recorded_codes: set[str] = set()
     total_snap = 0
     for item, orders in candidates:
         defer_id = str(item.get("id") or "")
@@ -913,15 +968,33 @@ def activate_deferred_sells(host: str) -> int:
                 reason=reason,
                 cfg=cfg,
             )
-            # 레거시 트랙 보정 (익절 상방 keep 등)
+            # 레거시 트랙 보정: keep(미본절·익절 상방)은 반등 무효화로 덮지 않는다
             action, detail = _classify_defer_drift(p, live, cfg)
-            if ev.action == "ESCALATE_SELL":
-                action, detail = "escalate", ev.detail
+            if ev.action == "ESCALATE_SELL" or action == "escalate":
+                action, detail = "escalate", ev.detail if ev.action == "ESCALATE_SELL" else detail
+            elif action == "keep" and ev.action == "INVALIDATE_REBOUND":
+                pass
             elif ev.action == "INVALIDATE_REBOUND":
                 action, detail = "invalidate", ev.detail
             elif ev.action == "HOLD_CANCEL":
-                action, detail = "invalidate", ev.detail
+                action, detail = "hold_cancel", ev.detail
             signed = ev.drift_pct
+            if action == "hold_cancel":
+                invalid_notes.append(f"{p.code} {detail}")
+                _note_signal(src, [p], f"deferred_hold_cancel · {detail}")
+                record_defer_outcome(
+                    status="hold_cancel",
+                    code=p.code,
+                    name=getattr(p, "name", "") or "",
+                    plan_ref_price=plan_ref,
+                    current_price=live,
+                    priority=ev.priority,
+                    reason=reason,
+                    detail=detail,
+                )
+                recorded_codes.add(p.code)
+                print(f"[deferred_sell] 보류 {p.code}: {detail}", flush=True)
+                continue
             if action == "invalidate":
                 invalid_notes.append(f"{p.code} {detail}")
                 _note_signal(src, [p], f"deferred_invalidated · {detail}")
@@ -935,6 +1008,7 @@ def activate_deferred_sells(host: str) -> int:
                     reason=reason,
                     detail=detail,
                 )
+                recorded_codes.add(p.code)
                 print(f"[deferred_sell] 스킵 {p.code}: {detail}", flush=True)
                 continue
             qty = min(int(p.qty), int(held.qty))
@@ -958,17 +1032,17 @@ def activate_deferred_sells(host: str) -> int:
                     reason=reason,
                     detail=detail,
                 )
+                recorded_codes.add(p.code)
             else:
-                record_defer_outcome(
-                    status="executed",
-                    code=p.code,
-                    name=getattr(p, "name", "") or "",
-                    plan_ref_price=plan_ref,
-                    current_price=live,
-                    priority=ev.priority,
-                    reason=reason,
-                    detail=detail,
-                )
+                # 재진단 확정 전에는 executed 로 남기지 않는다
+                pending_outcomes[p.code] = {
+                    "name": getattr(p, "name", "") or "",
+                    "plan_ref_price": plan_ref,
+                    "current_price": live,
+                    "priority": ev.priority,
+                    "reason": reason,
+                    "detail": detail,
+                }
             snap_orders.append((src, defer_id, p))
 
     # 처리한 후보만 파일에서 제거 · open_guard 대기는 유지
@@ -1004,6 +1078,12 @@ def activate_deferred_sells(host: str) -> int:
             result = auto_sell.run_diagnosis(host, None, codes=codes)
         except AutoSellError as exc:
             _restore_candidates(candidates)
+            _flush_pending_outcomes(
+                pending_outcomes,
+                recorded_codes,
+                status="rediagnose_failed",
+                detail="재진단 실패",
+            )
             print(f"[deferred_sell] 재진단 실패 — 유예 유지: {exc}", flush=True)
             try:
                 send_message(f"유예 매도 재진단 실패(복원 완료): {exc}")
@@ -1012,6 +1092,12 @@ def activate_deferred_sells(host: str) -> int:
             return 0
         except Exception as exc:
             _restore_candidates(candidates)
+            _flush_pending_outcomes(
+                pending_outcomes,
+                recorded_codes,
+                status="rediagnose_failed",
+                detail=f"재진단 예기치 않은 오류 {type(exc).__name__}",
+            )
             print(
                 f"[deferred_sell] 재진단 예기치 않은 오류 — 유예 유지: {type(exc).__name__}: {exc}",
                 flush=True,
@@ -1039,6 +1125,20 @@ def activate_deferred_sells(host: str) -> int:
             invalid_notes.append(f"{code} 재진단 철회")
             src = source_by_code.get(code, "watch_sell")
             _note_signal(src, [_stub(code)], "deferred_invalidated · 재진단 철회")
+        _flush_pending_outcomes(
+            pending_outcomes,
+            recorded_codes,
+            status="rediagnose_dropped",
+            codes=set(dropped),
+            detail="재진단 철회",
+        )
+        _flush_pending_outcomes(
+            pending_outcomes,
+            recorded_codes,
+            status="executed",
+            codes=set(pending_codes),
+            detail="재진단 확정",
+        )
 
         if get_auto_sell_settings().get("urgency_sort", True):
             pending = sort_pending_urgency(pending)
@@ -1062,6 +1162,12 @@ def activate_deferred_sells(host: str) -> int:
         return len(pending)
 
     pending_all = [p for _, _, p in snap_orders]
+    _flush_pending_outcomes(
+        pending_outcomes,
+        recorded_codes,
+        status="executed",
+        detail="유예 활성화 확정",
+    )
     if get_auto_sell_settings().get("urgency_sort", True):
         pending_all = sort_pending_urgency(pending_all)
     clear_pending()
@@ -1079,6 +1185,35 @@ def activate_deferred_sells(host: str) -> int:
         escalate_notes=escalate_notes,
     )
     return len(pending_all)
+
+
+def _flush_pending_outcomes(
+    pending_outcomes: dict[str, dict],
+    recorded_codes: set[str],
+    *,
+    status: str,
+    codes: set[str] | None = None,
+    detail: str = "",
+) -> None:
+    for code, info in pending_outcomes.items():
+        if code in recorded_codes:
+            continue
+        if codes is not None and code not in codes:
+            continue
+        note = str(info.get("detail") or "")
+        if detail:
+            note = f"{note} · {detail}" if note else detail
+        record_defer_outcome(
+            status=status,
+            code=code,
+            name=str(info.get("name") or ""),
+            plan_ref_price=float(info.get("plan_ref_price") or 0),
+            current_price=float(info.get("current_price") or 0),
+            priority=str(info.get("priority") or ""),
+            reason=str(info.get("reason") or ""),
+            detail=note,
+        )
+        recorded_codes.add(code)
 
 
 def _stub(code: str):

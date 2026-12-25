@@ -479,6 +479,7 @@
     "defer_down_escalate_pct": -2.0,
     "defer_invalidate_up_pct": 2.5,
     "defer_invalidate_down_pct": -2.0,
+    "defer_fresh_down_escalate": true,
     "defer_respect_open_guard": true,
     "execute_freshness": true,
     "execute_freshness_sec": 180,
