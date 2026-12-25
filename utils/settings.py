@@ -954,6 +954,7 @@ def get_auto_sell_settings() -> dict:
             else -2.0
         ),
         "defer_respect_open_guard": bool(merged.get("defer_respect_open_guard", True)),
+        "defer_fresh_down_escalate": bool(merged.get("defer_fresh_down_escalate", True)),
         "execute_freshness": bool(merged.get("execute_freshness", True)),
         "execute_freshness_sec": max(0.0, float(merged.get("execute_freshness_sec", 180))),
         "execute_invalidate_pct": max(
