@@ -6,7 +6,7 @@ import requests
 from telegram.tel_send import send_message
 from utils.gdcrs_watchlist import list_items
 from utils.ma import is_golden_cross
-from utils.market_hours import is_market_open
+from utils.market_hours import is_trading_session
 from utils.settings import get_gdcrs_interval, get_market_hours
 
 stop_event = threading.Event()
@@ -54,7 +54,7 @@ def _monitor_once() -> None:
     from api.ka10080 import fetch_minute_closes
     from utils import session
 
-    if not is_market_open():
+    if not is_trading_session():
         return
 
     _reset_daily_state_if_needed()
@@ -186,7 +186,7 @@ def start_golden_cross_monitor() -> str:
     _monitor_thread = threading.Thread(target=_run_monitor, daemon=True)
     _monitor_thread.start()
 
-    market_note = "장 시간 내 분봉 감시 및 자동 매수" if is_market_open() else "장 외 시간 — 장 시작 후 자동 감시"
+    market_note = "장 시간 내 분봉 감시 및 자동 매수" if is_trading_session() else "장 외 시간 — 장 시작 후 자동 감시"
     return (
         "골든크로스 모니터링을 시작했습니다.\n"
         f"감시 종목: {len(items)}개\n"

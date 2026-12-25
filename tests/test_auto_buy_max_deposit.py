@@ -82,7 +82,7 @@ class ScheduleMaxDepositTest(unittest.TestCase):
         from telegram import exit_scheduler as es
 
         with mock.patch.object(es, "_logged_in_host", return_value="http://x"), \
-                mock.patch("utils.market_hours.is_market_open", return_value=True), \
+                mock.patch("utils.market_hours.is_trading_session", return_value=True), \
                 mock.patch.object(es, "get_auto_buy_schedule", return_value={
                     "budget": 0, "cond_seq": "0,1,2,3,4", "news": False,
                 }), \

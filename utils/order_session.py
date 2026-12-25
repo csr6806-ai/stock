@@ -9,7 +9,7 @@
 모의투자 (주문 TR 이 KRX 만 지원 — kt10000 명세 Notes, NXT 프리·애프터마켓 불가)
   08:00~09:00  장 시작 전 (09:00 시가 체결 대기) · 09:00~15:20 정규장 · 15:20~15:30 장 마감 동시호가
   15:40~16:00  KRX 장마감후 시간외 종가 (trde_tp 81, 당일 종가로 체결 — 지정가는 무시)
-그 외 시간·주말은 주문을 보내지 않고 사유를 돌려준다 (공휴일은 판별하지 않음 — 서버 응답에 맡김).
+그 외 시간·주말·거래소 휴장일(공휴일 포함)은 주문을 보내지 않고 사유를 돌려준다.
 """
 
 from __future__ import annotations
@@ -71,9 +71,11 @@ def is_mock() -> bool:
 
 
 def current_session(now: datetime | None = None, *, mock: bool | None = None) -> Session | None:
-    """지금 주문 가능한 세션. 장외·주말이면 None."""
+    """지금 주문 가능한 세션. 장외·주말·휴장일이면 None."""
+    from utils.krx_calendar import is_krx_trading_day
+
     now = now or datetime.now()
-    if now.weekday() >= 5:
+    if not is_krx_trading_day(now):
         return None
     table = _MOCK if (is_mock() if mock is None else mock) else _REAL
     t = now.time()
@@ -84,7 +86,7 @@ def _closed_message(mock: bool) -> str:
     table = _MOCK if mock else _REAL
     hours = " · ".join(f"{s.name} {s.start:%H:%M}~{s.end:%H:%M}" for s in table)
     tail = " (모의투자는 KRX 만 지원 — NXT 프리·애프터마켓은 실전 계좌 전용)" if mock else ""
-    return f"지금은 주문 가능한 시간이 아닙니다.\n주문 가능 시간(평일): {hours}{tail}"
+    return f"지금은 주문 가능한 시간이 아닙니다.\n주문 가능 시간(거래일): {hours}{tail}"
 
 
 def _quote(host: str, stk_cd: str, stex: str) -> tuple[int, int, int]:

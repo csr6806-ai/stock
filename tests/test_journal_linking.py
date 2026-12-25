@@ -133,7 +133,7 @@ class MarketHoursCommonTest(unittest.TestCase):
         from utils import market_hours
 
         for module in (dead_cross, golden_cross, stoploss):
-            self.assertIs(module.is_market_open, market_hours.is_market_open, module.__name__)
+            self.assertIs(module.is_trading_session, market_hours.is_trading_session, module.__name__)
             self.assertFalse(hasattr(module, "_is_market_open"), module.__name__)
 
 

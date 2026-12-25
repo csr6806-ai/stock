@@ -634,12 +634,12 @@ def _sync(host: str, entries: dict[str, StopEntry], holdings: dict[str, Held]) -
 
 def _check_once() -> None:
     global _last_sync
-    from utils.market_hours import is_market_open
+    from utils.market_hours import is_trading_session
     from utils.settings import get_exit_policy
     from utils import session
 
     host = session.get_host_url()
-    if not host or not session.is_logged_in() or not is_market_open():
+    if not host or not session.is_logged_in() or not is_trading_session():
         return
     cfg = get_exit_policy()
     cover_all = bool(cfg.get("cover_all_holdings", True))

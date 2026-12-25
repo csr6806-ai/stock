@@ -3,7 +3,9 @@
   auto_sell.schedule(기본 09:15·10:30·13:30·14:50) : auto sell 진단 자동 실행 → 실전 confirm 이면 y/n 승인, 모의·auto 면 즉시 매도
                                                    event_driven.exit_on_sell_news 면 재료 일정 점검 포함
                                                    (재료 소멸 보유 종목 → 최소 1/3 비중 축소 승인 대기)
-  auto_buy_schedule(기본 09:10~15:00 30분 간격)  : auto buy 최대예수금(budget=0) · cond 0,1,2,3,4 정기 실행 (평일·로그인·장중). 진입 허용 전이면 허용 시각까지 대기
+                                                   주말·공휴일·거래소 휴장일에는 건너뛴다
+  auto_buy_schedule(기본 09:10~15:00 30분 간격)  : auto buy 최대예수금(budget=0) · cond 0,1,2,3,4 정기 실행 (거래일·로그인·장중). 진입 허용 전이면 허용 시각까지 대기
+                                                   주말·공휴일·거래소 휴장일에는 건너뛴다
   recm_perf_time(기본 16:10)                      : recm_log.csv · review/signal_log.csv 의 5·10·20거래일 수익률(ret5/10/20) 채우기
   daily_briefing.time(기본 10:45)                 : AI 시스템 점검 브리핑·오류 시 auto_fix (telegram/daily_reviewer.py)
   watch_real_schedule.accounts                    : 타사 계좌 정기 점검 — mode=eval|anal (account_modes)
@@ -58,10 +60,10 @@ def _logged_in_host() -> str | None:
 
 def _run_sell_diagnosis(hhmm: str) -> None:
     from telegram.commands.sell_cmd import handle_auto_sell
-    from utils.market_hours import is_market_open
+    from utils.market_hours import is_trading_session
 
-    if not _logged_in_host() or not is_market_open():
-        print(f"[exit_scheduler] {hhmm} 정기 매도 진단 건너뜀 (로그인·장 시간 아님)", flush=True)
+    if not _logged_in_host() or not is_trading_session():
+        print(f"[exit_scheduler] {hhmm} 정기 매도 진단 건너뜀 (로그인·장 시간·휴장)", flush=True)
         return "skipped"
     from utils.settings import get_event_driven
 
@@ -99,11 +101,11 @@ def _run_auto_buy(hhmm: str) -> None:
     budget≤0 이면 D+2 추정예수금 전액으로 실행한다.
     """
     from telegram.commands.auto_cmd import handle_auto
-    from utils.market_hours import is_market_open
+    from utils.market_hours import is_trading_session
 
     host = _logged_in_host()
-    if not host or not is_market_open():
-        print(f"[exit_scheduler] {hhmm} 정기 auto buy 건너뜀 (로그인·장 시간 아님)", flush=True)
+    if not host or not is_trading_session():
+        print(f"[exit_scheduler] {hhmm} 정기 auto buy 건너뜀 (로그인·장 시간·휴장)", flush=True)
         return "skipped"
     _wait_until_entry_start(hhmm)
     if _stop_event.is_set():
@@ -279,12 +281,15 @@ def _loop() -> None:
         record_scheduler_heartbeat("exit")
         now = datetime.now()
         weekday = now.weekday() < 5
+        from utils.krx_calendar import is_krx_trading_day
+
+        trading_day = is_krx_trading_day(now)
         today, hhmm = now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
         try:
             sell_cfg = get_auto_sell_settings()
-            schedule = sell_cfg["schedule"] if weekday and sell_cfg.get("enabled", True) else []
+            schedule = sell_cfg["schedule"] if trading_day and sell_cfg.get("enabled", True) else []
             buy_cfg = get_auto_buy_schedule()
-            buy_schedule = buy_cfg["schedule"] if weekday and buy_cfg.get("enabled", True) else []
+            buy_schedule = buy_cfg["schedule"] if trading_day and buy_cfg.get("enabled", True) else []
             perf_time = get_recm_perf_time() if weekday else ""
             real_jobs = get_watch_real_jobs() if weekday else []
             wr_log = get_watch_real_log() if weekday else {}
@@ -344,11 +349,11 @@ def _loop() -> None:
                 ).start()
         # 장 개시 직후: 유예된 watch sell 승인 대기 활성화 (하루 1회)
         try:
-            from utils.market_hours import is_market_open
+            from utils.market_hours import is_trading_session
             from trading.deferred_sell import activate_deferred_sells
 
             defer_key = f"{today} defer-sell"
-            if weekday and is_market_open() and defer_key not in _done:
+            if trading_day and is_trading_session() and defer_key not in _done:
                 _done.add(defer_key)
                 host = _logged_in_host()
                 if host:
@@ -363,10 +368,10 @@ def _loop() -> None:
             print(f"[exit_scheduler] defer sell: {exc}", flush=True)
         # 장 개시 1회: 야간 기동 때 생략한 자동청산·분할매매 감시 재개
         try:
-            from utils.market_hours import is_market_open
+            from utils.market_hours import is_trading_session
 
             resume_key = f"{today} resume-monitors"
-            if weekday and is_market_open() and resume_key not in _done:
+            if trading_day and is_trading_session() and resume_key not in _done:
                 _done.add(resume_key)
 
                 def _resume_monitors() -> None:
@@ -394,12 +399,12 @@ def _loop() -> None:
             print(f"[exit_scheduler] elevate tick: {exc}", flush=True)
         # 장중: 방치된 매수·매도 미체결을 주기적으로 추격
         try:
-            from utils.market_hours import is_market_open
+            from utils.market_hours import is_trading_session
             from trading.buy_followup import reconcile_unfilled_buys
             from trading.sell_followup import reconcile_unfilled_sells
 
             recon_key = f"{today} {hhmm} order-reconcile"
-            if weekday and is_market_open() and recon_key not in _done:
+            if trading_day and is_trading_session() and recon_key not in _done:
                 _done.add(recon_key)
                 host = _logged_in_host()
                 if host:

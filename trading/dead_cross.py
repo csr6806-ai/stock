@@ -6,7 +6,7 @@ import requests
 from utils.account import get_api_account_number
 from telegram.tel_send import send_message
 from utils.ma import is_dead_cross
-from utils.market_hours import is_market_open
+from utils.market_hours import is_trading_session
 from utils.settings import get_gdcrs_interval, get_market_hours
 
 stop_event = threading.Event()
@@ -102,7 +102,7 @@ def _monitor_once() -> None:
     from api.ka10080 import fetch_minute_closes
     from utils import session
 
-    if not is_market_open():
+    if not is_trading_session():
         return
 
     _reset_daily_state_if_needed()
@@ -243,7 +243,7 @@ def start_dead_cross_monitor() -> str:
 
     market_note = (
         "장 시간 내 보유 종목 분봉 감시 및 데드크로스 시 전량 매도"
-        if is_market_open()
+        if is_trading_session()
         else "장 외 시간 — 장 시작 후 자동 감시"
     )
     return (

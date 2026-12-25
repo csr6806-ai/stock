@@ -22,7 +22,7 @@ from utils.account import get_api_account_number
 from realtime.dostk_ws_engine import get_engine
 from telegram.tel_send import send_message
 from utils.formatters import normalize_stk_cd
-from utils.market_hours import is_market_open
+from utils.market_hours import is_trading_session as is_market_open
 from utils.settings import format_rate, get_market_hours, get_trailing_stop, get_trailing_stop_settings
 
 stop_event = threading.Event()
