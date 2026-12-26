@@ -40,9 +40,9 @@ class CostHurdleTest(unittest.TestCase):
     def test_marginal_score_blocked_by_cost(self) -> None:
         # +12 ≥ 기본 10 이지만 비용보정 후 13.3 미달
         holdings = [
-            sr.HeldRow("H1", "보유", sell_score=TRIGGER, held_score=60, sector_excess_pct=0),
+            sr.HeldRow("H1", "보유", sell_score=TRIGGER + 15, held_score=50, sector_excess_pct=0),
         ]
-        buys = [sr.BuyRow("B1", "신규", buy_score=72)]
+        buys = [sr.BuyRow("B1", "신규", buy_score=62)]
         with mock.patch(
             "trading.swap_rebalance._roundtrip_cost_pct", return_value=0.33
         ), mock.patch(
