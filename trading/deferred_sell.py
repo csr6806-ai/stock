@@ -442,6 +442,7 @@ def record_defer_outcome(
     reason: str = "",
     detail: str = "",
     budget_blocked_krw: float = 0,
+    qty: int = 0,
 ) -> None:
     """유예·예산 판정 결과 append (사후 복기용)."""
     plan = float(plan_ref_price or 0)
@@ -461,6 +462,7 @@ def record_defer_outcome(
         "reason": reason,
         "detail": str(detail or "")[:400],
         "budget_blocked_krw": float(budget_blocked_krw or 0),
+        "qty": int(qty or 0),
     }
     try:
         _OUTCOME_PATH.parent.mkdir(parents=True, exist_ok=True)

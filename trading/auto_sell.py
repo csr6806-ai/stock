@@ -91,7 +91,7 @@ class PendingSell:
     urgency_tier: int = 4  # A4 결정론적 티어 (0=최우선)
     escalate: bool = False  # deferred 갭 하락 긴급 상향 → 정렬 최상위
     queued_at: str = ""  # ISO — 유예·진단 시각 (신선도 age_sec)
-    plan_ref_price: int = 0  # 유예 스냅샷 계획가 (0이면 price)
+    plan_ref_price: float = 0.0  # 유예 스냅샷 계획가 (0이면 price)
 
     @property
     def label(self) -> str:
@@ -224,7 +224,7 @@ def apply_sell_pending_budget_detail(
         except (TypeError, ValueError):
             raw_cap = 35.0
         # 0~1 소수면 % 로 환산 (프롬프트 0.35 ↔ 설정 35)
-        cap_pct = raw_cap * 100.0 if 0 < raw_cap <= 1.0 else raw_cap
+        cap_pct = raw_cap * 100.0 if 0 < raw_cap < 1.0 else raw_cap
     cap = max(0.0, float(cap_pct))
     try:
         exempt_max = int(cfg.get("sell_budget_exempt_max_tier", 0))
@@ -294,6 +294,23 @@ def apply_sell_pending_budget_detail(
                 slices.append(
                     SellBudgetSlice(p.code, p.name, int(p.qty), slice_qty, int(p.qty) - slice_qty)
                 )
+                try:
+                    from trading.deferred_sell import record_defer_outcome
+
+                    record_defer_outcome(
+                        status="budget_deferred",
+                        code=def_p.code,
+                        name=def_p.name or "",
+                        plan_ref_price=int(getattr(def_p, "plan_ref_price", 0) or def_p.price or 0),
+                        current_price=int(def_p.price or 0),
+                        priority="P2_REBALANCE" if def_p.kind == KIND_REBALANCE else "P1_NORMAL",
+                        reason=def_p.sell_type or "",
+                        detail=f"부분 분할 이연 {def_p.qty}주 · 매도 상한 {cap:g}%",
+                        budget_blocked_krw=float(def_p.qty) * float(def_p.price or 0),
+                        qty=int(def_p.qty),
+                    )
+                except Exception:
+                    pass
                 print(
                     f"[auto_sell] budget slice {p.code} {p.qty}->{slice_qty}주 "
                     f"used={used:.1f}/{cap:g}%",
@@ -345,7 +362,7 @@ def format_sell_budget_gate_report(detail: SellBudgetGateResult) -> str:
             )
     else:
         lines.append("- 잔여 예산 분할 매도: 없음")
-    if detail.deferred and not detail.slices:
+    if detail.deferred:
         codes = ", ".join(f"{p.name or p.code}" for p in detail.deferred[:6])
         more = f" 외 {len(detail.deferred) - 6}건" if len(detail.deferred) > 6 else ""
         lines.append(f"* 전량 이연: {len(detail.deferred)}건 ({codes}{more})")
@@ -438,6 +455,7 @@ class SellExecution:
         return max(self.held_qty - self.qty, 0)
     fill_qty: int = 0
     fill_amount: int = 0
+    pnl_recorded: bool = False
 
     @property
     def ok(self) -> bool:
@@ -629,11 +647,13 @@ def run_diagnosis(
             result.satisfied.add(h.code)
             continue
         reduce_tag = "재료 소멸 비중 축소" if opp.event_exit and opp.top_score < WATCH else "비중 축소"
-        result.pending.append(PendingSell(
+        pending_sell = PendingSell(
             h.code, opp.name, plan.qty, h.avg_price, opp.price, opp.top_score,
             opp.sell_type if thirds >= 3 else f"{reduce_tag} {plan.step_to}/{MAX_STEP}", thirds, h.qty,
             plan.step_from, plan.step_to, plan.base_qty,
-        ))
+        )
+        pending_sell.plan_ref_price = float(h.price or opp.price or 0)
+        result.pending.append(pending_sell)
     if code is None and codes is None:  # 계좌 전체 진단일 때만 현금 비중 리밸런싱
         _add_rebalance(host, result, holdings)
     from trading.signal_log import record_sell_decisions
@@ -712,11 +732,13 @@ def _add_rebalance(host: str, result: DiagnosisResult, holdings: list[Holding]) 
         if state and state.has_pending(SIDE_SELL):
             continue
         step = state.sell_step if state else 0
-        result.pending.append(PendingSell(
+        reb = PendingSell(
             s.code, s.name, s.qty, h.avg_price, s.price, 0, s.reason, 1, h.qty,
             step, MAX_STEP if s.qty >= h.qty else step, (state.sell_base_qty if state else 0) or h.qty,
             kind=KIND_REBALANCE,
-        ))
+        )
+        reb.plan_ref_price = float(h.price or s.price or 0)
+        result.pending.append(reb)
 
 
 def _market_context(markets: dict[str, MarketStatus]) -> str:
@@ -765,9 +787,8 @@ def pending_snapshot() -> list[PendingSell]:
 
 
 def _send_sell(host: str, ex: SellExecution) -> None:
-    from trading.safety_guard import record_trade_result
     from trading.trade_log import register_order
-    from utils.sell_cooldown import record_loss_sell, record_sell
+    from utils.sell_cooldown import record_sell
     from utils.trade_strategy import strategy_scope
 
     code = ex.order.code
@@ -776,7 +797,10 @@ def _send_sell(host: str, ex: SellExecution) -> None:
     try:
         with strategy_scope(STRATEGY_TAG):
             result = fn_kt10001(host, code, ex.qty, fill_priority=True)
-        if result.get("return_code") not in (0, "0", None):
+        rc = result.get("return_code") if isinstance(result, dict) else None
+        if rc is None or str(rc).strip() == "":
+            ex.error = "매도 실패: return_code 누락(비정상 응답)"
+        elif str(rc).strip() != "0":
             ex.error = f"매도 실패: {result.get('return_msg', '알 수 없는 오류')}"
         else:
             ex.ord_no = str(result.get("ord_no") or "-")
@@ -816,10 +840,6 @@ def _send_sell(host: str, ex: SellExecution) -> None:
         held_before=ex.held_qty, base_qty=o.base_qty, full=not ex.remaining,
     )
     record_sell(code)
-    if o.avg_price and o.price < o.avg_price:
-        record_loss_sell(code)
-    if o.avg_price:
-        record_trade_result(code, loss=o.price < o.avg_price)
 
 
 async def _send_all(
@@ -850,6 +870,29 @@ def _update_fills(host: str, execs: list[SellExecution]) -> None:
         mine = [r for r in rows if str(r.get("ord_no", "")).lstrip("0") == target]
         ex.fill_qty = sum(abs_int(r.get("cntr_qty")) for r in mine)
         ex.fill_amount = sum(abs_int(r.get("cntr_qty")) * abs_int(r.get("cntr_pric")) for r in mine)
+        if ex.fill_price > 0:
+            _record_sell_pnl(ex)
+
+
+def _record_sell_pnl(ex: SellExecution) -> None:
+    """실체결가 우선으로 손익·연패를 1회 기록. 체결가 없으면 진단가로 폴백."""
+    if ex.pnl_recorded or not ex.ok:
+        return
+    from trading.safety_guard import record_trade_result
+    from utils.sell_cooldown import record_loss_sell
+
+    o = ex.order
+    if not o.avg_price:
+        ex.pnl_recorded = True
+        return
+    px = ex.fill_price if ex.fill_price > 0 else float(o.price or 0)
+    if px <= 0:
+        return
+    loss = px < o.avg_price
+    if loss:
+        record_loss_sell(o.code)
+    record_trade_result(o.code, loss=loss)
+    ex.pnl_recorded = True
 
 
 def _is_profit_pending(p: PendingSell) -> bool:
@@ -866,7 +909,7 @@ def freshness_invalidate(
     invalidate_pct: float,
 ) -> str:
     """A11: 진단가 대비 무효 사유(빈 문자열=유효). 손절계=반등, 익절계=되돌림."""
-    snap = int(order.price or 0)
+    snap = int(getattr(order, "plan_ref_price", 0) or order.price or 0)
     live = int(live_price or 0)
     if invalidate_pct <= 0 or snap <= 0 or live <= 0:
         return ""
@@ -971,6 +1014,8 @@ def execute_pending(
     if closed:
         raise AutoSellError(f"{closed} 대기 매도를 취소했습니다.")
     orders, fresh_notes = filter_pending_freshness(host, orders)
+    if any(bool(getattr(o, "escalate", False)) for o in orders):
+        orders = sort_pending_urgency(orders)
     if fresh_notes:
         try:
             from telegram.tel_send import send_message
@@ -999,4 +1044,7 @@ def execute_pending(
             break
         time.sleep(FILL_CHECK_SEC)
         _update_fills(host, execs)
+    for ex in execs:
+        if ex.ok and not ex.pnl_recorded:
+            _record_sell_pnl(ex)
     return execs
