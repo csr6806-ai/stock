@@ -99,6 +99,7 @@ class ChaseCapTest(unittest.TestCase):
         ):
             r = bf._check_chase_and_spread_guard("h", job, 10000.0, 10050, _GUARDS, cur=10050)
         self.assertTrue(r.ok)
+        self.assertFalse(r.allow_market)
 
 
 class RunJobChaseAbortTest(unittest.TestCase):

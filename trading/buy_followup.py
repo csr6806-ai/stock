@@ -21,6 +21,7 @@ from utils.settings import get_buy_followup_guards, get_buy_time_settings
 _OUTCOME_PATH = Path(__file__).resolve().parent.parent / "logs" / "review" / "buy_followup_outcomes.jsonl"
 _tracked_lock = threading.Lock()
 _tracked_ord: set[str] = set()
+_outcomes_lock = threading.Lock()
 # 종목별 마지막 유효 호가·VWAP. VI 상태는 캐시하지 않는다.
 _LAST_MARKET_SNAPSHOT: dict[str, tuple[float, dict]] = {}
 _snapshot_lock = threading.Lock()
@@ -274,7 +275,7 @@ def _effective_followup_limits(
         rr = base_rr + rr_bonus
         spread = min(base_spread, bear_spread) if base_spread > 0 else bear_spread
         if bucket == "PANIC":
-            chase = floor
+            chase = min(base_chase, floor)
             if bool(cfg.get("followup_panic_block_market", True)):
                 allow_market = False
     return _FollowupLimits(
@@ -450,7 +451,7 @@ def evaluate_followup_action(
                 spread_ticks=spread_ticks,
                 vwap_prem_pct=vwap_prem,
             )
-    elif vwap_optional and quote_ok and vi_hard_blocked is not None:
+    elif vwap_optional and quote_ok and ((not bool(cfg.get("followup_check_vi", True))) or vi_hard_blocked is not None):
         print(
             f"[WARN] followup VWAP 일시 누락 — VWAP 검사만 생략 "
             f"(호가·VI 유효, chase={chase_pct:+.2f}%)",
@@ -646,9 +647,10 @@ def record_buy_followup_outcome(
             if direction == "down":
                 _session_stats.pullback_filled += 1
     try:
-        _OUTCOME_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with _OUTCOME_PATH.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        with _outcomes_lock:
+            _OUTCOME_PATH.parent.mkdir(parents=True, exist_ok=True)
+            with _OUTCOME_PATH.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
     except OSError as exc:
         print(f"[buy_followup] outcome log: {exc}", flush=True)
 
@@ -719,16 +721,21 @@ def _holding_qty(host: str, stk_cd: str) -> int:
     return 0
 
 
-def _fetch_oso(host: str, *, buys_only: bool = False) -> list[dict]:
+def _fetch_oso(host: str, *, buys_only: bool = False) -> list[dict] | None:
     from api.ka10075 import fn_ka10075
 
     try:
         result = fn_ka10075(host, trde_tp="2" if buys_only else "0")
     except Exception:
-        return []
+        return None
+    if not isinstance(result, dict):
+        return None
     if result.get("return_code") not in (0, "0", None):
-        return []
-    return [r for r in (result.get("oso") or []) if isinstance(r, dict)]
+        return None
+    rows = result.get("oso") or []
+    if not isinstance(rows, list):
+        return None
+    return [r for r in rows if isinstance(r, dict)]
 
 
 def _is_buy_side(row: dict) -> bool:
@@ -759,19 +766,23 @@ def _find_oso_row(rows: list[dict], ord_no: str, stk_cd: str) -> dict | None:
 
 
 def snapshot_before_buy(host: str, stk_cd: str) -> tuple[int, frozenset[str]]:
-    return _holding_qty(host, stk_cd), _oso_keys(_fetch_oso(host))
+    oso = _fetch_oso(host)
+    return _holding_qty(host, stk_cd), _oso_keys(oso or [])
 
 
 def _is_still_pending(
     host: str,
     job: BuyFollowupJob,
-) -> tuple[bool, int, dict | None]:
+) -> tuple[bool | None, int, dict | None]:
     """
     미체결 여부.
 
     Returns: (pending, remain_qty, oso_row)
+    pending 이 None 이면 조회 오류(재시도). 체결 완료로 보지 않는다.
     """
     oso = _fetch_oso(host)
+    if oso is None:
+        return None, 0, None
     row = _find_oso_row(oso, job.ord_no, job.stk_cd)
     qty_now = _holding_qty(host, job.stk_cd)
     filled_by_qty = qty_now >= job.qty_before + job.ord_qty
@@ -1007,8 +1018,16 @@ def _check_chase_and_spread_guard(
         spread_ticks = _live_spread_ticks(host, job.stk_cd)
         if spread_ticks is None:
             print(
-                f"[time] 호가 스프레드 확인 불가({job.stk_cd}) — fail-open",
+                f"[time] 호가 스프레드 확인 불가({job.stk_cd}) — 지정가 캡으로 강등",
                 flush=True,
+            )
+            return ChaseGuardResult(
+                ok=True,
+                reason="호가 조회 실패 — 지정가 캡 주문",
+                allow_market=False,
+                spread_ticks=None,
+                drift_pct=drift_pct,
+                cur=price_now,
             )
         elif spread_ticks > max_spread:
             return ChaseGuardResult(
@@ -1222,6 +1241,7 @@ def _apply_followup_decision(
     guards: dict,
     label: str,
     cur: int = 0,
+    regime: str | None = None,
 ) -> tuple[str, FollowupEvalResult | None]:
     """evaluate_followup_action 결과를 실행.
 
@@ -1248,7 +1268,7 @@ def _apply_followup_decision(
         vi_hard_blocked=mkt.get("vi_hard_blocked"),
         cfg=guards,
         entry_score=float(job.entry_score) if job.entry_score else None,
-        regime=_followup_regime(job.host, job.stk_cd),
+        regime=regime if regime is not None else _followup_regime(job.host, job.stk_cd),
     )
     blocked_notional = max(0.0, (float(proposed_price) - orig) * float(remain))
     if ev.action == "AMEND_PRICE":
@@ -1287,7 +1307,7 @@ def _apply_followup_decision(
                 vi_hard_blocked=mkt.get("vi_hard_blocked"),
                 cfg=guards,
                 entry_score=float(job.entry_score) if job.entry_score else None,
-                regime=_followup_regime(job.host, job.stk_cd),
+                regime=regime if regime is not None else _followup_regime(job.host, job.stk_cd),
             )
             if not str(rest_ev.action).startswith("CANCEL_"):
                 print(
@@ -1333,7 +1353,45 @@ def _apply_followup_decision(
     return "cancel", ev
 
 
+def _track_key(ord_no: str, stk_cd: str) -> str:
+    return f"{_norm_ord(ord_no)}:{_norm_stk(stk_cd)}"
+
+
+def _retarget_tracked(job: BuyFollowupJob, new_no: str) -> None:
+    old = _track_key(job.ord_no, job.stk_cd)
+    new = _track_key(new_no, job.stk_cd)
+    with _tracked_lock:
+        _tracked_ord.discard(old)
+        if new_no and new_no != "-":
+            _tracked_ord.add(new)
+
+
+def _cancel_before_reorder(job: BuyFollowupJob, row: dict | None, label: str) -> bool:
+    if _cancel(job.host, job.ord_no, job.stk_cd, row):
+        return True
+    record_buy_followup_outcome(
+        status="cancelled_failed",
+        code=job.stk_cd,
+        name=job.stk_nm,
+        action="CANCEL_FAILED",
+        orig_price=float(job.orig_order_price or 0),
+        detail=f"cancel_failed #{job.ord_no}",
+    )
+    _notify(f"{label} 취소 실패 — 이중매수 방지를 위해 재주문 중단 #{job.ord_no}")
+    _is_still_pending(job.host, job)
+    return False
+
+
 def _run_job(job: BuyFollowupJob) -> None:
+    try:
+        _run_job_body(job)
+    finally:
+        key = _track_key(job.ord_no, job.stk_cd)
+        with _tracked_lock:
+            _tracked_ord.discard(key)
+
+
+def _run_job_body(job: BuyFollowupJob) -> None:
     from utils.order_session import current_session
 
     sec, mode = get_buy_time_settings()
@@ -1377,6 +1435,8 @@ def _run_job(job: BuyFollowupJob) -> None:
             _cancel(job.host, job.ord_no, job.stk_cd, row)
         return
 
+    oso_errors = 0
+
     steps = 0
     while steps < max_steps:
         time.sleep(sec)
@@ -1402,6 +1462,14 @@ def _run_job(job: BuyFollowupJob) -> None:
         }
 
         pending, remain, row = _is_still_pending(job.host, job)
+        if pending is None:
+            oso_errors += 1
+            print(f"[time] {label} 미체결 조회 오류(재시도) {oso_errors}/3", flush=True)
+            if oso_errors >= 3:
+                _notify(f"{label} 미체결 조회 오류 3회 — 감시를 종료합니다 (주문은 유지)")
+                return
+            continue
+        oso_errors = 0
         if not pending:
             record_buy_followup_outcome(
                 status="filled",
@@ -1508,6 +1576,7 @@ def _run_job(job: BuyFollowupJob) -> None:
                     guards=guards,
                     label=label,
                     cur=cur,
+                    regime=regime,
                 )
                 if decision == "hold":
                     continue
@@ -1529,13 +1598,23 @@ def _run_job(job: BuyFollowupJob) -> None:
                         guards=guards,
                     )
                     return
-                _cancel(job.host, job.ord_no, job.stk_cd, row)
-                new_no = _place_market(
-                    job.host, job.stk_cd, remain, strategy=job.strategy,
-                )
+                if not _cancel_before_reorder(job, row, label):
+                    return
+                if not guard.allow_market:
+                    lim = int(cur)
+                    if cap is not None:
+                        lim = _clamp_to_max_chase(lim, cap)
+                    new_no = _place_limit(
+                        job.host, job.stk_cd, remain, lim, strategy=job.strategy,
+                    )
+                else:
+                    new_no = _place_market(
+                        job.host, job.stk_cd, remain, strategy=job.strategy,
+                    )
                 if not new_no:
                     _lost_order(label, job.ord_no)
                     return
+                _retarget_tracked(job, new_no)
                 with _stats_lock:
                     _session_stats.note_amend(
                         ev.chase_pct if ev else None,
@@ -1595,6 +1674,7 @@ def _run_job(job: BuyFollowupJob) -> None:
                 guards=guards,
                 label=label,
                 cur=cur or 0,
+                regime=regime,
             )
             if decision == "hold":
                 continue
@@ -1619,8 +1699,9 @@ def _run_job(job: BuyFollowupJob) -> None:
                         guards=guards,
                     )
                     return
-                _cancel(job.host, job.ord_no, job.stk_cd, row)
-                if not bool(guards.get("allow_market_fallback", True)):
+                if not _cancel_before_reorder(job, row, label):
+                    return
+                if (not bool(guards.get("allow_market_fallback", True))) or (not guard.allow_market):
                     lim = next_price
                     if cap is not None:
                         lim = _clamp_to_max_chase(lim, cap)
@@ -1646,6 +1727,7 @@ def _run_job(job: BuyFollowupJob) -> None:
                         proposed_price=float(lim),
                         detail=f"지정가 재주문 #{new_no} (시장가 비활성)",
                     )
+                    _retarget_tracked(job, new_no)
                     job.ord_no = new_no
                     job.ord_uv = lim
                     job.ord_qty = remain
@@ -1659,6 +1741,7 @@ def _run_job(job: BuyFollowupJob) -> None:
                 if not new_no:
                     _lost_order(label, job.ord_no)
                     return
+                _retarget_tracked(job, new_no)
                 with _stats_lock:
                     _session_stats.note_amend(
                         ev.chase_pct if ev else None,
@@ -1683,7 +1766,8 @@ def _run_job(job: BuyFollowupJob) -> None:
                 )
                 continue
 
-            _cancel(job.host, job.ord_no, job.stk_cd, row)
+            if not _cancel_before_reorder(job, row, label):
+                return
             new_no = _place_limit(
                 job.host,
                 job.stk_cd,
@@ -1694,6 +1778,7 @@ def _run_job(job: BuyFollowupJob) -> None:
             if not new_no:
                 _lost_order(label, job.ord_no)
                 return
+            _retarget_tracked(job, new_no)
             with _stats_lock:
                 _session_stats.note_amend(
                     ev.chase_pct if ev else None,
@@ -1772,8 +1857,13 @@ def reconcile_unfilled_buys(host: str) -> int:
     started = 0
     now = time.time()
     rows = _fetch_oso(host, buys_only=True)
+    if rows is None:
+        return 0
     if not rows:
-        rows = [r for r in _fetch_oso(host) if _is_buy_side(r)]
+        fallback = _fetch_oso(host)
+        if fallback is None:
+            return 0
+        rows = [r for r in fallback if _is_buy_side(r)]
     else:
         # 매도 혼입 방어
         filtered = [r for r in rows if _is_buy_side(r) or "매도" not in str(r.get("io_tp_nm") or "")]
