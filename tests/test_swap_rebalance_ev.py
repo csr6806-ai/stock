@@ -73,14 +73,14 @@ class RegimeHurdleTest(unittest.TestCase):
 class NetGainAndGuardTest(unittest.TestCase):
     def test_optimize_picks_higher_total_net_gain(self) -> None:
         holdings = [
-            sr.HeldRow("A", "A", sell_score=90, held_score=78),
-            sr.HeldRow("B", "B", sell_score=80, held_score=72),
+            sr.HeldRow("A", "A", sell_score=90, held_score=50),
+            sr.HeldRow("B", "B", sell_score=86, held_score=40),
         ]
         # 그리디는 매도점수 높은 A가 X를 가져 순점수차 12만 남긴다.
         # 순점수차 최적화는 B-X(18)를 먼저 고른다. Y는 양쪽 모두 허들 미달.
         buys = [sr.BuyRow("X", "X", buy_score=90), sr.BuyRow("Y", "Y", buy_score=80)]
         cfg = dict(_CFG)
-        cfg["rebalance_max_swaps_per_run"] = 0
+        cfg["rebalance_max_swaps_per_run"] = 1
         with _patch_cost(0.0):
             plan = sr.propose_rebalance_swaps(holdings, buys, cfg=cfg)
             greedy_cfg = dict(cfg)
@@ -107,7 +107,7 @@ class NetGainAndGuardTest(unittest.TestCase):
         self.assertEqual(plan.pairs, [])
 
         triggered = sr.HeldRow(
-            "H1", "스윙주", sell_score=TRIGGER, held_score=55, held_bdays=1, strategy_key="스윙"
+            "H1", "스윙주", sell_score=TRIGGER + 15, held_score=55, held_bdays=1, strategy_key="스윙"
         )
         allowed, _ = sr._protect_reason(
             triggered, thr=TRIGGER, min_excess=2.0, protect_score=60, cfg=dict(_CFG)
