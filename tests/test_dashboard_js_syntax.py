@@ -495,6 +495,9 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             "exit_details",
             "next_action",
             "청산 결과 · 다음 행동",
+            "보유기간 매도 점검",
+            "reviewHoldSec",
+            "renderHoldChecks",
             "Shift+C",
         ):
             self.assertIn(needle, html, needle)

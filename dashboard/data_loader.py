@@ -1095,7 +1095,347 @@ def _fmt_trip_ts(value: Any) -> str:
     return str(value or "")[:16]
 
 
-def _trip_exit_detail(trip: Any) -> dict[str, Any]:
+_HOLD_STRATEGY_LABEL = {"단타": "단타(단기)", "역매공파": "역매공파", "스윙": "스윙"}
+_HOLD_RULE_TEXT = {
+    "단타": "당일 15:10까지 청산, 못 팔면 다음 거래일 강제 청산",
+    "역매공파": "최대 5영업일 또는 달력 7일",
+    "스윙": "최대 10영업일 또는 달력 14일",
+}
+_HOLD_EXIT_MARKERS = ("보유 기한", "만기 청산", "당일 청산", "강제 청산", "hold_expiry")
+_HOLD_VERDICT_LABEL = {
+    "within": "기한 안에 매도",
+    "deadline": "기한 만기일에 매도",
+    "expiry": "보유 기한 만기로 매도",
+    "overdue": "기한이 지난 뒤 매도",
+    "open_overdue": "기한이 지났는데 아직 보유",
+    "unknown": "전략 기록 없음",
+}
+
+
+def _dashboard_now() -> datetime:
+    return datetime.now(_KST)
+
+
+def _trip_local_dt(value: Any) -> datetime | None:
+    if not isinstance(value, datetime):
+        return None
+    if value.tzinfo is None:
+        return value
+    try:
+        return value.astimezone(_KST).replace(tzinfo=None)
+    except Exception:
+        return value.replace(tzinfo=None)
+
+
+def _known_hold_strategy(raw: Any) -> str:
+    key = str(raw or "").strip()
+    return key if key in _HOLD_STRATEGY_LABEL else ""
+
+
+def _strategy_from_hold_text(*parts: Any) -> str:
+    blob = " ".join(str(part or "") for part in parts)
+    if not blob.strip():
+        return ""
+    try:
+        from trading.condition_strategy import DEFAULT_STRATEGY_KEY, match_strategy_key
+
+        key = match_strategy_key(blob)
+        if key and key != DEFAULT_STRATEGY_KEY:
+            return _known_hold_strategy(key)
+    except Exception:
+        pass
+    for key in ("역매공파", "스윙", "단타"):
+        if key in blob:
+            return key
+    if "단기" in blob:
+        return "단타"
+    return ""
+
+
+def _meta_for_code(code: str, meta_map: dict) -> dict:
+    from utils.formatters import normalize_stk_cd
+
+    norm = normalize_stk_cd(code)
+    if not isinstance(meta_map, dict):
+        return {}
+    for key in (norm, str(code or ""), f"A{norm}" if norm else ""):
+        row = meta_map.get(key) if key else None
+        if isinstance(row, dict):
+            return row
+    return {}
+
+
+def _journal_buy_text(code: str, name: str, entry_dt: datetime | None, journal: list) -> str:
+    from utils.formatters import normalize_stk_cd
+
+    norm = normalize_stk_cd(code) if code else ""
+    best = ""
+    best_gap = None
+    for row in journal or []:
+        if not isinstance(row, dict):
+            continue
+        side = str(row.get("구분") or "").strip().lower()
+        if side not in ("buy", "매수"):
+            continue
+        row_code = normalize_stk_cd(row.get("코드") or "")
+        row_name = str(row.get("종목명") or "").strip()
+        if norm and row_code and row_code != norm:
+            continue
+        if not norm and name and row_name != name:
+            continue
+        if norm and not row_code and name and row_name != name:
+            continue
+        stamp = str(row.get("일시") or "")
+        gap = 0.0
+        if entry_dt is not None and stamp:
+            try:
+                when = datetime.strptime(stamp[:19], "%Y-%m-%d %H:%M:%S")
+                gap = abs((when - entry_dt).total_seconds())
+                if gap > 3 * 86400:
+                    continue
+            except ValueError:
+                gap = 0.0
+        text = " ".join(
+            str(row.get(key) or "") for key in ("사유", "전략", "종목명")
+        )
+        if best_gap is None or gap < best_gap:
+            best = text
+            best_gap = gap
+    return best
+
+
+def _hold_deadline_day(strategy: str, bought: date) -> date | None:
+    """규칙이 처음 매도를 요구하는 날. 단타는 다음 거래일까지 만기일로 본다."""
+    from trading.condition_strategy import count_business_days, evaluate_hold_expiry
+
+    if strategy == "단타":
+        day = bought + timedelta(days=1)
+        for _ in range(10):
+            if count_business_days(bought, day) >= 1:
+                return day
+            day += timedelta(days=1)
+        return None
+    meta = {"strategy_key": strategy, "bought_date": bought.isoformat()}
+    for offset in range(0, 32):
+        day = bought + timedelta(days=offset)
+        due_morning = evaluate_hold_expiry(meta, day, "10:00")[0]
+        due_close = evaluate_hold_expiry(meta, day, "15:10")[0]
+        if due_morning or due_close:
+            return day
+    return None
+
+
+def _hold_check_for_trip(
+    trip: Any,
+    *,
+    meta_map: dict | None = None,
+    journal: list | None = None,
+) -> dict[str, Any]:
+    """청산 1건이 단타·역매공파·스윙 보유 기한 안에 팔렸는지 판정. 종목코드는 넣지 않는다."""
+    from trading.condition_strategy import count_business_days
+
+    entry_dt = _trip_local_dt(getattr(trip, "entry_time", None))
+    exit_dt = _trip_local_dt(getattr(trip, "exit_time", None))
+    entry_day = entry_dt.date() if entry_dt else None
+    exit_day = exit_dt.date() if exit_dt else None
+    hold_bdays = count_business_days(entry_day, exit_day) if entry_day and exit_day else None
+    hold_cdays = (exit_day - entry_day).days if entry_day and exit_day else None
+    code = str(getattr(trip, "code", "") or "")
+    name = str(getattr(trip, "name", "") or "")
+    reason = str(getattr(trip, "exit_reason", "") or "")
+    category = str(getattr(trip, "exit_category", "") or "")
+    entry_reason = str(getattr(trip, "entry_reason", "") or "")
+    strategy = _strategy_from_hold_text(
+        entry_reason,
+        reason,
+        category,
+        getattr(trip, "entry_strategy", ""),
+        getattr(trip, "exit_strategy", ""),
+    )
+    if not strategy:
+        strategy = _strategy_from_hold_text(_journal_buy_text(code, name, entry_dt, journal or []))
+    if not strategy and code:
+        meta = _meta_for_code(code, meta_map or {})
+        meta_key = _known_hold_strategy(meta.get("strategy_key"))
+        bought = str(meta.get("bought_date") or "")[:10]
+        fresh = True
+        if entry_day and bought:
+            try:
+                fresh = abs((date.fromisoformat(bought) - entry_day).days) <= 3
+            except ValueError:
+                fresh = False
+        if meta_key and fresh:
+            strategy = meta_key
+            cond_name = str(meta.get("primary_cond_name") or "")
+            if not strategy:
+                strategy = _strategy_from_hold_text(cond_name)
+    label = _HOLD_STRATEGY_LABEL.get(strategy, "미지정")
+    rule = _HOLD_RULE_TEXT.get(strategy, "")
+    expiry_sell = any(marker in f"{reason} {category}" for marker in _HOLD_EXIT_MARKERS)
+    verdict = "unknown"
+    if strategy and entry_day and exit_day:
+        deadline = _hold_deadline_day(strategy, entry_day)
+        if expiry_sell and (deadline is None or exit_day <= deadline):
+            verdict = "expiry"
+        elif deadline and exit_day > deadline:
+            verdict = "overdue"
+        elif deadline and exit_day == deadline:
+            verdict = "expiry" if expiry_sell else "deadline"
+        else:
+            verdict = "within"
+        if strategy == "단타" and exit_day == entry_day and exit_dt and exit_dt.strftime("%H:%M") > "15:10":
+            if verdict == "within":
+                verdict = "deadline"
+    elif strategy and not (entry_day and exit_day):
+        verdict = "unknown"
+    verdict_label = _HOLD_VERDICT_LABEL.get(verdict, "전략 기록 없음")
+    if verdict == "unknown":
+        check = "단타·역매공파·스윙 전략 기록을 찾지 못해 보유기간 기준을 적용하지 못했습니다."
+    elif verdict == "overdue":
+        check = f"{label} 기준({rule})보다 늦게 팔렸습니다."
+    elif verdict == "open_overdue":
+        check = f"{label} 기준({rule})이 지났는데 아직 보유 중입니다."
+    elif verdict == "expiry":
+        check = f"{label} 보유 기한 규칙에 따라 매도된 기록입니다."
+    elif verdict == "deadline":
+        check = f"{label} 기한 만기일에 매도됐습니다. 기준은 {rule}입니다."
+    else:
+        check = f"{label} 보유 기한 안에 매도됐습니다. 기준은 {rule}입니다."
+    return {
+        "hold_strategy": label,
+        "hold_rule": rule,
+        "hold_bdays": hold_bdays,
+        "hold_cdays": hold_cdays,
+        "hold_verdict": verdict,
+        "hold_verdict_label": verdict_label,
+        "hold_check": check,
+    }
+
+
+def _open_hold_checks(meta_map: dict | None = None, *, now: datetime | None = None) -> list[dict[str, Any]]:
+    """보유 중인 종목 가운데 전략 기한이 지난 건. 종목코드는 넣지 않는다."""
+    from trading.condition_strategy import count_business_days, evaluate_hold_expiry
+
+    stamp = now or _dashboard_now().replace(tzinfo=None)
+    today = stamp.date()
+    hhmm = stamp.strftime("%H:%M")
+    auto, _warn = _safe_json(_DATA / "auto_stops.json", {"items": []})
+    items = auto.get("items", []) if isinstance(auto, dict) else []
+    try:
+        from utils.dashboard_events import local_code_name_map
+
+        name_map = local_code_name_map()
+    except Exception:
+        name_map = {}
+    rows: list[dict[str, Any]] = []
+    for raw in items if isinstance(items, list) else []:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            qty = int(raw.get("qty") or 0)
+        except (TypeError, ValueError):
+            qty = 0
+        status = str(raw.get("status") or "")
+        if qty <= 0 or status in ("sold", "closed"):
+            continue
+        code = str(raw.get("stk_cd") or "").strip()
+        meta = _meta_for_code(code, meta_map or {})
+        strategy = _known_hold_strategy(meta.get("strategy_key"))
+        if not strategy:
+            strategy = _strategy_from_hold_text(meta.get("primary_cond_name"))
+        if not strategy:
+            continue
+        bought_raw = str(meta.get("bought_date") or "")[:10]
+        try:
+            bought = date.fromisoformat(bought_raw)
+        except ValueError:
+            continue
+        due, due_reason, _force = evaluate_hold_expiry(meta, today, hhmm)
+        if not due:
+            continue
+        name = _resolve_display_name(code, raw.get("stk_nm"), name_map)
+        label = _HOLD_STRATEGY_LABEL.get(strategy, strategy)
+        rule = _HOLD_RULE_TEXT.get(strategy, "")
+        rows.append(
+            {
+                "name": name or "-",
+                "hold_strategy": label,
+                "hold_rule": rule,
+                "hold_bdays": count_business_days(bought, today),
+                "hold_cdays": max(0, (today - bought).days),
+                "hold_verdict": "open_overdue",
+                "hold_verdict_label": _HOLD_VERDICT_LABEL["open_overdue"],
+                "hold_check": f"{label} 기준({rule})이 지났는데 아직 보유 중입니다.",
+                "exit_reason": str(due_reason or ""),
+                "kind": "open_hold",
+            }
+        )
+    return rows
+
+
+def _hold_review_summary(closed: list[dict], open_rows: list[dict]) -> dict[str, Any]:
+    counts = {"within": 0, "deadline": 0, "expiry": 0, "overdue": 0, "unknown": 0, "open_overdue": 0}
+    rows: list[dict] = []
+    for item in closed:
+        verdict = str(item.get("hold_verdict") or "unknown")
+        if verdict in counts:
+            counts[verdict] += 1
+        rows.append(
+            {
+                "name": item.get("name") or "-",
+                "entry_at": item.get("entry_at") or "",
+                "exit_at": item.get("exit_at") or "",
+                "hold_strategy": item.get("hold_strategy") or "미지정",
+                "hold_rule": item.get("hold_rule") or "",
+                "hold_bdays": item.get("hold_bdays"),
+                "hold_cdays": item.get("hold_cdays"),
+                "hold_verdict": verdict,
+                "hold_verdict_label": item.get("hold_verdict_label") or _HOLD_VERDICT_LABEL["unknown"],
+                "hold_check": item.get("hold_check") or "",
+                "exit_reason": item.get("exit_reason") or "",
+                "kind": "closed_hold",
+            }
+        )
+    for item in open_rows:
+        counts["open_overdue"] += 1
+        rows.append(item)
+    return {
+        "rules": [
+            "단타(단기): 당일 15:10까지 청산, 못 팔면 다음 거래일 강제 청산",
+            "역매공파: 최대 5영업일 또는 달력 7일",
+            "스윙: 최대 10영업일 또는 달력 14일",
+        ],
+        "within": counts["within"],
+        "deadline": counts["deadline"],
+        "expiry": counts["expiry"],
+        "overdue": counts["overdue"],
+        "unknown": counts["unknown"],
+        "open_overdue": counts["open_overdue"],
+        "rows": rows,
+    }
+
+
+def _load_hold_sources() -> tuple[dict, list]:
+    meta_map: dict = {}
+    journal: list = []
+    try:
+        from trading.condition_strategy import load_position_strategy_meta
+
+        loaded = load_position_strategy_meta()
+        if isinstance(loaded, dict):
+            meta_map = loaded
+    except Exception:
+        meta_map = {}
+    try:
+        from trading.trade_journal import load_journal
+
+        journal = load_journal()
+    except Exception:
+        journal = []
+    return meta_map, journal
+
+
+def _trip_exit_detail(trip: Any, *, meta_map: dict | None = None, journal: list | None = None) -> dict[str, Any]:
     """청산 1건 상세 — 종목코드 제외, 사유·MFE/MAE·전략 포함."""
     exit_at = _fmt_trip_ts(getattr(trip, "exit_time", None))
     entry_at = _fmt_trip_ts(getattr(trip, "entry_time", None))
@@ -1165,6 +1505,7 @@ def _trip_exit_detail(trip: Any) -> dict[str, Any]:
         "result": "profit" if pnl_pct > 0 else ("loss" if pnl_pct < 0 else "flat"),
         "next_action": _closed_trade_next_action(pnl_pct, cat, reason_full or reason_short),
         "kind": "liquidation",
+        **_hold_check_for_trip(trip, meta_map=meta_map, journal=journal),
     }
 
 
@@ -1601,7 +1942,10 @@ def load_analytics(*, days: int = 30) -> dict:
 
         # 최근 청산 상세 (최신순)
         sorted_trips = sorted(trips, key=_exit_sort_key, reverse=True)
-        exit_details = [_trip_exit_detail(t) for t in sorted_trips[:20]]
+        hold_meta, hold_journal = _load_hold_sources()
+        exit_details = [
+            _trip_exit_detail(t, meta_map=hold_meta, journal=hold_journal) for t in sorted_trips[:20]
+        ]
     except Exception as exc:
         warnings.append(f"analytics:{type(exc).__name__}")
 
@@ -1811,9 +2155,12 @@ def load_trade_review(*, days: int = 7) -> dict:
 
             sorted_trips = sorted(trips, key=_exit_sort_key, reverse=True)
             closed_trades = []
+            hold_meta, hold_journal = _load_hold_sources()
             for trip in sorted_trips[:500]:
                 try:
-                    closed_trades.append(_trip_exit_detail(trip))
+                    closed_trades.append(
+                        _trip_exit_detail(trip, meta_map=hold_meta, journal=hold_journal)
+                    )
                 except Exception:
                     continue
     except Exception as exc:
@@ -1851,11 +2198,27 @@ def load_trade_review(*, days: int = 7) -> dict:
         lessons.append("매도 재주문 실패가 있습니다. 미체결 잔량을 수동 확인하세요.")
     if int(deferred.get("invalidated_rebound") or 0) > 0:
         lessons.append("유예매도 반등무효가 있습니다. 손절 계획을 다시 세우세요.")
+    hold_review = {"rules": [], "within": 0, "deadline": 0, "expiry": 0, "overdue": 0, "unknown": 0, "open_overdue": 0, "rows": []}
+    try:
+        hold_meta, _hold_journal = _load_hold_sources()
+        open_rows = _open_hold_checks(hold_meta)
+        hold_review = _hold_review_summary(closed_trades, open_rows)
+    except Exception as exc:
+        warnings.append(f"trade_review:hold:{type(exc).__name__}")
+    if int(hold_review.get("overdue") or 0) > 0:
+        lessons.append(
+            f"보유 기한이 지난 뒤 매도 {hold_review.get('overdue')}건 — 단타·스윙 청산 시각을 보유기간 점검에서 확인하세요."
+        )
+    if int(hold_review.get("open_overdue") or 0) > 0:
+        lessons.append(
+            f"보유 기한이 지났는데 아직 남은 종목 {hold_review.get('open_overdue')}건 — 만기 청산이 빠졌는지 확인하세요."
+        )
     if not lessons:
         lessons.append("아직 복기할 청산·추격 기록이 적습니다. 기간을 늘리거나 sync 후 다시 보세요.")
 
     guide = (
         "매매복기는 ‘끝난 매매의 손익’과 ‘추격·재주문·유예가 잘 됐는지’를 보는 화면입니다. "
+        "보유기간 점검에서는 단타(단기)·역매공파·스윙 기준에 맞춰 팔렸는지 봅니다. "
         "수익이면 같은 패턴을 유지하고, 손실·가드취소면 아래 다음 행동 안내를 따라 조정하세요."
     )
 
@@ -1866,6 +2229,7 @@ def load_trade_review(*, days: int = 7) -> dict:
                 "guide": guide,
                 "lessons": lessons[:8],
                 "closed_trades": closed_trades,
+                "hold_review": hold_review,
                 "buy": buy,
                 "sell": sell,
                 "deferred": deferred,
