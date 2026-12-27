@@ -1,0 +1,13 @@
+---
+description: FastAPI 대시보드 소스를 바꾸면 UI 테스트 케이스도 같이 갱신한다
+alwaysApply: true
+---
+
+# 대시보드 UI 테스트 케이스
+
+FastAPI 대시보드(`dashboard/`) 화면·API·표시 문구를 바꾸면, 같은 작업에서 `docs/DASHBOARD_UI_TEST_CASES.md` 를 현재 동작에 맞게 고친다.
+
+- 새 화면·필터·버튼이 생기면 통과 기준을 추가한다.
+- 기존 동작·문구·건수 기준이 바뀌면 해당 케이스만 고친다.
+- 확인만 하고 소스를 바꾸지 않은 대화에서는 문서를 고치지 않는다.
+- 관련 자동 확인은 `tests/test_dashboard_js_syntax.py` 와 `tests/test_dashboard_api.py` 에 맞춘다.

@@ -513,6 +513,33 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
 
+    def test_ui_audit_regressions(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        compact = html.replace(" ", "")
+        self.assertIn("lastEventQuery", html)
+        self.assertIn("sameQuery=lastEventQuery===queryKey", compact)
+        self.assertIn("requestLimit=recordFilter?500:feedLimit", compact)
+        self.assertIn("summary.deploy_count", html)
+        self.assertIn("summary.error_count", html)
+        self.assertNotIn("schedTimelinePinned", html)
+        self.assertNotIn("scrollIntoView({block:'nearest'})", html)
+        self.assertIn("window.scrollTo(0,0)", compact)
+        self.assertIn(
+            "filter(r=>(schedRunFilter!=='error'||r.status==='error'))",
+            compact,
+        )
+        self.assertNotIn("visibleKeys.has(r.job_key)", html)
+        cases = (ROOT / "docs" / "DASHBOARD_UI_TEST_CASES.md").read_text(encoding="utf-8")
+        for needle in (
+            "매수 필터",
+            "배포/오류",
+            "최근 실행 이력",
+            "불러오는 중",
+            "한투 현금",
+            "필터를 바꿔도",
+        ):
+            self.assertIn(needle, cases, needle)
+
     def test_password_change_controls_present(self) -> None:
         html = INDEX.read_text(encoding="utf-8")
         for needle in (
