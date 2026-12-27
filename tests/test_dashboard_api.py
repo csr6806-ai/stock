@@ -73,7 +73,7 @@ class DashboardAuthApiTest(unittest.TestCase):
         self.assertEqual(health.status_code, 200)
         body = health.json()
         self.assertEqual(body.get("status"), "ok")
-        self.assertEqual(body.get("ui_version"), "5.22")
+        self.assertEqual(body.get("ui_version"), "5.23")
 
     def test_login_success_and_rate_limit(self) -> None:
         ok = self.client.post(
@@ -164,6 +164,29 @@ class DashboardAuthApiTest(unittest.TestCase):
                     r2 = self.client.get("/api/events")
                     self.assertEqual(r2.status_code, 200)
                     self.assertEqual(r2.json().get("events"), [])
+
+    def test_analytics_api_sanitizes_non_finite_numbers(self) -> None:
+        self.client.post(
+            "/login",
+            data={"username": self.username, "password": self.password},
+            follow_redirects=False,
+        )
+        payload = {
+            "days": 30,
+            "n_trips": 1,
+            "win_rate": float("nan"),
+            "daily_pnl": [{"date": "2026-12-25", "pnl": float("inf"), "cum_pnl": 100}],
+            "as_of": "2026-12-27T15:00:00+09:00",
+        }
+        with mock.patch("dashboard.app.loader.load_analytics", return_value=payload):
+            res = self.client.get("/api/analytics", params={"days": 30})
+        self.assertEqual(res.status_code, 200)
+        self.assertNotIn("NaN", res.text)
+        self.assertNotIn("Infinity", res.text)
+        body = res.json()
+        self.assertIsNone(body["win_rate"])
+        self.assertIsNone(body["daily_pnl"][0]["pnl"])
+        self.assertEqual(body["n_trips"], 1)
 
     def test_positions_api_exposes_name_not_code(self) -> None:
         self.client.post(
