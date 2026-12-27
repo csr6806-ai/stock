@@ -26,6 +26,8 @@ class LoginLabelTest(unittest.TestCase):
         ), mock.patch(
             "trading.holdings_watch.reset_holdings_snapshot"
         ), mock.patch(
+            "utils.account_quotes.refresh_account_quotes"
+        ), mock.patch(
             "utils.account.get_account_number", return_value="8140626811"
         ), mock.patch(
             "utils.account.get_api_account_number", return_value="81406268"
@@ -131,6 +133,63 @@ class OverviewReturnTest(unittest.TestCase):
         self.assertEqual(by_name["SK하이닉스"]["pnl_pct"], 10.0)
         self.assertEqual(by_name["SK하이닉스"]["last_price"], 110000)
         self.assertNotIn("code", by_name["삼성전자"])
+
+    def test_overview_shows_return_without_quote_file(self) -> None:
+        from dashboard import data_loader
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "auto_stops.json").write_text(
+                json.dumps(
+                    {
+                        "items": [
+                            {
+                                "stk_cd": "005930",
+                                "stk_nm": "삼성전자",
+                                "qty": 2,
+                                "status": "held",
+                                "entry_price": 70000,
+                                "high_water": 73500,
+                                "last_price": 72100,
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            (data / "external_accounts.json").write_text('{"accounts":{}}', encoding="utf-8")
+            with mock.patch.object(data_loader, "_DATA", data):
+                payload = data_loader.load_positions()
+        row = payload["positions"][0]
+        self.assertEqual(row["last_price"], 72100)
+        self.assertEqual(row["pnl_pct"], 3.0)
+        self.assertFalse(any(str(w).startswith("missing:") for w in str(payload.get("data_warning") or "").split(";")))
+
+
+class ScheduleClosedDayTest(unittest.TestCase):
+    def test_renewal_waits_on_weekend_and_ok_count_includes_wait(self) -> None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from dashboard.data_loader import evaluate_schedule_health, load_schedules_status
+
+        health = evaluate_schedule_health(
+            enabled=True,
+            weekday_only=True,
+            trading_day_only=True,
+            now=datetime(2026, 12, 27, 21, 0, tzinfo=ZoneInfo("Asia/Seoul")),
+            slots=["08:55"],
+            job={},
+            heartbeat_at="2026-12-27T20:59:00+09:00",
+        )
+        self.assertEqual(health["health"], "weekend_wait")
+        status = load_schedules_status()
+        summary = status.get("summary") or {}
+        waits = sum(1 for row in status.get("items") or [] if row.get("health") == "weekend_wait")
+        oks = sum(1 for row in status.get("items") or [] if row.get("health") == "ok")
+        self.assertEqual(int(summary.get("ok_count") or 0), oks + waits)
+        renewal = next(row for row in status.get("items") or [] if row.get("key") == "renewal")
+        self.assertIn("거래일", str(renewal.get("schedule_text") or ""))
 
 
 class QuoteSaveTest(unittest.TestCase):

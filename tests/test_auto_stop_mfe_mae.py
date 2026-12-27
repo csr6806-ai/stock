@@ -93,6 +93,7 @@ class Stage0MfeMaeTest(unittest.TestCase):
         self.assertIsNone(out)
         self.assertEqual(e.high_water, 101000)
         self.assertEqual(e.low_water, 101000)
+        self.assertEqual(e.last_price, 101000)
         ast.decide(e, 99500, 9, now=101.0, opening=False, cfg=CFG)
         self.assertEqual(e.high_water, 101000)
         self.assertEqual(e.low_water, 99500)

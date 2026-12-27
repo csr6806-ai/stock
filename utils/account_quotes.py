@@ -55,6 +55,20 @@ def save_account_quotes(result: dict, path: Path | None = None) -> None:
     tmp.replace(target)
 
 
+def refresh_account_quotes() -> None:
+    """로그인 직후처럼 장이 닫혀 있어도 계좌 시세를 한 번 저장한다."""
+    from api.kt00004 import fn_kt00004
+    from utils import session
+    from utils.account import get_api_account_number
+
+    host = session.get_host_url()
+    if not host or not session.get_token():
+        return
+    result = fn_kt00004(host, get_api_account_number())
+    if isinstance(result, dict):
+        save_account_quotes(result)
+
+
 def load_account_quotes(path: Path | None = None) -> dict[str, dict]:
     target = path or QUOTES_PATH
     if not target.is_file():
