@@ -230,7 +230,7 @@
 
     /* v19 */
     #markSeenBtn.is-flash { background:color-mix(in srgb, var(--accent-2) 28%, transparent)!important; border-color:var(--accent-2)!important; }
-    #posSortBtn.is-on { font-weight:700; }
+    #posSortBtn.is-on, .ext-sort.is-on { font-weight:700; }
     #analyticsMeta:hover { text-decoration:underline; text-underline-offset:2px; cursor:pointer; }
     .bottom-tabs { border-top:1px solid color-mix(in srgb, var(--accent-2) 40%, #334155); }
     .help-panel h2 { letter-spacing:-0.02em; }
@@ -412,7 +412,7 @@
           <div class="flex flex-wrap gap-2 items-center mb-2">
             <h2 class="text-sm font-semibold">보유 종목 <span id="posCountBadge" class="feed-count tabular">0</span></h2>
             <input id="posSearch" placeholder="종목명 필터" class="ml-auto text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1 w-36 min-h-11" />
-            <button id="posSortBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">손익 정렬</button>
+            <button id="posSortBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="손익 정렬">손익 ↑</button>
             <button id="posPnlFilterBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">손익 전체</button>
             <button id="csvBtn" type="button" class="export-btn text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">표(CSV)</button>
             <button id="posCopyBtn" type="button" class="export-btn text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">요약복사</button>
@@ -585,9 +585,9 @@
       <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
         <h3 class="text-sm font-semibold mb-2">보유 종목</h3>
         <div class="ext-hold-sort mb-2 flex-wrap gap-1 text-xs">
-          <button type="button" class="ext-sort px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" data-sort="cost_krw">매수금액</button>
-          <button type="button" class="ext-sort px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" data-sort="pnl_krw">평가손익</button>
-          <button type="button" class="ext-sort px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" data-sort="return_pct">수익률</button>
+          <button type="button" class="ext-sort px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" data-sort="cost_krw" data-label="매수금액">매수금액</button>
+          <button type="button" class="ext-sort px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" data-sort="pnl_krw" data-label="평가손익">평가손익</button>
+          <button type="button" class="ext-sort px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" data-sort="return_pct" data-label="수익률">수익률 ↑</button>
         </div>
         <div id="extHoldCards" class="ext-hold-cards space-y-2"></div>
         <div class="ext-hold-table overflow-x-auto">
@@ -595,11 +595,11 @@
             <thead><tr class="text-left text-slate-500">
               <th class="py-1 pr-2">계좌</th><th class="py-1 pr-2">종목</th><th class="py-1 pr-2">수량</th>
               <th class="py-1 pr-2">평단가</th><th class="py-1 pr-2">현재가</th>
-              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="cost_krw">매수금액</button></th>
-              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="pnl_krw">평가손익</button></th>
-              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="return_pct">수익률</button></th>
-              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="breakeven_gain_needed_pct">본전 필요</button></th>
-              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="weight_pct">비중</button></th>
+              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="cost_krw" data-label="매수금액">매수금액</button></th>
+              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="pnl_krw" data-label="평가손익">평가손익</button></th>
+              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="return_pct" data-label="수익률">수익률 ↑</button></th>
+              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="breakeven_gain_needed_pct" data-label="본전 필요">본전 필요</button></th>
+              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="weight_pct" data-label="비중">비중</button></th>
               <th class="py-1 pr-2">섹터</th>
             </tr></thead>
             <tbody id="extHoldBody"></tbody>
@@ -906,7 +906,28 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         if(b){ b.classList.add('is-flash'); setTimeout(()=>b.classList.remove('is-flash'),450); }
       }
     }
-    function paintPosSort(){ const b=document.getElementById('posSortBtn'); if(b) b.classList.toggle('is-on', posSort!=='default'); }
+    function paintPosSort(){
+      const b=document.getElementById('posSortBtn'); if(!b) return;
+      b.classList.toggle('is-on', posSort!=='default');
+      b.textContent=posSort==='pnl_asc'?'손익 ↑':posSort==='pnl_desc'?'손익 ↓':'손익 정렬';
+      b.title=posSort==='pnl_asc'?'손익 오름차순':posSort==='pnl_desc'?'손익 내림차순':'손익 정렬';
+      b.setAttribute('aria-label', b.title);
+    }
+    function extSortLabel(key){
+      return ({cost_krw:'매수금액',pnl_krw:'평가손익',return_pct:'수익률',breakeven_gain_needed_pct:'본전 필요',weight_pct:'비중'})[key]||key;
+    }
+    function paintExtSort(){
+      document.querySelectorAll('.ext-sort').forEach(btn=>{
+        const key=btn.dataset.sort;
+        const base=btn.dataset.label||extSortLabel(key);
+        const on=extSort===key;
+        const arrow=on?(extSortDir<0?'↓':'↑'):'';
+        btn.textContent=base+(arrow?' '+arrow:'');
+        btn.title=on?(base+(extSortDir<0?' 내림차순':' 오름차순')):base+' 정렬';
+        btn.setAttribute('aria-label', btn.title);
+        btn.classList.toggle('is-on', on);
+      });
+    }
     function pushSearchHistory(q){
       q=String(q||'').trim(); if(!q) return;
       searchHistory=[q, ...searchHistory.filter(x=>x!==q)].slice(0,5);
@@ -1109,14 +1130,14 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         body.appendChild(tr);
       });
       const w=document.getElementById('posWarn'); const posWarnText=warningTextKo(lastPositions); if(posWarnText){ w.textContent=posWarnText; w.classList.remove('hidden'); } else w.classList.add('hidden');
-      document.getElementById('posSortBtn').textContent=posSort==='pnl_asc'?'손익 ↑손실':posSort==='pnl_desc'?'손익 ↓수익':'손익 정렬';
       paintPosSort();
       const pcb=document.getElementById('posCountBadge'); if(pcb) pcb.textContent=String(rows.length)+'건';
       const posStatusEl=document.getElementById('posFilterStatus');
       if(posStatusEl){
         const statusText=posStatus?fmtPosStatus(posStatus):'전체';
         const pnlText=posPnlFilter==='profit'?'수익만':posPnlFilter==='loss'?'손실만':'손익 전체';
-        posStatusEl.textContent='적용 필터: '+statusText+' · '+pnlText+(q?' · 검색 '+q:'')+' · 표시 '+rows.length+'건 / 전체 '+(lastPositions.positions||[]).length+'건';
+        const sortText=posSort==='pnl_asc'?'손익 ↑':posSort==='pnl_desc'?'손익 ↓':'정렬 기본';
+        posStatusEl.textContent='적용 필터: '+statusText+' · '+pnlText+(q?' · 검색 '+q:'')+' · '+sortText+' · 표시 '+rows.length+'건 / 전체 '+(lastPositions.positions||[]).length+'건';
       }
     }
 
@@ -1986,6 +2007,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         const an=av==null? -Infinity: Number(av), bn=bv==null? -Infinity: Number(bv);
         return (an-bn)*extSortDir;
       });
+      paintExtSort();
       body.innerHTML=rows.map(h=>`<tr class="border-t border-slate-100 dark:border-slate-800">
         <td class="py-1 pr-2">${escapeHtml(h.account)}</td>
         <td class="py-1 pr-2" title="${escapeHtml(h.name)} (${escapeHtml(h.code)})">${escapeHtml(holdLabel(h))}<div class="text-slate-500">${escapeHtml(h.name)} (${escapeHtml(h.code)})</div>${h.note?`<div class="text-slate-500">${escapeHtml(h.note)}</div>`:''}</td>
@@ -2035,7 +2057,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const extStatus=document.getElementById('extFilterStatus');
       if(extStatus){
         const acctLabel=extAccount==='all'?'전체 통합':String(extAccount||'전체 통합');
-        extStatus.textContent='적용 계좌: '+acctLabel+' · 보유 '+((data.holdings||[]).length)+'종목';
+        extStatus.textContent='적용 계좌: '+acctLabel+' · 보유 '+((data.holdings||[]).length)+'종목 · 정렬 '+extSortLabel(extSort)+' '+(extSortDir<0?'↓':'↑');
       }
       const meta=document.getElementById('extMeta');
       if(meta) meta.textContent=`기준 ${data.as_of||'-'} · 가격 ${priceSourceKo(data)}`+((data.warning_labels&&data.warning_labels.length)?(' · '+data.warning_labels.join(', ')):(data.warnings&&data.warnings.length?' · '+data.warnings.join(', '):''));
@@ -2089,7 +2111,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       if(extData) renderExtCharts(extData);
     });
     document.querySelectorAll('.ext-sort').forEach(btn=>{
-      btn.onclick=()=>{ const key=btn.dataset.sort; if(extSort===key) extSortDir*=-1; else { extSort=key; extSortDir=1; } if(extData) renderHoldings(extData); };
+      btn.onclick=()=>{ const key=btn.dataset.sort; if(extSort===key) extSortDir*=-1; else { extSort=key; extSortDir=1; } paintExtSort(); if(extData){ renderHoldings(extData); const extStatus=document.getElementById('extFilterStatus'); if(extStatus){ const acctLabel=extAccount==='all'?'전체 통합':String(extAccount||'전체 통합'); extStatus.textContent='적용 계좌: '+acctLabel+' · 보유 '+((extData.holdings||[]).length)+'종목 · 정렬 '+extSortLabel(extSort)+' '+(extSortDir<0?'↓':'↑'); } } };
     });
 
     let schedFilter='all', schedRunFilter='all', schedPollTimer=null, schedSort='name', lastSchedules=null, schedTimelinePinned=false;

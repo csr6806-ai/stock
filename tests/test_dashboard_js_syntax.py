@@ -54,6 +54,9 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         self.assertIn("analyticsDaysLabel", html)
         self.assertIn("적용 기간:", html)
         self.assertIn("적용 계좌:", html)
+        self.assertIn("function paintExtSort", html)
+        self.assertIn("손익 ↑", html)
+        self.assertIn("extSortDir<0?'↓':'↑'", html)
 
     def test_poll_timer_not_recursive(self) -> None:
         html = INDEX.read_text(encoding="utf-8")
