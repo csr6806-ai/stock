@@ -188,7 +188,7 @@ class ExternalRecoveryLoaderTest(unittest.TestCase):
         self.assertEqual(shared["449170"]["price_source"], "snapshot")
         self.assertEqual(shared["085660"]["price_source"], "avg_price_fallback")
 
-    def test_hantu_cash_snapshot_is_exposed(self) -> None:
+    def test_hantu_cash_snapshot_is_not_shown_on_dashboard(self) -> None:
         self._write_accounts(
             {
                 "accounts": {
@@ -215,14 +215,14 @@ class ExternalRecoveryLoaderTest(unittest.TestCase):
         )
         self.loader._EXT_CACHE.update({"key": None, "at": 0.0, "payload": None})
         all_view = self.loader.load_external_accounts_analysis("all")
-        self.assertEqual(all_view["cash"]["deposit_krw"], 7036283)
-        self.assertEqual(all_view["cash"]["withdrawable_krw"], 22422704)
-        self.assertEqual(all_view["cash"]["total_asset_krw"], 22422704)
+        self.assertNotIn("cash", all_view)
         self.assertEqual(all_view["summary"]["total_cost_krw"], 78000)
+        self.assertEqual(all_view["summary"]["total_eval_krw"], 79300)
         hantu = self.loader.load_external_accounts_analysis("한투")
-        self.assertEqual(hantu["cash"]["account_no"], "72725830-21")
+        self.assertNotIn("cash", hantu)
+        self.assertNotIn("72725830-21", str(hantu))
         samsung = self.loader.load_external_accounts_analysis("삼증")
-        self.assertIsNone(samsung["cash"])
+        self.assertNotIn("cash", samsung)
 
     def test_holding_field_fallback_without_snapshot(self) -> None:
         self._write_accounts(
@@ -502,7 +502,9 @@ class ExternalRecoveryApiTest(unittest.TestCase):
         self.assertIn("개요 · 자동매매", html)
         self.assertIn("매매복기 · 자동매매", html)
         self.assertIn("분석 · 자동매매", html)
-        self.assertIn("id=\"extCashCard\"", html)
+        self.assertNotIn("id=\"extCashCard\"", html)
+        self.assertNotIn("한투 현금", html)
+        self.assertNotIn("계좌 총자산", html)
         self.assertIn("id=\"analyticsLoading\"", html)
         self.assertIn("분석 데이터를 불러오는 중", html)
         self.assertIn("function fmtPosSource", html)
