@@ -310,6 +310,28 @@ def matching_change_notices(
     return empty_pr_notices[-1:] if empty_pr_notices else []
 
 
+def _used_prs(base: Path | None = None) -> set[int]:
+    return {int(e.pr) for e in load_entries(base) if e.pr}
+
+
+def unused_pr_notices(*, root: Path | None = None, base: Path | None = None, hours: int = 7 * 24) -> list[dict]:
+    """아직 로컬 이력에 붙지 않은 PR 알림. 적용 표시가 있어도 번호가 비어 있으면 다시 쓴다."""
+    root, base = root or ROOT, base or BASE_DIR
+    used = _used_prs(base)
+    out: list[dict] = []
+    for notice in load_change_notices(root):
+        pr = notice.get("pr")
+        if not pr or not _notice_recent(notice, hours=hours):
+            continue
+        try:
+            pr_n = int(pr)
+        except (TypeError, ValueError):
+            continue
+        if pr_n not in used:
+            out.append(notice)
+    return out
+
+
 def match_change_notice(
     changes: list[FileChange],
     *,
@@ -324,15 +346,16 @@ def match_change_notice(
     hits = matching_change_notices(changes, root=root, base=base)
     if hits:
         return hits[-1]
-    # 배포 직후 파일 목록이 어긋나도, 최근 PR 알림이 있으면 그 번호를 붙인다
+    # 배포 직후 파일 목록이 어긋나거나 적용 표시만 남은 경우에도, 아직 안 붙은 최근 PR 을 쓴다
     root, base = root or ROOT, base or BASE_DIR
-    applied = _load_applied_notice_ids(base)
-    recent = [
-        n for n in load_change_notices(root)
-        if str(n.get("id") or "") not in applied and n.get("pr") and _notice_recent(n, hours=36)
-    ]
-    if changes and recent:
-        return recent[-1]
+    unused = unused_pr_notices(root=root, base=base, hours=7 * 24)
+    if changes and unused:
+        change_paths = {c.path for c in changes}
+        overlapped = [
+            n for n in unused
+            if {str(p) for p in (n.get("files") or []) if p} & change_paths
+        ]
+        return (overlapped or unused)[-1]
     return None
 
 
@@ -617,7 +640,19 @@ def attach_missing_prs_from_notices(*, root: Path | None = None, base: Path | No
             ]
         else:
             candidates = unapplied_pr[-1:]
-        recent_notices = list(reversed(candidates or unapplied_pr[-1:]))
+        # 적용 표시만 되고 PR 이 안 붙은 알림도 다시 후보에 넣는다
+        unused = []
+        for notice in notices:
+            try:
+                pr_n = int(notice.get("pr"))
+            except (TypeError, ValueError):
+                continue
+            if pr_n not in used_prs:
+                unused.append(notice)
+        recent_notices = list(reversed(candidates or unused[-1:] or unapplied_pr[-1:]))
+        for notice in reversed(unused):
+            if notice not in recent_notices:
+                recent_notices.append(notice)
         for entry in reversed(entries):
             if entry.pr:
                 continue
@@ -625,7 +660,7 @@ def attach_missing_prs_from_notices(*, root: Path | None = None, base: Path | No
             for notice in recent_notices:
                 nid = str(notice.get("id") or "")
                 pr = notice.get("pr")
-                if not nid or nid in used_notice_ids or nid in applied or not pr:
+                if not nid or nid in used_notice_ids or not pr:
                     continue
                 try:
                     pr_n = int(pr)
@@ -643,7 +678,7 @@ def attach_missing_prs_from_notices(*, root: Path | None = None, base: Path | No
                 if entry.files and _notice_overlaps_entry(notice, entry):
                     matched = notice
                     break
-                if generic_auto and _notice_recent(notice, hours=36):
+                if generic_auto and _notice_recent(notice, hours=7 * 24):
                     matched = notice
                     break
             if matched is None:
@@ -1019,10 +1054,14 @@ def detect_notice_text(
     del max_files, max_diff_lines
     lines = [summary_line(e, for_notice=True)]
     lines += _three_line_content_summary(e, base=base)
-    if e.pr:
-        lines.append(f"> 상세: 변경이력 {e.pr}")
-    else:
-        lines.append(f"> 상세: 변경이력 {e.id}")
+    try:
+        from utils.app_version import version_label
+
+        lines.append(f"> 버전: {version_label()}")
+    except Exception:
+        pass
+    shown = e.pr or e.id
+    lines.append(f"> 상세: 변경이력 {shown}")
     text = "\n".join(lines)
     if len(text) > 3500:
         text = text[:3500] + "\n...(생략)"

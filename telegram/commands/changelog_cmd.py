@@ -96,6 +96,9 @@ def record_on_startup() -> None:
             before_id = before[-1].id if before else None
             changelog.attach_missing_prs_from_notices()
             entry = changelog.record(title="자동 감지 (프로그램 시작 시)")
+            if entry is not None and not entry.pr:
+                changelog.attach_missing_prs_from_notices()
+                entry = changelog.get_entry(entry.id) or entry
         except Exception as exc:
             print(f"[changelog] 시작 시 변경 감지 실패: {exc}", flush=True)
             return

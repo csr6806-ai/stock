@@ -189,6 +189,7 @@ class RecordTest(_Project):
         self.assertIn("edited_message", notice)
         self.assertNotIn("trading/a.py", notice)
         self.assertIn("> 상세: 변경이력 29", notice)
+        self.assertIn("> 버전: v5.06", notice)
         self.assertFalse(notice.rstrip().endswith("변경이력 2"))
         # 한 번 적용되면 재매칭 안 함
         (self.root / "trading" / "a.py").write_text("A = 10\nB = 2\n", encoding="utf-8")
@@ -394,6 +395,29 @@ class CommandTest(_Project):
         notice = cl.detect_notice_text(entry, base=self.base)
         self.assertTrue(notice.startswith("#119 "), msg=notice)
         self.assertIn("> 상세: 변경이력 119", notice)
+
+    def test_applied_notice_still_fills_missing_pr(self) -> None:
+        """적용 표시만 남은 배포 알림도, 로컬 번호 대신 PR 번호로 다시 붙인다."""
+        self.record()
+        cl.publish_change_notice(
+            title="매수 추격 취소 실패와 조회 오류 구분",
+            summary="취소가 확인되지 않으면 재주문하지 않는다",
+            details=["취소 실패 시 재주문 안 함"],
+            files=["trading/a.py"],
+            pr=188,
+            root=self.root,
+        )
+        notice = cl.load_change_notices(self.root)[-1]
+        cl._mark_notice_applied(str(notice["id"]), self.base)
+        (self.root / "trading" / "a.py").write_text("A = 30\n", encoding="utf-8")
+        entry = self.record(title="자동 감지 (프로그램 시작 시)", kind=cl.KIND_AUTO)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.pr, 188)
+        text = cl.detect_notice_text(entry, base=self.base)
+        self.assertTrue(text.startswith("#188 "), msg=text)
+        self.assertIn("> 상세: 변경이력 188", text)
+        self.assertIn("> 버전: v5.06", text)
+        self.assertNotIn("> 상세: 변경이력 177", text)
 
     def test_dispatch_routes(self) -> None:
         from telegram.commands.dispatch import dispatch_command
