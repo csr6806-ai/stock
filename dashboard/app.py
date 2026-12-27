@@ -168,6 +168,9 @@ def api_events(
     if cat in ("BUY", "SELL"):
         payload = loader.load_trade_fill_events(category=cat, q=q or None, limit=limit)
         return JSONResponse(payload)
+    if cat in ("SCHEDULE", "DEPLOY"):
+        payload = loader.load_overview_history_events(category=cat, q=q or None, limit=limit)
+        return JSONResponse(payload)
     events = load_dashboard_events(category=category or None, q=q or None, limit=limit)
     return JSONResponse({"events": events, "data_warning": "" if events is not None else "empty"})
 
