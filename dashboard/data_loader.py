@@ -1030,8 +1030,6 @@ def load_analytics(*, days: int = 30) -> dict:
         # 최근 청산 상세 (최신순)
         sorted_trips = sorted(trips, key=_exit_sort_key, reverse=True)
         exit_details = [_trip_exit_detail(t) for t in sorted_trips[:20]]
-        if not daily and not trips:
-            warnings.append("daily_pnl:empty_trips")
     except Exception as exc:
         warnings.append(f"analytics:{type(exc).__name__}")
 
@@ -1163,7 +1161,7 @@ def load_trade_review(*, days: int = 7) -> dict:
             "budget_blocked_krw",
         )
 
-        def _pack(summary: dict, keep: tuple[str, ...], kind: str, limit: int = 25) -> dict:
+        def _pack(summary: dict, keep: tuple[str, ...], kind: str, limit: int = 500) -> dict:
             records = []
             for r in summary.get("records") or []:
                 if not isinstance(r, dict):
@@ -1198,7 +1196,7 @@ def load_trade_review(*, days: int = 7) -> dict:
             return datetime.min
 
         sorted_trips = sorted(trips, key=_exit_sort_key, reverse=True)
-        closed_trades = [_trip_exit_detail(t) for t in sorted_trips[:25]]
+        closed_trades = [_trip_exit_detail(t) for t in sorted_trips[:500]]
         stats = None
         try:
             stats = trip_stats(trips)

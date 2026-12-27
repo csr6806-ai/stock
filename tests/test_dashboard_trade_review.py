@@ -379,6 +379,55 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         blob = json.dumps(snap, ensure_ascii=False)
         self.assertNotIn("005930", blob)
 
+    def test_review_records_are_not_capped_below_total(self) -> None:
+        from dashboard import data_loader as loader
+
+        defer_rows = [
+            {
+                "at": f"2026-12-17T10:{i:02d}:00",
+                "date": "2026-12-17",
+                "status": "executed",
+                "name": f"종목{i}",
+                "detail": "유예 후 실행",
+            }
+            for i in range(31)
+        ]
+        with mock.patch(
+            "trading.trade_review.summarize_buy_followup_outcomes",
+            return_value={"total": 0, "records": []},
+        ), mock.patch(
+            "trading.trade_review.summarize_sell_followup_outcomes",
+            return_value={"total": 0, "records": []},
+        ), mock.patch(
+            "trading.trade_review.summarize_deferred_sell_outcomes",
+            return_value={"total": 31, "executed": 31, "records": defer_rows},
+        ), mock.patch(
+            "trading.trade_review.review_trades",
+            return_value=type("R", (), {"trips": []})(),
+        ):
+            snap = loader.load_trade_review(days=7)
+        self.assertEqual(snap["deferred"]["total"], 31)
+        self.assertEqual(len(snap["deferred"]["records"]), 31)
+
+    def test_analytics_empty_trips_are_not_a_warning(self) -> None:
+        from dashboard import data_loader as loader
+
+        class _Empty:
+            trips = []
+
+        with mock.patch(
+            "trading.trade_review.review_trades",
+            return_value=_Empty(),
+        ), mock.patch(
+            "utils.dashboard_events.load_dashboard_events",
+            return_value=[],
+        ):
+            snap = loader.load_analytics(days=7)
+        self.assertEqual(snap["n_trips"], 0)
+        self.assertFalse(any("empty_trips" in str(item) for item in (snap.get("warnings") or [])))
+        self.assertNotIn("daily_pnl:empty_trips", str(snap.get("data_warning") or ""))
+        self.assertFalse(any("완료된 매매 기록 없음" in str(item) for item in (snap.get("warning_labels") or [])))
+
 
 if __name__ == "__main__":
     unittest.main()
