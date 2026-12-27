@@ -73,7 +73,7 @@ class DashboardAuthApiTest(unittest.TestCase):
         self.assertEqual(health.status_code, 200)
         body = health.json()
         self.assertEqual(body.get("status"), "ok")
-        self.assertEqual(body.get("ui_version"), "5.24")
+        self.assertEqual(body.get("ui_version"), "5.25")
 
     def test_login_success_and_rate_limit(self) -> None:
         ok = self.client.post(
@@ -523,6 +523,53 @@ class DashboardPasswordChangeTest(unittest.TestCase):
             error_rows = [ev for ev in whole_events if "auto buy 오류" in str(ev.get("title") or "")]
             self.assertTrue(error_rows)
             self.assertTrue(all(ev.get("category") == "ERROR" for ev in error_rows))
+
+    def test_overview_sell_filter_marks_take_profit_fills(self) -> None:
+        from dashboard import data_loader as loader
+        from trading import trade_journal
+        from utils import trade_log_paths as paths
+
+        self.client.post(
+            "/login",
+            data={"username": self.username, "password": self.password},
+            follow_redirects=False,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_dir = root / "logs"
+            log_dir.mkdir()
+            (log_dir / "20261225_paper.csv").write_text(
+                "체결시간,종목명,매수매도,가격,수량,전략,남은주식수량,종목코드\n"
+                "2026-12-25 10:40:11,한화손해보험,매도,5400,3,auto_sell,0,000370\n"
+                "2026-12-25 11:05:00,삼성전자,매도,78000,1,stls_익절,0,005930\n"
+                "2026-12-25 13:10:00,카카오,매도,42000,2,auto_stop,0,035720\n"
+                "2026-12-25 14:05:44,카카오,매도,41000,2,stls_손절,0,035720\n",
+                encoding="utf-8",
+            )
+            journal = root / "order_journal.csv"
+            journal.write_text(
+                "일시,모드,코드,종목명,구분,수량,전략,사유,종합,수급,차트,섹터,시황,유동성,재료\n"
+                "2026-12-25 13:09:40,paper,035720,카카오,sell,2,auto_stop,1차 익절 (터치 확인) · 현재가 42,000원 · 손절가 40,000원,,,,,,,\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(paths, "_LOG_DIR", log_dir), mock.patch.object(
+                trade_journal, "JOURNAL_PATH", journal
+            ), mock.patch.object(loader, "_load_sell_journal", wraps=loader._load_sell_journal):
+                sell = self.client.get("/api/events", params={"category": "SELL"})
+            self.assertEqual(sell.status_code, 200)
+            body = sell.json()
+            by_name = {}
+            for ev in body.get("events") or []:
+                by_name.setdefault(ev.get("names", [""])[0], []).append(ev)
+            take_rows = [ev for ev in body.get("events") or [] if ev.get("category") == "TAKE"]
+            self.assertEqual(body["fill_summary"]["take_count"], 2)
+            self.assertEqual(body["fill_summary"]["stop_count"], 1)
+            self.assertEqual(body["fill_summary"]["sell_count"], 1)
+            self.assertEqual(len(take_rows), 2)
+            self.assertTrue(any(ev.get("side_label") == "익절" for ev in take_rows))
+            self.assertTrue(any("1차 익절" in (ev.get("body") or "") for ev in take_rows))
+            self.assertNotIn("005930", sell.text)
+            self.assertNotIn("035720", sell.text)
 
     def test_overview_schedule_deploy_filters_use_real_records(self) -> None:
         from dashboard import data_loader as loader

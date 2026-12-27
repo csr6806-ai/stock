@@ -1,11 +1,11 @@
 """프로그램·대시보드 공통 버전.
 
-표기: v5.24 형식 (major.minor, minor 는 두 자리).
-의미 있는 소스 배포마다 minor +1 (5.24 → 5.25).
+표기: v5.25 형식 (major.minor, minor 는 두 자리).
+의미 있는 소스 배포마다 minor +1 (5.25 → 5.26).
 대시보드 헤더와 변경이력 알림이 같은 값을 쓴다.
 """
 
-APP_VERSION = "5.24"
+APP_VERSION = "5.25"
 
 
 def version_label(version: str = APP_VERSION) -> str:

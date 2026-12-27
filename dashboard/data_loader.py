@@ -478,6 +478,8 @@ def _systemctl_status(unit: str) -> dict:
 
 _FILL_LOOKBACK_DAYS = 14
 _STOP_STRATEGY_MARKERS = ("손절", "auto_stop", "자동 청산", "trst", "트레일링")
+_TAKE_STRATEGY_MARKERS = ("익절", "stls_익절", "take_profit", "tp1", "tp2")
+_JOURNAL_GRACE_SEC = 90
 
 
 def _strategy_label(tag: str) -> str:
@@ -490,9 +492,77 @@ def _strategy_label(tag: str) -> str:
 
 
 def _fill_is_stop(strategy: str) -> bool:
-    """매도 체결이 손절·청산·트레일링인지. 스탑로스 익절은 일반 매도로 둔다."""
+    """매도 체결이 손절·청산·트레일링인지. 익절은 따로 가른다."""
     blob = f"{strategy} {_strategy_label(strategy)}".lower()
     return any(marker.lower() in blob for marker in _STOP_STRATEGY_MARKERS)
+
+
+def _reason_head(reason: str) -> str:
+    return str(reason or "").split(" · ")[0].strip()
+
+
+def _fill_exit_kind(strategy: str, reason: str = "") -> str:
+    """매도 체결을 손절·익절·일반 매도로 가른다. 전략 태그와 주문 사유의 앞부분만 본다."""
+    tag = str(strategy or "").strip()
+    label = _strategy_label(tag)
+    head = _reason_head(reason)
+    tag_blob = f"{tag} {label}"
+    if any(marker.lower() in tag_blob.lower() for marker in _TAKE_STRATEGY_MARKERS):
+        return "TAKE"
+    if "손절" in tag:
+        return "STOP"
+    if tag == "auto_stop" or label == "자동 청산":
+        if "익절" in head:
+            return "TAKE"
+        return "STOP"
+    if _fill_is_stop(tag):
+        return "STOP"
+    if "익절" in head:
+        return "TAKE"
+    return "SELL"
+
+
+def _load_sell_journal() -> list[dict]:
+    try:
+        from trading.trade_journal import load_journal
+    except Exception:
+        return []
+    rows: list[dict] = []
+    try:
+        raw_rows = load_journal()
+    except Exception:
+        return []
+    for raw in raw_rows:
+        if str(raw.get("구분") or "").strip().lower() not in ("sell", "매도"):
+            continue
+        try:
+            when = datetime.strptime(str(raw.get("일시") or "")[:19], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+        rows.append(
+            {
+                "time": when,
+                "code": str(raw.get("코드") or "").strip(),
+                "name": str(raw.get("종목명") or "").strip(),
+                "reason": str(raw.get("사유") or "").strip(),
+            }
+        )
+    rows.sort(key=lambda row: row["time"])
+    return rows
+
+
+def _journal_reason_for(fill_time: datetime, code: str, name: str, journal: list[dict]) -> str:
+    limit = fill_time + timedelta(seconds=_JOURNAL_GRACE_SEC)
+    best = ""
+    for row in journal:
+        if row["time"] > limit:
+            break
+        if row["time"].date() != fill_time.date():
+            continue
+        same = (code and row["code"] and code == row["code"]) or (name and row["name"] == name)
+        if same:
+            best = row["reason"]
+    return best
 
 
 def _fill_mode_label(path: Path) -> str:
@@ -504,7 +574,7 @@ def _fill_mode_label(path: Path) -> str:
     return "기록"
 
 
-def _read_fill_csv(path: Path) -> list[dict]:
+def _read_fill_csv(path: Path, journal: list[dict] | None = None) -> list[dict]:
     import csv
 
     rows: list[dict] = []
@@ -526,15 +596,27 @@ def _read_fill_csv(path: Path) -> list[dict]:
                 if price <= 0 or qty <= 0 or side not in ("매수", "매도") or not name:
                     continue
                 strategy = str(raw.get("전략") or "").strip() or "미상"
+                reason = ""
                 if side == "매수":
                     category = "BUY"
                     side_label = "매수"
-                elif _fill_is_stop(strategy):
-                    category = "STOP"
-                    side_label = "손절"
                 else:
-                    category = "SELL"
-                    side_label = "매도"
+                    reason = _journal_reason_for(
+                        filled_at,
+                        str(raw.get("종목코드") or "").strip(),
+                        name,
+                        journal or [],
+                    )
+                    kind = _fill_exit_kind(strategy, reason)
+                    if kind == "STOP":
+                        category = "STOP"
+                        side_label = "손절"
+                    elif kind == "TAKE":
+                        category = "TAKE"
+                        side_label = "익절"
+                    else:
+                        category = "SELL"
+                        side_label = "매도"
                 rows.append(
                     {
                         "time": filled_at,
@@ -548,6 +630,7 @@ def _read_fill_csv(path: Path) -> list[dict]:
                         "strategy_label": _strategy_label(strategy),
                         "mode_label": _fill_mode_label(path),
                         "code": str(raw.get("종목코드") or "").strip(),
+                        "reason": reason,
                     }
                 )
     except OSError:
@@ -562,6 +645,7 @@ def load_recent_trade_fills(days: int = _FILL_LOOKBACK_DAYS) -> list[dict]:
     span = max(1, min(int(days or _FILL_LOOKBACK_DAYS), 90))
     end = datetime.now(_KST).date()
     fills: list[dict] = []
+    journal = _load_sell_journal()
     for offset in range(span):
         day = end - timedelta(days=offset)
         if day.weekday() >= 5:
@@ -570,7 +654,7 @@ def load_recent_trade_fills(days: int = _FILL_LOOKBACK_DAYS) -> list[dict]:
         modern = [p for p in paths if p.name.endswith(("_paper.csv", "_real.csv"))]
         chosen = modern or paths
         for path in chosen:
-            fills.extend(_read_fill_csv(path))
+            fills.extend(_read_fill_csv(path, journal))
     fills.sort(key=lambda row: row["time"], reverse=True)
     return fills
 
@@ -582,7 +666,7 @@ def load_trade_fill_events(
     limit: int = 100,
     days: int = _FILL_LOOKBACK_DAYS,
 ) -> dict:
-    """개요 매수·매도/손절 필터용 실제 체결 이력. 이벤트 문구 분류는 쓰지 않는다."""
+    """개요 매수·매도/손절/익절 필터용 실제 체결 이력. 이벤트 문구 분류는 쓰지 않는다."""
     cat = str(category or "").strip().upper()
     query = str(q or "").strip()
     limit = max(1, min(int(limit or 100), 500))
@@ -590,7 +674,7 @@ def load_trade_fill_events(
     if cat == "BUY":
         fills = [row for row in fills if row["category"] == "BUY"]
     elif cat == "SELL":
-        fills = [row for row in fills if row["category"] in ("SELL", "STOP")]
+        fills = [row for row in fills if row["category"] in ("SELL", "STOP", "TAKE")]
     if query:
         fills = [
             row
@@ -604,6 +688,7 @@ def load_trade_fill_events(
     buy_count = sum(1 for row in fills if row["category"] == "BUY")
     sell_count = sum(1 for row in fills if row["category"] == "SELL")
     stop_count = sum(1 for row in fills if row["category"] == "STOP")
+    take_count = sum(1 for row in fills if row["category"] == "TAKE")
     events = []
     for row in fills[:limit]:
         when = row["time"]
@@ -620,6 +705,7 @@ def load_trade_fill_events(
                         f"수량 {row['qty']}주",
                         f"가격 {row['price']:,}원",
                         f"전략 {row['strategy_label']}",
+                        *( [f"사유 {_reason_head(row.get('reason') or '')}"] if _reason_head(row.get("reason") or "") else [] ),
                         f"계좌 {row['mode_label']}",
                     ]
                 ),
@@ -642,6 +728,7 @@ def load_trade_fill_events(
                 "buy_count": buy_count,
                 "sell_count": sell_count,
                 "stop_count": stop_count,
+                "take_count": take_count,
                 "lookback_days": max(1, min(int(days or _FILL_LOOKBACK_DAYS), 90)),
             },
         }
@@ -956,7 +1043,7 @@ def _count_today_events() -> dict:
         row for row in load_recent_trade_fills(days=1) if row["time"].strftime("%Y-%m-%d") == today
     ]
     buys = sum(1 for row in today_fills if row["category"] == "BUY")
-    sells = sum(1 for row in today_fills if row["category"] in ("SELL", "STOP"))
+    sells = sum(1 for row in today_fills if row["category"] in ("SELL", "STOP", "TAKE"))
     return {
         "buys_today": buys,
         "sells_today": sells,
