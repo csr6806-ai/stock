@@ -426,18 +426,21 @@
     <section id="panel-schedules" class="space-y-4 hidden panel-enter">
       <div id="schedBanner" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 text-sm"></div>
       <div id="schedKpis" class="grid grid-cols-2 lg:grid-cols-5 gap-3"></div>
-      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-wrap gap-2 items-center">
-        <div id="schedFilters" class="flex flex-wrap gap-1"></div>
-        <label class="ml-auto inline-flex items-center gap-1 text-xs min-h-11"><input id="schedAutoRefresh" type="checkbox" checked class="rounded" /> 30초 자동 갱신</label>
-        <button id="schedRefreshBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">새로고침</button>
+      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2">
+        <p id="schedFilterStatus" class="text-xs text-slate-600 dark:text-slate-300">적용 필터: 전체 · 표시 0건</p>
+        <div class="flex flex-wrap gap-2 items-center">
+          <div id="schedFilters" class="flex flex-wrap gap-1"></div>
+          <label class="ml-auto inline-flex items-center gap-1 text-xs min-h-11"><input id="schedAutoRefresh" type="checkbox" checked class="rounded" /> 30초 자동 갱신</label>
+          <button id="schedRefreshBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">새로고침</button>
+        </div>
       </div>
       <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-        <h2 class="text-sm font-semibold mb-1">오늘 타임라인</h2>
+        <h2 class="text-sm font-semibold mb-1">오늘 타임라인 <span id="schedTimelineCount" class="feed-count tabular">0</span></h2>
         <p class="text-xs text-slate-500 mb-2">00:00부터 23:59까지, 현재 시각 기준으로 놓친 작업을 확인합니다.</p>
         <div id="schedTimeline" class="sched-timeline"></div>
       </div>
       <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 overflow-x-auto">
-        <h2 class="text-sm font-semibold mb-2">스케줄 상세</h2>
+        <h2 id="schedDetailTitle" class="text-sm font-semibold mb-2">스케줄 상세</h2>
         <div id="schedTableWrap" class="hidden md:block"></div>
         <div id="schedCards" class="md:hidden space-y-2"></div>
       </div>
@@ -2060,6 +2063,23 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       if(m>0) return m+'분 '+s+'초';
       return s+'초';
     }
+    const SCHED_FILTERS=[['all','전체'],['on','ON(동작 중)'],['issue','지연·오류만'],['off','OFF']];
+    function schedFilterLabel(key){
+      const hit=SCHED_FILTERS.find(f=>f[0]===key);
+      return hit?hit[1]:'전체';
+    }
+    function schedIsEnabled(it){
+      const v=it && it.enabled;
+      if(v===false || v===0 || v==='0' || v==='false' || v==='off' || v==='OFF') return false;
+      if(v===true || v===1 || v==='1' || v==='true' || v==='on' || v==='ON') return true;
+      return !!v;
+    }
+    function schedMatchesFilter(it){
+      if(schedFilter==='on') return schedIsEnabled(it);
+      if(schedFilter==='off') return !schedIsEnabled(it);
+      if(schedFilter==='issue') return ['error','missed','stale'].includes(it.health);
+      return true;
+    }
     function renderSchedules(data){
       lastSchedules=data||{};
       const banner=document.getElementById('schedBanner');
@@ -2081,40 +2101,42 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         ];
         kpis.innerHTML=cards.map(c=>'<div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3"><div class="text-xs text-slate-500">'+escapeHtml(c[0])+'</div><div class="text-lg font-semibold mt-1">'+escapeHtml(String(c[1]))+'</div></div>').join('');
       }
-      const filters=[['all','전체'],['on','ON(동작 중)'],['issue','지연·오류만'],['off','OFF']];
       const filterHost=document.getElementById('schedFilters');
       if(filterHost){
-        filterHost.innerHTML=filters.map(f=>'<button type="button" data-sched-filter="'+f[0]+'" class="text-xs px-2 py-1 rounded-lg border min-h-11 '+(schedFilter===f[0]?'border-sky-600 bg-sky-600 text-white':'border-slate-300 dark:border-slate-700')+'">'+f[1]+'</button>').join('');
-        filterHost.querySelectorAll('button').forEach(b=>b.onclick=()=>{ schedFilter=b.dataset.schedFilter; renderSchedules(lastSchedules); });
+        filterHost.innerHTML=SCHED_FILTERS.map(f=>'<button type="button" data-sched-filter="'+f[0]+'" aria-pressed="'+(schedFilter===f[0]?'true':'false')+'" class="text-xs px-2 py-1 rounded-lg border min-h-11 '+(schedFilter===f[0]?'border-sky-600 bg-sky-600 text-white':'border-slate-300 dark:border-slate-700')+'">'+f[1]+'</button>').join('');
       }
-      const items=(data.items||[]).filter(it=>{
-        if(schedFilter==='on') return !!it.enabled;
-        if(schedFilter==='off') return !it.enabled;
-        if(schedFilter==='issue') return ['error','missed','stale'].includes(it.health);
-        return true;
-      }).slice().sort((a,b)=>String(a.name_ko||'').localeCompare(String(b.name_ko||''),'ko'));
+      const allItems=data.items||[];
+      const items=allItems.filter(schedMatchesFilter).slice().sort((a,b)=>String(a.name_ko||'').localeCompare(String(b.name_ko||''),'ko'));
+      const visibleKeys=new Set(items.map(it=>it.key));
+      const status=document.getElementById('schedFilterStatus');
+      if(status) status.textContent='적용 필터: '+schedFilterLabel(schedFilter)+' · 표시 '+items.length+'건 / 전체 '+allItems.length+'건';
+      const detailTitle=document.getElementById('schedDetailTitle');
+      if(detailTitle) detailTitle.textContent='스케줄 상세 · '+items.length+'건';
       const table=document.getElementById('schedTableWrap');
       if(table){
         table.innerHTML='<table class="w-full text-xs"><thead><tr class="text-left text-slate-500"><th class="py-1">항목</th><th>분류</th><th>상태</th><th>주기</th><th>마지막 실행</th><th>소요</th><th>다음 실행</th><th>최근 오류</th></tr></thead><tbody>'
-          +items.map(it=>'<tr class="border-t border-slate-200 dark:border-slate-800"><td class="py-1 font-medium">'+escapeHtml(it.name_ko)+'</td><td>'+escapeHtml(it.category_ko)+'</td><td>'+escapeHtml(it.health_label)+'</td><td>'+escapeHtml(it.schedule_text)+'</td><td>'+escapeHtml((it.last_run_at||'-').replace('T',' ').slice(0,16))+'</td><td>'+escapeHtml(String(it.last_duration_ms||0))+'ms</td><td>'+escapeHtml((it.next_run_at||'-').replace('T',' ').slice(0,16))+'</td><td>'+escapeHtml(it.last_error||'-')+'</td></tr>').join('')
+          +(items.map(it=>'<tr class="border-t border-slate-200 dark:border-slate-800"><td class="py-1 font-medium">'+escapeHtml(it.name_ko)+'</td><td>'+escapeHtml(it.category_ko)+'</td><td>'+escapeHtml(it.health_label)+'</td><td>'+escapeHtml(it.schedule_text)+'</td><td>'+escapeHtml((it.last_run_at||'-').replace('T',' ').slice(0,16))+'</td><td>'+escapeHtml(String(it.last_duration_ms||0))+'ms</td><td>'+escapeHtml((it.next_run_at||'-').replace('T',' ').slice(0,16))+'</td><td>'+escapeHtml(it.last_error||'-')+'</td></tr>').join('')
+          || '<tr><td class="py-2 text-slate-500" colspan="8">이 필터에 해당하는 스케줄이 없습니다.</td></tr>')
           +'</tbody></table>';
       }
       const cards=document.getElementById('schedCards');
       if(cards){
-        cards.innerHTML=items.map(it=>'<article class="rounded-lg border border-slate-200 dark:border-slate-800 p-2"><div class="flex justify-between gap-2"><strong>'+escapeHtml(it.name_ko)+'</strong><span class="sched-badge sched-'+escapeHtml(it.health==='ok'?'done':it.health==='missed'?'missed':it.health==='error'?'error':'upcoming')+'">'+escapeHtml(it.health_label)+'</span></div><div class="text-xs text-slate-500 mt-1">'+escapeHtml(it.category_ko)+' · '+escapeHtml(it.schedule_text)+'</div><div class="text-xs mt-1">다음 '+escapeHtml((it.next_run_at||'-').replace('T',' ').slice(0,16))+' · '+escapeHtml(it.health_reason||'')+'</div>'+(it.last_error?'<div class="text-xs text-rose-600 mt-1">'+escapeHtml(it.last_error)+'</div>':'')+'</article>').join('') || '<p class="text-sm text-slate-500">표시할 스케줄이 없습니다.</p>';
+        cards.innerHTML=items.map(it=>'<article class="rounded-lg border border-slate-200 dark:border-slate-800 p-2"><div class="flex justify-between gap-2"><strong>'+escapeHtml(it.name_ko)+'</strong><span class="sched-badge sched-'+escapeHtml(it.health==='ok'?'done':it.health==='missed'?'missed':it.health==='error'?'error':'upcoming')+'">'+escapeHtml(it.health_label)+'</span></div><div class="text-xs text-slate-500 mt-1">'+escapeHtml(it.category_ko)+' · '+escapeHtml(it.schedule_text)+'</div><div class="text-xs mt-1">다음 '+escapeHtml((it.next_run_at||'-').replace('T',' ').slice(0,16))+' · '+escapeHtml(it.health_reason||'')+'</div>'+(it.last_error?'<div class="text-xs text-rose-600 mt-1">'+escapeHtml(it.last_error)+'</div>':'')+'</article>').join('') || '<p class="text-sm text-slate-500">이 필터에 해당하는 스케줄이 없습니다.</p>';
       }
       const tl=document.getElementById('schedTimeline');
+      const timelineRows=(data.today_timeline||[]).filter(row=>schedFilter==='all' || visibleKeys.has(row.job_key));
+      const timelineCount=document.getElementById('schedTimelineCount');
+      if(timelineCount) timelineCount.textContent=String(timelineRows.length);
       if(tl){
-        const rows=data.today_timeline||[];
         const now=data.now_hhmm||'';
         let html='', placed=false;
-        rows.forEach(row=>{
+        timelineRows.forEach(row=>{
           if(!placed && now && row.time>=now){ html+='<div class="sched-now">현재 '+escapeHtml(now)+'</div>'; placed=true; }
           const st=row.state||'upcoming';
           html+='<div class="sched-slot"><span class="tabular text-xs">'+escapeHtml(row.time)+'</span><span>'+escapeHtml(row.name_ko)+'</span><span class="sched-badge sched-'+escapeHtml(st)+'">'+escapeHtml(SCHED_STATE_LABEL[st]||st)+'</span></div>';
         });
-        if(!placed) html+='<div class="sched-now">현재 '+escapeHtml(now||'-')+'</div>';
-        tl.innerHTML=html || '<p class="text-sm text-slate-500">오늘 예정된 슬롯이 없습니다.</p>';
+        if(timelineRows.length && !placed) html+='<div class="sched-now">현재 '+escapeHtml(now||'-')+'</div>';
+        tl.innerHTML=html || '<p class="text-sm text-slate-500">이 필터에 해당하는 오늘 슬롯이 없습니다.</p>';
         const nowEl=tl.querySelector('.sched-now');
         if(nowEl && !schedTimelinePinned){ nowEl.scrollIntoView({block:'nearest'}); schedTimelinePinned=true; }
       }
@@ -2125,7 +2147,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const nameByKey={};
       (data.items||[]).forEach(it=>{ nameByKey[it.key]=it.name_ko; });
       nameByKey.auto_adv='보유 종목 리뷰';
-      const runs=(data.recent_runs||[]).slice().reverse().filter(r=>schedRunFilter!=='error' || r.status==='error');
+      const runs=(data.recent_runs||[]).slice().reverse().filter(r=>(schedRunFilter!=='error' || r.status==='error') && (schedFilter==='all' || visibleKeys.has(r.job_key)));
       const runHost=document.getElementById('schedRuns');
       if(runHost){
         runHost.innerHTML=runs.map(r=>'<div class="rounded-lg border border-slate-200 dark:border-slate-800 p-2"><div class="flex justify-between gap-2"><strong>'+escapeHtml(nameByKey[r.job_key]||r.job_key||'-')+'</strong><span>'+escapeHtml(r.status_label||r.status||'')+'</span></div><div class="text-xs text-slate-500">'+escapeHtml((r.at||'').replace('T',' ').slice(0,19))+' · '+escapeHtml(r.slot||'-')+' · '+escapeHtml(String(r.duration_ms||0))+'ms</div>'+(r.error?'<div class="text-xs mt-1">'+escapeHtml(r.error)+'</div>':'')+'</div>').join('') || '<p class="text-sm text-slate-500">최근 실행 기록이 없습니다.</p>';
@@ -2144,6 +2166,14 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     (document.getElementById('schedAutoRefresh')||{}).onchange=()=>startSchedPoll();
     (document.getElementById('schedRunAllBtn')||{}).onclick=()=>{ schedRunFilter='all'; if(lastSchedules) renderSchedules(lastSchedules); };
     (document.getElementById('schedRunErrBtn')||{}).onclick=()=>{ schedRunFilter='error'; if(lastSchedules) renderSchedules(lastSchedules); };
+    document.getElementById('schedFilters')?.addEventListener('click', (ev)=>{
+      const btn=ev.target.closest('button[data-sched-filter]');
+      if(!btn) return;
+      const next=btn.getAttribute('data-sched-filter')||'all';
+      schedFilter=SCHED_FILTERS.some(f=>f[0]===next)?next:'all';
+      if(lastSchedules) renderSchedules(lastSchedules);
+      else loadSchedules();
+    });
 
     async function boot(){
       const prefs=loadPrefs(); const sp=new URLSearchParams(location.search);
