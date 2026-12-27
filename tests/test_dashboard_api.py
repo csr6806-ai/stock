@@ -73,7 +73,7 @@ class DashboardAuthApiTest(unittest.TestCase):
         self.assertEqual(health.status_code, 200)
         body = health.json()
         self.assertEqual(body.get("status"), "ok")
-        self.assertEqual(body.get("ui_version"), "5.21")
+        self.assertEqual(body.get("ui_version"), "5.22")
 
     def test_login_success_and_rate_limit(self) -> None:
         ok = self.client.post(
@@ -634,6 +634,77 @@ class DashboardPasswordChangeTest(unittest.TestCase):
             self.assertNotIn("cloud 배포 오류 문구", deploy_text)
             self.assertEqual(deploy_res.json()["history_summary"]["deploy_count"], 1)
             self.assertEqual(deploy_res.json()["history_summary"]["error_count"], 1)
+
+    def test_deploy_filter_keeps_older_errors_on_first_page(self) -> None:
+        from dashboard import data_loader as loader
+        from utils import changelog as cl
+        from utils import dashboard_events as de
+        from utils import ops_events as ops
+        from utils import schedule_status as sched
+
+        self.client.post(
+            "/login",
+            data={"username": self.username, "password": self.password},
+            follow_redirects=False,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_dir = root / "logs"
+            pick_dir = log_dir / "nextday_pick"
+            notice_dir = root / "config" / "data"
+            pick_dir.mkdir(parents=True)
+            notice_dir.mkdir(parents=True)
+            (log_dir / "schedule_runs.jsonl").write_text("", encoding="utf-8")
+            (pick_dir / "pick_history.jsonl").write_text("", encoding="utf-8")
+            (pick_dir / "morning_history.jsonl").write_text("", encoding="utf-8")
+            notices = []
+            for idx in range(12):
+                notices.append(
+                    json.dumps(
+                        {
+                            "id": f"n-{idx}",
+                            "at": f"2026-12-27T14:{idx:02d}:00",
+                            "title": f"최근 배포 {idx}",
+                            "summary": "배포 기록",
+                            "details": ["배포 상세"],
+                            "pr": 300 + idx,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+            (notice_dir / "change_notices.jsonl").write_text("\n".join(notices) + "\n", encoding="utf-8")
+            ops_path = log_dir / "ops" / "events.jsonl"
+            ops_path.parent.mkdir()
+            ops_path.write_text(
+                json.dumps(
+                    {
+                        "at": "2026-12-20T15:57:17+09:00",
+                        "source": "autobuy",
+                        "level": "error",
+                        "message": "오래된 운영 오류",
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            events_path = log_dir / "dashboard_events.jsonl"
+            events_path.write_text("", encoding="utf-8")
+            with mock.patch.object(sched, "RUNS_PATH", log_dir / "schedule_runs.jsonl"), mock.patch.object(
+                loader, "_PICK_HISTORY", pick_dir / "pick_history.jsonl"
+            ), mock.patch.object(loader, "_MORNING_HISTORY", pick_dir / "morning_history.jsonl"), mock.patch.object(
+                cl, "ROOT", root
+            ), mock.patch.object(ops, "EVENTS_PATH", ops_path), mock.patch.object(de, "EVENTS_PATH", events_path):
+                deploy_res = self.client.get("/api/events", params={"category": "DEPLOY", "limit": 5})
+            self.assertEqual(deploy_res.status_code, 200)
+            body = deploy_res.json()
+            sources = [str(item.get("source") or "") for item in body["events"]]
+            self.assertIn("ops_error", sources)
+            self.assertIn("deploy_notice", sources)
+            self.assertIn("오래된 운영 오류", deploy_res.text)
+            self.assertEqual(body["history_summary"]["error_count"], 1)
+            self.assertEqual(body["history_summary"]["deploy_count"], 12)
+            self.assertLessEqual(len(body["events"]), 5)
 
 
 class DashboardEventsClassifyTest(unittest.TestCase):
