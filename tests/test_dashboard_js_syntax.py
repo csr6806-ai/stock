@@ -124,6 +124,8 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             'id="hideEmptyReviewBtn"',
             "기록 없는 칸 숨기기",
             "기록 없는 칸 다시 보기",
+            "reviewInflight",
+            "매매복기 데이터를 다시 불러오는 중",
             'id="reviewBuySec"',
             "drawer-in",
             "poll-chip",

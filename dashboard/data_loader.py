@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 import time
@@ -46,6 +47,35 @@ def scrub_secrets(obj: Any) -> Any:
     if isinstance(obj, list):
         return [scrub_secrets(x) for x in obj]
     return obj
+
+
+def json_safe(obj: Any) -> Any:
+    """JSON 응답에 넣을 수 없는 NaN·무한대·날짜를 안전한 값으로 바꾼다."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {str(k): json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [json_safe(v) for v in obj]
+    if isinstance(obj, datetime):
+        return obj.isoformat(timespec="seconds")
+    if obj is None or isinstance(obj, (str, int, bool)):
+        return obj
+    item = getattr(obj, "item", None)
+    if callable(item):
+        try:
+            return json_safe(item())
+        except Exception:
+            return str(obj)
+    return str(obj)
+
+
+def _finite_number(value: object) -> float | None:
+    try:
+        num = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
 
 
 def _pct(numer: float, denom: float) -> float | None:
@@ -953,26 +983,11 @@ def _trip_exit_detail(trip: Any) -> dict[str, Any]:
     """청산 1건 상세 — 종목코드 제외, 사유·MFE/MAE·전략 포함."""
     exit_at = _fmt_trip_ts(getattr(trip, "exit_time", None))
     entry_at = _fmt_trip_ts(getattr(trip, "entry_time", None))
-    try:
-        pnl_pct = float(getattr(trip, "pnl_pct", 0) or 0)
-    except (TypeError, ValueError):
-        pnl_pct = 0.0
-    try:
-        hold_days = float(getattr(trip, "hold_days", 0) or 0)
-    except (TypeError, ValueError):
-        hold_days = 0.0
-    try:
-        pnl_won = float(getattr(trip, "pnl", 0) or 0)
-    except (TypeError, ValueError):
-        pnl_won = 0.0
-    try:
-        entry_price = float(getattr(trip, "entry_price", 0) or 0)
-    except (TypeError, ValueError):
-        entry_price = 0.0
-    try:
-        exit_price = float(getattr(trip, "exit_price", 0) or 0)
-    except (TypeError, ValueError):
-        exit_price = 0.0
+    pnl_pct = _finite_number(getattr(trip, "pnl_pct", 0)) or 0.0
+    hold_days = _finite_number(getattr(trip, "hold_days", 0)) or 0.0
+    pnl_won = _finite_number(getattr(trip, "pnl", 0)) or 0.0
+    entry_price = _finite_number(getattr(trip, "entry_price", 0)) or 0.0
+    exit_price = _finite_number(getattr(trip, "exit_price", 0)) or 0.0
     try:
         qty = int(getattr(trip, "qty", 0) or 0)
     except (TypeError, ValueError):
@@ -1008,14 +1023,10 @@ def _trip_exit_detail(trip: Any) -> dict[str, Any]:
                 mae = parse_mae_pct(reason)
         except Exception:
             pass
-    try:
-        mfe_out = round(float(mfe), 2) if mfe is not None else None
-    except (TypeError, ValueError):
-        mfe_out = None
-    try:
-        mae_out = round(float(mae), 2) if mae is not None else None
-    except (TypeError, ValueError):
-        mae_out = None
+    mfe_num = _finite_number(mfe) if mfe is not None else None
+    mae_num = _finite_number(mae) if mae is not None else None
+    mfe_out = round(mfe_num, 2) if mfe_num is not None else None
+    mae_out = round(mae_num, 2) if mae_num is not None else None
     return {
         "name": str(getattr(trip, "name", "") or "-"),
         "entry_at": entry_at,
@@ -1546,7 +1557,7 @@ def _slim_review_row(row: dict, *, keep: tuple[str, ...]) -> dict:
     out: dict[str, Any] = {}
     for key in keep:
         if key in row and key not in ("code", "stk_cd", "ticker"):
-            out[key] = row.get(key)
+            out[key] = json_safe(row.get(key))
     # 종목명은 name 우선
     name = row.get("name") or row.get("stk_nm") or ""
     if name:
@@ -1575,42 +1586,62 @@ def load_trade_review(*, days: int = 7) -> dict:
             summarize_sell_followup_outcomes,
             trip_stats,
         )
+    except Exception as exc:
+        warnings.append(f"trade_review:{type(exc).__name__}")
+        format_deferred_sell_review_block = None  # type: ignore[assignment]
+        format_followup_review_block = None  # type: ignore[assignment]
+        review_trades = None  # type: ignore[assignment]
+        summarize_buy_followup_outcomes = None  # type: ignore[assignment]
+        summarize_deferred_sell_outcomes = None  # type: ignore[assignment]
+        summarize_sell_followup_outcomes = None  # type: ignore[assignment]
+        trip_stats = None  # type: ignore[assignment]
 
-        buy_raw = summarize_buy_followup_outcomes(days=days)
-        sell_raw = summarize_sell_followup_outcomes(days=days)
-        deferred_raw = summarize_deferred_sell_outcomes(days=days)
+    def _load_summary(label: str, loader_fn: Any) -> dict:
+        if loader_fn is None:
+            return {"total": 0, "records": []}
+        try:
+            raw = loader_fn(days=days)
+        except Exception as exc:
+            warnings.append(f"trade_review:{label}:{type(exc).__name__}")
+            return {"total": 0, "records": []}
+        return raw if isinstance(raw, dict) else {"total": 0, "records": []}
 
-        buy_keep = (
-            "at",
-            "date",
-            "status",
-            "action",
-            "name",
-            "chase_pct",
-            "effective_rr",
-            "detail",
-            "blocked_notional",
-        )
-        sell_keep = ("at", "date", "status", "action", "name", "qty", "steps", "detail")
-        defer_keep = (
-            "at",
-            "date",
-            "status",
-            "name",
-            "close_vs_plan_pct",
-            "plan_ref_price",
-            "close_price",
-            "detail",
-            "reason",
-            "priority",
-            "budget_blocked_krw",
-        )
+    buy_raw = _load_summary("buy", summarize_buy_followup_outcomes)
+    sell_raw = _load_summary("sell", summarize_sell_followup_outcomes)
+    deferred_raw = _load_summary("defer", summarize_deferred_sell_outcomes)
 
-        def _pack(summary: dict, keep: tuple[str, ...], kind: str, limit: int = 500) -> dict:
-            records = []
-            for r in summary.get("records") or []:
-                if not isinstance(r, dict):
-                    continue
+    buy_keep = (
+        "at",
+        "date",
+        "status",
+        "action",
+        "name",
+        "chase_pct",
+        "effective_rr",
+        "detail",
+        "blocked_notional",
+    )
+    sell_keep = ("at", "date", "status", "action", "name", "qty", "steps", "detail")
+    defer_keep = (
+        "at",
+        "date",
+        "status",
+        "name",
+        "close_vs_plan_pct",
+        "plan_ref_price",
+        "close_price",
+        "detail",
+        "reason",
+        "priority",
+        "budget_blocked_krw",
+    )
+
+    def _pack(summary: dict, keep: tuple[str, ...], kind: str, limit: int = 500) -> dict:
+        records = []
+        for r in summary.get("records") or []:
+            if not isinstance(r, dict):
+                continue
+            try:
                 slim = _slim_review_row(r, keep=keep)
                 st = str(r.get("status") or "")
                 slim["next_action"] = _followup_next_action(kind, st, r)
@@ -1618,84 +1649,116 @@ def load_trade_review(*, days: int = 7) -> dict:
                 if kind == "defer":
                     slim["reason_detail"] = defer_reason_detail(r)
                 records.append(slim)
-            out = {k: v for k, v in summary.items() if k != "records"}
-            out["records"] = list(reversed(records[-limit:]))
-            return out
+            except Exception:
+                continue
+        out = {k: json_safe(v) for k, v in summary.items() if k != "records"}
+        out["records"] = list(reversed(records[-limit:]))
+        return out
 
+    try:
         buy = _pack(buy_raw, buy_keep, "buy")
-        sell = _pack(sell_raw, sell_keep, "sell")
-        deferred = _pack(deferred_raw, defer_keep, "defer")
-
-        lines = format_followup_review_block(
-            days=days, buy_summary=buy_raw, sell_summary=sell_raw
-        ) + format_deferred_sell_review_block(deferred_raw, days=days)
-
-        # 청산 완료 매매 — 손익·다음 행동
-        review = review_trades(days=days)
-        trips = getattr(review, "trips", None) or []
-
-        def _exit_sort_key(t: Any) -> datetime:
-            et = getattr(t, "exit_time", None)
-            if isinstance(et, datetime):
-                return et.replace(tzinfo=None) if et.tzinfo else et
-            return datetime.min
-
-        sorted_trips = sorted(trips, key=_exit_sort_key, reverse=True)
-        closed_trades = [_trip_exit_detail(t) for t in sorted_trips[:500]]
-        stats = None
-        try:
-            stats = trip_stats(trips)
-        except Exception:
-            stats = None
-        if stats and int(getattr(stats, "n", 0) or 0) > 0:
-            wr = getattr(stats, "win_rate", None)
-            avg = getattr(stats, "avg_pct", None)
-            lessons.append(
-                f"최근 {days}일 청산 {stats.n}건"
-                + (f" · 승률 {wr:.0f}%" if wr is not None else "")
-                + (f" · 평균 {avg:+.2f}%" if avg is not None else "")
-            )
-        if closed_trades:
-            wins = sum(1 for t in closed_trades if t.get("result") == "profit")
-            losses = sum(1 for t in closed_trades if t.get("result") == "loss")
-            if not stats:
-                lessons.append(f"최근 {days}일 청산 {len(closed_trades)}건 (수익 {wins} · 손실 {losses})")
-            if losses > wins:
-                lessons.append("손실 건이 더 많습니다. 손절·추격 가드를 우선 점검하세요.")
-            elif wins > losses:
-                lessons.append("수익 건이 우세합니다. 익절 사유 패턴을 유지하세요.")
-        if int(buy.get("cancelled") or 0) > 0:
-            lessons.append(
-                f"매수 추격 가드취소 {buy.get('cancelled')}건 — R:R·노후화·VWAP 사유를 카드에서 확인하세요."
-            )
-        if int(sell.get("reorder_failed") or 0) > 0:
-            lessons.append("매도 재주문 실패가 있습니다. 미체결 잔량을 수동 확인하세요.")
-        if int(deferred.get("invalidated_rebound") or 0) > 0:
-            lessons.append("유예매도 반등무효가 있습니다. 손절 계획을 다시 세우세요.")
-        if not lessons:
-            lessons.append("아직 복기할 청산·추격 기록이 적습니다. 기간을 늘리거나 sync 후 다시 보세요.")
     except Exception as exc:
-        warnings.append(f"trade_review:{type(exc).__name__}")
+        warnings.append(f"trade_review:buy:{type(exc).__name__}")
+        buy = {"total": 0, "records": []}
+    try:
+        sell = _pack(sell_raw, sell_keep, "sell")
+    except Exception as exc:
+        warnings.append(f"trade_review:sell:{type(exc).__name__}")
+        sell = {"total": 0, "records": []}
+    try:
+        deferred = _pack(deferred_raw, defer_keep, "defer")
+    except Exception as exc:
+        warnings.append(f"trade_review:defer:{type(exc).__name__}")
+        deferred = {"total": 0, "records": []}
+
+    try:
+        if format_followup_review_block is not None:
+            lines = format_followup_review_block(
+                days=days, buy_summary=buy_raw, sell_summary=sell_raw
+            )
+        if format_deferred_sell_review_block is not None:
+            lines = list(lines) + format_deferred_sell_review_block(deferred_raw, days=days)
+    except Exception as exc:
+        warnings.append(f"trade_review:summary:{type(exc).__name__}")
+
+    trips: list[Any] = []
+    try:
+        if review_trades is not None:
+            review = review_trades(days=days)
+            trips = list(getattr(review, "trips", None) or [])
+
+            def _exit_sort_key(t: Any) -> datetime:
+                et = getattr(t, "exit_time", None)
+                if isinstance(et, datetime):
+                    return et.replace(tzinfo=None) if et.tzinfo else et
+                return datetime.min
+
+            sorted_trips = sorted(trips, key=_exit_sort_key, reverse=True)
+            closed_trades = []
+            for trip in sorted_trips[:500]:
+                try:
+                    closed_trades.append(_trip_exit_detail(trip))
+                except Exception:
+                    continue
+    except Exception as exc:
+        warnings.append(f"trade_review:closed:{type(exc).__name__}")
+        trips = []
+
+    stats = None
+    try:
+        if trip_stats is not None and trips:
+            stats = trip_stats(trips)
+    except Exception:
+        stats = None
+    if stats and int(getattr(stats, "n", 0) or 0) > 0:
+        wr = _finite_number(getattr(stats, "win_rate", None))
+        avg = _finite_number(getattr(stats, "avg_pct", None))
+        lessons.append(
+            f"최근 {days}일 청산 {stats.n}건"
+            + (f" · 승률 {wr:.0f}%" if wr is not None else "")
+            + (f" · 평균 {avg:+.2f}%" if avg is not None else "")
+        )
+    if closed_trades:
+        wins = sum(1 for t in closed_trades if t.get("result") == "profit")
+        losses = sum(1 for t in closed_trades if t.get("result") == "loss")
+        if not stats:
+            lessons.append(f"최근 {days}일 청산 {len(closed_trades)}건 (수익 {wins} · 손실 {losses})")
+        if losses > wins:
+            lessons.append("손실 건이 더 많습니다. 손절·추격 가드를 우선 점검하세요.")
+        elif wins > losses:
+            lessons.append("수익 건이 우세합니다. 익절 사유 패턴을 유지하세요.")
+    if int(buy.get("cancelled") or 0) > 0:
+        lessons.append(
+            f"매수 추격 가드취소 {buy.get('cancelled')}건 — R:R·노후화·VWAP 사유를 카드에서 확인하세요."
+        )
+    if int(sell.get("reorder_failed") or 0) > 0:
+        lessons.append("매도 재주문 실패가 있습니다. 미체결 잔량을 수동 확인하세요.")
+    if int(deferred.get("invalidated_rebound") or 0) > 0:
+        lessons.append("유예매도 반등무효가 있습니다. 손절 계획을 다시 세우세요.")
+    if not lessons:
+        lessons.append("아직 복기할 청산·추격 기록이 적습니다. 기간을 늘리거나 sync 후 다시 보세요.")
 
     guide = (
         "매매복기는 ‘끝난 매매의 손익’과 ‘추격·재주문·유예가 잘 됐는지’를 보는 화면입니다. "
         "수익이면 같은 패턴을 유지하고, 손실·가드취소면 아래 다음 행동 안내를 따라 조정하세요."
     )
 
-    return scrub_secrets(
-        {
-            "days": days,
-            "guide": guide,
-            "lessons": lessons[:8],
-            "closed_trades": closed_trades,
-            "buy": buy,
-            "sell": sell,
-            "deferred": deferred,
-            "summary_lines": lines,
-            "data_warning": "; ".join(warnings) if warnings else "",
-            "warning_labels": warning_labels(warnings),
-            "as_of": datetime.now(_KST).isoformat(timespec="seconds"),
-        }
+    return json_safe(
+        scrub_secrets(
+            {
+                "days": days,
+                "guide": guide,
+                "lessons": lessons[:8],
+                "closed_trades": closed_trades,
+                "buy": buy,
+                "sell": sell,
+                "deferred": deferred,
+                "summary_lines": lines,
+                "data_warning": "; ".join(warnings) if warnings else "",
+                "warning_labels": warning_labels(warnings),
+                "as_of": datetime.now(_KST).isoformat(timespec="seconds"),
+            }
+        )
     )
 
 

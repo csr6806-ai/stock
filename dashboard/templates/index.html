@@ -1257,6 +1257,8 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     }
 
     let reviewReq=0;
+    let reviewInflight=false;
+    let reviewQueued=false;
     function paintReviewLoading(on){
       const panel=document.getElementById('panel-review');
       const loading=document.getElementById('reviewLoading');
@@ -1271,28 +1273,62 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       ['buyStatusChips','sellStatusChips','deferStatusChips'].forEach(id=>{ const el=document.getElementById(id); if(el) el.innerHTML=''; });
       const summary=document.getElementById('reviewSummary'); if(summary) summary.textContent='';
     }
-    async function loadReview(){
+    function reviewHasData(){
+      return !!(lastReview && (lastReview.as_of || (lastReview.buy&&lastReview.buy.records) || (lastReview.closed_trades&&lastReview.closed_trades.length)));
+    }
+    let reviewActiveKey='';
+    function reviewRequestKey(){
+      const q=(document.getElementById('reviewSearch')?.value||reviewNameQ||'').trim();
+      return [reviewDays, q, buySel.join(','), sellSel.join(','), deferSel.join(',')].join('|');
+    }
+    function finishReviewLoad(){
+      reviewInflight=false;
+      paintReviewLoading(false);
+      if(reviewQueued){ reviewQueued=false; loadReview(); }
+    }
+    async function loadReview(attempt){
+      attempt=Number(attempt||0);
+      const key=reviewRequestKey();
+      if(attempt===0){
+        if(reviewInflight){
+          if(key!==reviewActiveKey) reviewQueued=true;
+          return;
+        }
+        reviewInflight=true;
+        reviewActiveKey=key;
+      }
       const req=++reviewReq;
+      const keep=reviewHasData();
       paintReviewLoading(true);
-      resetReviewShell();
+      if(!keep) resetReviewShell();
       let d=null;
       try{
         d=await jget('/api/review?days='+reviewDays);
       }catch(err){
-        if(req!==reviewReq) return;
+        if(attempt<2){
+          const guide=document.getElementById('reviewGuide');
+          if(guide && !keep) guide.textContent='매매복기 데이터를 다시 불러오는 중…';
+          await new Promise(r=>setTimeout(r, 700));
+          return loadReview(attempt+1);
+        }
         const guide=document.getElementById('reviewGuide');
         if(guide) guide.textContent='매매복기를 불러오지 못했습니다. 새로고침을 눌러 주세요. ('+String(err&&err.message||err||'오류')+')';
-        paintReviewLoading(false);
+        finishReviewLoad();
         return;
       }
-      if(req!==reviewReq) return;
+      if(req!==reviewReq){
+        finishReviewLoad();
+        return;
+      }
       lastReview=d;
+      try{
       const buy=d.buy||{}, sell=d.sell||{}, deferred=d.deferred||{};
       const closed=d.closed_trades||[];
       const total=Number(buy.total||0)+Number(sell.total||0)+Number(deferred.total||0)+closed.length;
       document.getElementById('reviewCount').textContent=total?`(${total})`:'';
       const guide=document.getElementById('reviewGuide');
-      if(guide) guide.textContent=d.guide||'매매복기는 끝난 매매의 손익과 다음에 할 일을 보는 화면입니다.';
+      const warn=(d.warning_labels||[]).filter(Boolean).join(', ');
+      if(guide) guide.textContent=(d.guide||'매매복기는 끝난 매매의 손익과 다음에 할 일을 보는 화면입니다.')+(warn?(' · '+warn):'');
       const lessonsEl=document.getElementById('reviewLessons');
       if(lessonsEl){
         const lessons=d.lessons||[];
@@ -1346,8 +1382,12 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const sellSec=document.getElementById('reviewSellSec'); if(sellSec) sellSec.classList.toggle('hidden', hide && sellRows.length===0);
       const deferSec=document.getElementById('reviewDeferSec'); if(deferSec) deferSec.classList.toggle('hidden', hide && deferRows.length===0);
       paintHideEmptyBtns();
-      if(req===reviewReq) paintReviewLoading(false);
+      }catch(err){
+        const guide=document.getElementById('reviewGuide');
+        if(guide) guide.textContent='매매복기 화면을 그리지 못했습니다. 새로고침을 눌러 주세요.';
+      }
       updateHealth();
+      finishReviewLoad();
     }
 
     let lastAnalyticsGuard=null;
