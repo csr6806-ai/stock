@@ -83,6 +83,12 @@ def handle_login(mode: str) -> str:
     from trading.holdings_watch import reset_holdings_snapshot
 
     reset_holdings_snapshot(f"login {mode}")
+    try:
+        from utils.account_quotes import refresh_account_quotes
+
+        refresh_account_quotes()
+    except Exception as exc:
+        print(f"[login] 계좌 시세 저장 실패: {exc}", flush=True)
 
     session.debug_print_session()
     print(f"[DEBUG] 로그인 모드: {mode}, 토큰: {token[:8]}...")

@@ -110,6 +110,15 @@ def _quote_return(quote: dict | None, entry: float) -> tuple[int, float | None]:
     return (cur if cur > 0 else (int(entry) if entry else 0), pnl)
 
 
+def _fallback_mark(raw: dict, entry: float) -> tuple[int, float | None]:
+    """시세 스냅샷이 없을 때 저장된 현재가로 수익률을 보여 준다."""
+    stored = float(raw.get("last_price") or raw.get("cur_prc") or 0)
+    last = int(stored) if stored > 0 else (int(entry) if entry else 0)
+    if entry > 0 and stored > 0:
+        return last, _pct(stored - entry, entry)
+    return last, None
+
+
 def _external_mark(holding: dict, account: str, code: str, avg: float) -> tuple[int, float | None]:
     snaps, _warn = _read_jsonl_rows(_EXTERNAL_SNAPSHOTS)
     latest = _latest_snapshots(snaps)
@@ -163,6 +172,8 @@ def load_positions() -> dict:
             if quote and float(quote.get("avg_prc") or 0) > 0:
                 entry = float(quote.get("avg_prc") or entry)
             last, pnl = _quote_return(quote, entry)
+            if pnl is None:
+                last, pnl = _fallback_mark(raw, entry)
             positions.append(
                 {
                     "source": "auto_stop",
@@ -187,7 +198,7 @@ def load_positions() -> dict:
             continue
 
     deferred, w = _safe_json(_DATA / "deferred_sells.json", {"items": []})
-    if w:
+    if w and not str(w).startswith("missing:"):
         warnings.append(w)
     for batch in (deferred.get("items", []) if isinstance(deferred, dict) else []) or []:
         if not isinstance(batch, dict):
@@ -300,7 +311,7 @@ def load_positions() -> dict:
             continue
 
     gap, w = _safe_json(_DATA / "pending_gap_queue.json", {"items": []})
-    if w:
+    if w and not str(w).startswith("missing:"):
         warnings.append(w)
     gap_count = 0
     if isinstance(gap, dict):
@@ -2108,9 +2119,10 @@ def _schedule_catalog(now: datetime) -> list[dict[str, Any]]:
         category_ko="로그인",
         scheduler="renewal",
         enabled=bool(renewal.get("enabled", True)),
-        weekday_only=False,
+        weekday_only=True,
+        trading_day_only=True,
         slots=[str(renewal.get("time") or "08:55")],
-        schedule_text=f"매일 {renewal.get('time') or '08:55'}",
+        schedule_text=f"거래일 {renewal.get('time') or '08:55'}",
     )
     pick = get_nextday_pick()
     add(
@@ -2482,7 +2494,7 @@ def _load_schedules_status(*, now: datetime | None = None, use_cache: bool = Tru
                 "total": len(items_out),
                 "on_count": len(on_items),
                 "off_count": len(items_out) - len(on_items),
-                "ok_count": sum(1 for row in items_out if row["health"] == "ok"),
+                "ok_count": sum(1 for row in items_out if row["health"] in ("ok", "weekend_wait")),
                 "issue_count": len(issue_items),
                 "running_count": sum(1 for row in items_out if row["health"] == "running"),
                 "next_job_name": next_job["name_ko"] if next_job else "",

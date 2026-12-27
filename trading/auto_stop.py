@@ -65,6 +65,7 @@ class StopEntry:
     stage: int = 0  # 0 = 익절 전 · 1 = 1차 익절(본전 손절·트레일링) · 2 = 2차 익절
     base_qty: int = 0  # 익절 1/3 계산 기준 수량
     high_water: int = 0
+    last_price: int = 0  # 최근 조회 현재가. 대시보드 개요 수익률에 쓴다
     low_water: int = 0  # stage 0부터 MAE 추적 (구 JSON 키 없으면 0)
     initial_stop: int = 0  # Pre-TP1 손절폭 기준(원 손절가). 0이면 stop_price 로 고정
     pre_tp1_armed: bool = False  # Pre-TP1 방어 손절 상향 발동 여부
@@ -166,6 +167,7 @@ def _update_mfe_mae(entry: StopEntry, price: int) -> None:
         return
     base_hw = entry.high_water or entry.entry_price or price
     entry.high_water = max(base_hw, price)
+    entry.last_price = price
     if entry.low_water <= 0:
         entry.low_water = price
     else:
@@ -663,6 +665,9 @@ def _check_once() -> None:
         opening = exit_policy.in_open_guard(cfg=cfg)
         for code, entry in list(entries.items()):
             h = holdings.get(code, Held(0, 0))
+            if h.price > 0 and entry.last_price != h.price:
+                entry.last_price = h.price
+                changed = True
             if h.qty <= 0:
                 if entry.status == STATUS_HELD:
                     del entries[code]
