@@ -73,7 +73,7 @@ class DashboardAuthApiTest(unittest.TestCase):
         self.assertEqual(health.status_code, 200)
         body = health.json()
         self.assertEqual(body.get("status"), "ok")
-        self.assertEqual(body.get("ui_version"), "5.15")
+        self.assertEqual(body.get("ui_version"), "5.16")
 
     def test_login_success_and_rate_limit(self) -> None:
         ok = self.client.post(
@@ -421,6 +421,81 @@ class DashboardPasswordChangeTest(unittest.TestCase):
         stale.cookies.set(self.auth.COOKIE_NAME, old_cookie)
         # old cookie should no longer authorize after password change
         self.assertIsNone(self.auth.read_session_token(old_cookie))
+
+    def test_overview_trade_filters_use_fill_history(self) -> None:
+        from utils import dashboard_events as de
+        from utils import trade_log_paths as paths
+
+        self.client.post(
+            "/login",
+            data={"username": self.username, "password": self.password},
+            follow_redirects=False,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            log_dir = Path(tmp) / "logs"
+            log_dir.mkdir()
+            # 2026-12-25 is Friday. Weekend files are ignored by the loader.
+            (log_dir / "20261225_paper.csv").write_text(
+                "체결시간,종목명,매수매도,가격,수량,전략,남은주식수량,종목코드\n"
+                "2026-12-25 09:15:02,한화손해보험,매수,5200,3,auto_buy,3,000370\n"
+                "2026-12-25 10:40:11,한화손해보험,매도,5400,3,auto_sell,0,000370\n"
+                "2026-12-25 14:05:44,카카오,매도,41000,2,stls_손절,0,035720\n",
+                encoding="utf-8",
+            )
+            events_path = log_dir / "dashboard_events.jsonl"
+            events_path.write_text(
+                json.dumps(
+                    {
+                        "ts": "2026-12-25T11:15:31+09:00",
+                        "category": "BUY",
+                        "title": "KIS auto buy 오류(가드 Fail-safe)",
+                        "body": "KIS auto buy 오류",
+                        "names": [],
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+                + json.dumps(
+                    {
+                        "ts": "2026-12-25T11:15:33+09:00",
+                        "category": "STOP",
+                        "title": "[한투] 리스크 펄스",
+                        "body": "카카오 손절 놓침",
+                        "names": ["카카오"],
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(paths, "_LOG_DIR", log_dir), mock.patch.object(
+                de, "EVENTS_PATH", events_path
+            ):
+                buy = self.client.get("/api/events", params={"category": "BUY"})
+                sell = self.client.get("/api/events", params={"category": "SELL"})
+                whole = self.client.get("/api/events")
+            self.assertEqual(buy.status_code, 200)
+            buy_body = buy.json()
+            buy_titles = [ev.get("title") or "" for ev in buy_body.get("events") or []]
+            self.assertTrue(any("한화손해보험" in title for title in buy_titles))
+            self.assertFalse(any("auto buy 오류" in title for title in buy_titles))
+            self.assertEqual(buy_body["fill_summary"]["count"], 1)
+            self.assertEqual(buy_body["fill_summary"]["name_count"], 1)
+            self.assertIn("09:15:02", (buy_body["events"][0].get("body") or ""))
+            self.assertNotIn("000370", buy.text)
+
+            sell_body = sell.json()
+            sell_titles = [ev.get("title") or "" for ev in sell_body.get("events") or []]
+            self.assertTrue(any("한화손해보험" in title for title in sell_titles))
+            self.assertTrue(any("카카오" in title for title in sell_titles))
+            self.assertFalse(any("리스크 펄스" in title for title in sell_titles))
+            self.assertEqual(sell_body["fill_summary"]["sell_count"], 1)
+            self.assertEqual(sell_body["fill_summary"]["stop_count"], 1)
+            self.assertTrue(any(ev.get("category") == "STOP" for ev in sell_body["events"]))
+            self.assertNotIn("035720", sell.text)
+
+            whole_titles = [ev.get("title") or "" for ev in whole.json().get("events") or []]
+            self.assertTrue(any("auto buy 오류" in title for title in whole_titles))
 
 
 class DashboardEventsClassifyTest(unittest.TestCase):
