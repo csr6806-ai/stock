@@ -475,16 +475,16 @@
       <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-wrap gap-2 items-center justify-between">
         <div>
           <h2 class="text-sm font-semibold">매매복기</h2>
-          <p class="text-xs text-slate-500 mt-0.5">끝난 매매 손익 → 다음에 할 일 · 추격/재주문/유예 점검</p>
+          <p class="text-xs text-slate-500 mt-0.5">끝난 매매 손익 → 다음에 할 일 · 보유기간 매도 · 추격/재주문/유예 점검</p>
         </div>
         <input id="reviewSearch" placeholder="매매복기 종목 검색" class="text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1 w-40 min-h-11" />
         <div id="reviewDays" class="flex gap-1"></div>
-        <button id="reviewExpandAllBtn" type="button" class="review-expand-all text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="청산 결과, 매수 추격, 매도 재주문, 유예매도 카드의 상세를 모두 엽니다">매매 상세 모두 펼치기</button>
-        <button id="reviewCollapseAllBtn" type="button" class="review-collapse-all text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="청산 결과, 매수 추격, 매도 재주문, 유예매도 카드의 상세를 모두 닫습니다">매매 상세 모두 접기</button>
-        <button id="hideEmptyReviewBtn" type="button" class="hide-empty-review-btn text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="기록이 없는 청산·매수 추격·매도 재주문·유예매도 칸을 숨깁니다">기록 없는 칸 숨기기</button>
+        <button id="reviewExpandAllBtn" type="button" class="review-expand-all text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="청산 결과, 보유기간 점검, 매수 추격, 매도 재주문, 유예매도 카드의 상세를 모두 엽니다">매매 상세 모두 펼치기</button>
+        <button id="reviewCollapseAllBtn" type="button" class="review-collapse-all text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="청산 결과, 보유기간 점검, 매수 추격, 매도 재주문, 유예매도 카드의 상세를 모두 닫습니다">매매 상세 모두 접기</button>
+        <button id="hideEmptyReviewBtn" type="button" class="hide-empty-review-btn text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="기록이 없는 청산·보유기간 점검·매수 추격·매도 재주문·유예매도 칸을 숨깁니다">기록 없는 칸 숨기기</button>
       </div>
-      <p id="reviewFilterStatus" class="text-xs text-slate-600 dark:text-slate-300">적용 필터: 7일 · 검색 없음 · 청산 0건 · 매수 0건 · 매도 0건 · 유예 0건</p>
-      <p id="reviewExpandHint" class="text-xs text-slate-500">매매 상세 모두 펼치기·접기는 청산 결과, 매수 추격, 매도 재주문, 유예매도 카드의 사유와 다음 행동을 한꺼번에 열거나 닫습니다. 기록 없는 칸 숨기기는 해당 기간에 기록이 없는 칸만 숨깁니다.</p>
+      <p id="reviewFilterStatus" class="text-xs text-slate-600 dark:text-slate-300">적용 필터: 7일 · 검색 없음 · 청산 0건 · 보유점검 0건 · 매수 0건 · 매도 0건 · 유예 0건</p>
+      <p id="reviewExpandHint" class="text-xs text-slate-500">매매 상세 모두 펼치기·접기는 청산 결과, 보유기간 점검, 매수 추격, 매도 재주문, 유예매도 카드의 사유와 다음 행동을 한꺼번에 열거나 닫습니다. 기록 없는 칸 숨기기는 해당 기간에 기록이 없는 칸만 숨깁니다.</p>
       <div id="reviewGuide" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 text-sm text-slate-600 dark:text-slate-300"></div>
       <div id="reviewLessons" class="rounded-xl border border-l-4 border-l-sky-500 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 text-sm space-y-1"></div>
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3" id="reviewKpis"></div>
@@ -495,12 +495,23 @@
             <p class="text-xs text-slate-500">수익/손실이 난 매매를 보고, 다음에 어떻게 할지 한 줄로 안내합니다.</p>
           </div>
           <div class="flex flex-wrap gap-1" id="reviewClosedTools">
-            <button type="button" class="review-expand-all text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="청산 결과, 매수 추격, 매도 재주문, 유예매도 카드의 상세를 모두 엽니다">매매 상세 모두 펼치기</button>
-            <button type="button" class="review-collapse-all text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="청산 결과, 매수 추격, 매도 재주문, 유예매도 카드의 상세를 모두 닫습니다">매매 상세 모두 접기</button>
-            <button type="button" class="hide-empty-review-btn text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="기록이 없는 청산·매수 추격·매도 재주문·유예매도 칸을 숨깁니다">기록 없는 칸 숨기기</button>
+            <button type="button" class="review-expand-all text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="청산 결과, 보유기간 점검, 매수 추격, 매도 재주문, 유예매도 카드의 상세를 모두 엽니다">매매 상세 모두 펼치기</button>
+            <button type="button" class="review-collapse-all text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="청산 결과, 보유기간 점검, 매수 추격, 매도 재주문, 유예매도 카드의 상세를 모두 닫습니다">매매 상세 모두 접기</button>
+            <button type="button" class="hide-empty-review-btn text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="기록이 없는 청산·보유기간 점검·매수 추격·매도 재주문·유예매도 칸을 숨깁니다">기록 없는 칸 숨기기</button>
           </div>
         </div>
         <div id="closedTradeRows" class="space-y-2 text-sm"></div>
+      </div>
+      <div id="reviewHoldSec" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+        <div class="flex flex-wrap gap-2 items-start justify-between mb-2">
+          <div>
+            <h2 class="text-sm font-semibold mb-1">보유기간 매도 점검</h2>
+            <p class="text-xs text-slate-500">단타(단기)는 당일, 역매공파는 5영업일, 스윙은 10영업일 안에 팔렸는지 봅니다. 영업일은 매수일 다음 거래일부터 셉니다.</p>
+          </div>
+        </div>
+        <p id="reviewHoldRules" class="text-xs text-slate-500 mb-2"></p>
+        <p id="reviewHoldSummary" class="text-xs text-slate-600 dark:text-slate-300 mb-2">기한 안 0 · 만기일 0 · 만기 청산 0 · 기한 초과 0 · 전략 미확인 0 · 기한 지난 보유 0</p>
+        <div id="holdCheckRows" class="space-y-2 text-sm"></div>
       </div>
       <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
         <div class="flex flex-wrap gap-2 items-center mb-2">
@@ -1262,6 +1273,26 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         el.appendChild(card);
       });
     }
+    function renderHoldChecks(el, rows){
+      el.innerHTML='';
+      const list=(rows||[]).slice();
+      if(!list.length){ el.innerHTML='<p class="text-slate-500 text-sm">이 기간에 보유기간을 점검할 청산·보유 기록이 없습니다.</p>'; return; }
+      list.forEach(t=>{
+        const bad=t.hold_verdict==='overdue'||t.hold_verdict==='open_overdue';
+        const tone=bad?'tone-bad':(t.hold_verdict==='unknown'?'tone-info':'tone-ok');
+        const card=document.createElement('details');
+        card.className='review-item rounded-lg border border-slate-200 dark:border-slate-800 p-2 review-card-rail '+tone;
+        card.open=true;
+        const days=[t.hold_bdays!=null?`영업일 ${t.hold_bdays}`:'', t.hold_cdays!=null?`달력 ${t.hold_cdays}일`:''].filter(Boolean).join(' · ');
+        const when=t.kind==='open_hold'?'아직 보유':`${t.entry_at||'-'} → ${t.exit_at||'-'}`;
+        card.innerHTML=`<summary class="cursor-pointer flex justify-between gap-2 list-none"><strong>${escapeHtml(t.name||'-')}</strong><span class="status-chip ${tone}">${escapeHtml(t.hold_verdict_label||'확인')}</span></summary>
+          <div class="text-xs text-slate-500 mt-1">${escapeHtml(t.hold_strategy||'미지정')}${t.hold_rule?` · ${escapeHtml(t.hold_rule)}`:''}</div>
+          <div class="text-xs text-slate-500 tabular mt-1">${escapeHtml(when)}${days?` · ${escapeHtml(days)}`:''}</div>
+          <div class="text-xs mt-1">${escapeHtml(t.hold_check||'')}</div>
+          ${t.exit_reason?`<div class="text-xs text-slate-500 mt-1">사유: ${escapeHtml(t.exit_reason)}</div>`:''}`;
+        el.appendChild(card);
+      });
+    }
     function renderClosedTrades(el, rows){
       el.innerHTML='';
       const list=(rows||[]).slice();
@@ -1278,7 +1309,8 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         const mm=[t.mfe_pct!=null?`최대수익 ${Number(t.mfe_pct)>=0?'+':''}${Number(t.mfe_pct).toFixed(2)}%`:'',t.mae_pct!=null?`최대손실 ${Number(t.mae_pct)>=0?'+':''}${Number(t.mae_pct).toFixed(2)}%`:''].filter(Boolean).join(' · ');
         const px=[t.entry_price!=null?`진입가 ${Number(t.entry_price).toLocaleString('ko-KR')}`:'',t.exit_price!=null?`청산가 ${Number(t.exit_price).toLocaleString('ko-KR')}`:'',t.pnl_won!=null?`손익 ${Number(t.pnl_won).toLocaleString('ko-KR')}원`:''].filter(Boolean).join(' · ');
         card.innerHTML=`<summary class="cursor-pointer flex justify-between gap-2 list-none"><strong>${escapeHtml(t.name||'-')}</strong><span class="status-chip ${tone} tabular">${escapeHtml(pnlTxt)}</span></summary>
-          <div class="text-xs text-slate-500 tabular mt-1">${escapeHtml(t.entry_at||'-')} → ${escapeHtml(t.exit_at||'-')} · 보유 ${escapeHtml(String(t.hold_days??'-'))}일</div>
+          <div class="text-xs text-slate-500 tabular mt-1">${escapeHtml(t.entry_at||'-')} → ${escapeHtml(t.exit_at||'-')} · 보유 ${escapeHtml(String(t.hold_days??'-'))}일${t.hold_bdays!=null?` · 영업일 ${escapeHtml(String(t.hold_bdays))}`:''}</div>
+          ${t.hold_verdict_label?`<div class="text-xs mt-1 ${t.hold_verdict==='overdue'||t.hold_verdict==='open_overdue'?'text-rose-600 dark:text-rose-300':(t.hold_verdict==='unknown'?'text-slate-500':'text-teal-700 dark:text-teal-300')}">보유기간: ${escapeHtml(t.hold_strategy||'미지정')} · ${escapeHtml(t.hold_verdict_label)}${t.hold_rule?` · ${escapeHtml(t.hold_rule)}`:''}</div>`:''}
           <div class="text-xs text-slate-600 dark:text-slate-300 mt-1"><span class="font-medium">${escapeHtml(t.exit_category||'청산')}</span></div>
           <pre class="mono-feed mt-1 text-slate-700 dark:text-slate-200">${escapeHtml(reasonFull)}</pre>
           ${t.entry_reason?`<div class="text-xs text-slate-500 mt-1">진입 사유: ${escapeHtml(t.entry_reason)}</div>`:''}
@@ -1457,15 +1489,22 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       reviewNameQ=rq;
       const nameOk=r=>!rq || String(r.name||'').toLowerCase().includes(rq);
       const closedRows=closed.filter(nameOk);
+      const hold=d.hold_review||{};
+      const holdRows=(hold.rows||[]).filter(nameOk);
       const buyRows=(buy.records||[]).filter(r=>(!buySel.length||buySel.includes(String(r.status||''))) && nameOk(r));
       const sellRows=(sell.records||[]).filter(r=>(!sellSel.length||sellSel.includes(String(r.status||''))) && nameOk(r));
       const deferRows=(deferred.records||[]).filter(r=>(!deferSel.length||deferSel.includes(String(r.status||''))) && nameOk(r));
       renderClosedTrades(document.getElementById('closedTradeRows'), closedRows);
+      const holdRules=document.getElementById('reviewHoldRules');
+      if(holdRules) holdRules.textContent=(hold.rules||[]).join(' · ');
+      const holdSummary=document.getElementById('reviewHoldSummary');
+      if(holdSummary) holdSummary.textContent=`기한 안 ${hold.within||0} · 만기일 ${hold.deadline||0} · 만기 청산 ${hold.expiry||0} · 기한 초과 ${hold.overdue||0} · 전략 미확인 ${hold.unknown||0} · 기한 지난 보유 ${hold.open_overdue||0}`;
+      renderHoldChecks(document.getElementById('holdCheckRows'), holdRows);
       renderStatusChips(document.getElementById('buyStatusChips'), uniqueStatuses(buy.records,BUY_STATUS), buySel, BUY_STATUS, n=>{ buySel=n; loadReview(); });
       renderStatusChips(document.getElementById('sellStatusChips'), uniqueStatuses(sell.records,SELL_STATUS), sellSel, SELL_STATUS, n=>{ sellSel=n; loadReview(); });
       renderStatusChips(document.getElementById('deferStatusChips'), uniqueStatuses(deferred.records,DEFER_STATUS), deferSel, DEFER_STATUS, n=>{ deferSel=n; loadReview(); });
       const reviewStatus=document.getElementById('reviewFilterStatus');
-      if(reviewStatus) reviewStatus.textContent='적용 필터: '+reviewDays+'일 · 검색 '+(rq||'없음')+' · 청산 '+closedRows.length+'건 · 매수 '+buyRows.length+'건 · 매도 '+sellRows.length+'건 · 유예 '+deferRows.length+'건';
+      if(reviewStatus) reviewStatus.textContent='적용 필터: '+reviewDays+'일 · 검색 '+(rq||'없음')+' · 청산 '+closedRows.length+'건 · 보유점검 '+holdRows.length+'건 · 매수 '+buyRows.length+'건 · 매도 '+sellRows.length+'건 · 유예 '+deferRows.length+'건';
       const chipStatus=(id, selected, map, shown, total)=>{
         const el=document.getElementById(id); if(!el) return;
         const label=selected.length?selected.map(s=>statusLabel(map,s)).join(', '):'전체';
@@ -1487,6 +1526,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       });
       const hide=hideEmptyReview;
       const closedSec=document.getElementById('reviewClosedSec'); if(closedSec) closedSec.classList.toggle('hidden', hide && closedRows.length===0);
+      const holdSec=document.getElementById('reviewHoldSec'); if(holdSec) holdSec.classList.toggle('hidden', hide && holdRows.length===0);
       const buySec=document.getElementById('reviewBuySec'); if(buySec) buySec.classList.toggle('hidden', hide && buyRows.length===0);
       const sellSec=document.getElementById('reviewSellSec'); if(sellSec) sellSec.classList.toggle('hidden', hide && sellRows.length===0);
       const deferSec=document.getElementById('reviewDeferSec'); if(deferSec) deferSec.classList.toggle('hidden', hide && deferRows.length===0);
@@ -1749,7 +1789,8 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
             const px=[t.entry_price!=null?`진입 ${Number(t.entry_price).toLocaleString('ko-KR')}`:'',t.exit_price!=null?`청산 ${Number(t.exit_price).toLocaleString('ko-KR')}`:'',t.pnl_won!=null?`${Number(t.pnl_won).toLocaleString('ko-KR')}원`:''].filter(Boolean).join(' · ');
             return `<details class="rounded-lg border border-slate-200 dark:border-slate-800 p-2">
               <summary class="cursor-pointer flex justify-between gap-2 list-none"><strong>${escapeHtml(t.name||'-')}</strong><span class="tabular ${tone}">${escapeHtml(pnlTxt)}</span></summary>
-              <div class="text-xs text-slate-500 tabular mt-1">${escapeHtml(t.entry_at||'-')} → ${escapeHtml(t.exit_at||'-')} · 보유 ${escapeHtml(String(t.hold_days??'-'))}일</div>
+              <div class="text-xs text-slate-500 tabular mt-1">${escapeHtml(t.entry_at||'-')} → ${escapeHtml(t.exit_at||'-')} · 보유 ${escapeHtml(String(t.hold_days??'-'))}일${t.hold_bdays!=null?` · 영업일 ${escapeHtml(String(t.hold_bdays))}`:''}</div>
+              ${t.hold_verdict_label?`<div class="text-xs mt-1">보유기간: ${escapeHtml(t.hold_strategy||'미지정')} · ${escapeHtml(t.hold_verdict_label)}</div>`:''}
               <div class="text-xs font-medium mt-1">${escapeHtml(t.exit_category||'청산')}</div>
               <pre class="mono-feed mt-1">${escapeHtml(reasonFull)}</pre>
               ${t.entry_reason?`<div class="text-xs text-slate-500 mt-1">진입: ${escapeHtml(t.entry_reason)}</div>`:''}
@@ -1856,7 +1897,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     };
     (document.getElementById('markSeenBtn')||{}).onclick=markSeenNow;
     async function copyDashUrl(){ try{ await navigator.clipboard.writeText(location.href); flash('URL 복사됨'); }catch(err){ flash('복사 실패: 권한/차단'); } }
-    function paintHideEmptyBtns(){ document.querySelectorAll('.hide-empty-review-btn').forEach(b=>{ b.textContent=hideEmptyReview?'기록 없는 칸 다시 보기':'기록 없는 칸 숨기기'; b.title=hideEmptyReview?'숨긴 빈 칸을 다시 보여 줍니다':'기록이 없는 청산·매수 추격·매도 재주문·유예매도 칸을 숨깁니다'; b.setAttribute('aria-pressed', hideEmptyReview?'true':'false'); }); }
+    function paintHideEmptyBtns(){ document.querySelectorAll('.hide-empty-review-btn').forEach(b=>{ b.textContent=hideEmptyReview?'기록 없는 칸 다시 보기':'기록 없는 칸 숨기기'; b.title=hideEmptyReview?'숨긴 빈 칸을 다시 보여 줍니다':'기록이 없는 청산·보유기간 점검·매수 추격·매도 재주문·유예매도 칸을 숨깁니다'; b.setAttribute('aria-pressed', hideEmptyReview?'true':'false'); }); }
     function setReviewDetailsOpen(open){ document.querySelectorAll('#panel-review details.review-item').forEach(d=>d.open=open); }
     function toggleHideEmptyReview(){ hideEmptyReview=!hideEmptyReview; paintHideEmptyBtns(); savePrefs(); if(activeTab==='review') loadReview(); }
     document.querySelectorAll('.review-expand-all').forEach(b=>b.onclick=()=>setReviewDetailsOpen(true));
@@ -1896,7 +1937,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     };
     document.getElementById('copyReviewBtn').onclick=async()=>{ try{ await navigator.clipboard.writeText(document.getElementById('reviewSummary').textContent||''); flash('요약 복사됨'); }catch(err){ flash('복사 실패: 권한/차단'); }};
     document.getElementById('downloadReviewBtn').onclick=()=>{
-      const payload={days:lastReview.days??reviewDays,as_of:lastReview.as_of||'',summary_lines:lastReview.summary_lines||[],lessons:lastReview.lessons||[],closed_trades:lastReview.closed_trades||[],buy:lastReview.buy||{},sell:lastReview.sell||{},deferred:lastReview.deferred||{}};
+      const payload={days:lastReview.days??reviewDays,as_of:lastReview.as_of||'',summary_lines:lastReview.summary_lines||[],lessons:lastReview.lessons||[],closed_trades:lastReview.closed_trades||[],hold_review:lastReview.hold_review||{},buy:lastReview.buy||{},sell:lastReview.sell||{},deferred:lastReview.deferred||{}};
       const blob=JSON.stringify(payload,null,2); if(exportHasStockCode(blob)){ flash('다운로드 차단'); return; }
       const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([blob],{type:'application/json'})); a.download=`review-${reviewDays}d.json`; a.click(); URL.revokeObjectURL(a.href); flash('복기 내려받기 완료');
     };

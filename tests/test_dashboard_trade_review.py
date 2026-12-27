@@ -115,6 +115,8 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertEqual(len(snap.get("closed_trades") or []), 1)
         self.assertEqual(snap["closed_trades"][0]["name"], "테스트전자")
         self.assertIn("next_action", snap["closed_trades"][0])
+        self.assertIn("hold_review", snap)
+        self.assertEqual(snap["closed_trades"][0].get("hold_verdict"), "unknown")
         buy_recs = snap["buy"]["records"]
         self.assertTrue(any(r.get("next_action") for r in buy_recs))
         defer_recs = snap["deferred"]["records"]
@@ -131,6 +133,120 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertIn("삼성전자", blob)
         self.assertIn("LG전자", blob)
         self.assertTrue(any("매수 추격" in line for line in snap.get("summary_lines") or []))
+
+    def test_hold_period_sell_check_by_strategy(self) -> None:
+        from datetime import datetime
+
+        from dashboard import data_loader as loader
+
+        class _Trip:
+            def __init__(self, **kwargs):
+                self.name = kwargs.get("name", "점검종목")
+                self.code = kwargs.get("code", "")
+                self.entry_time = kwargs["entry_time"]
+                self.exit_time = kwargs["exit_time"]
+                self.exit_category = kwargs.get("exit_category", "자동 청산")
+                self.exit_reason = kwargs.get("exit_reason", "손절")
+                self.entry_reason = kwargs.get("entry_reason", "")
+                self.entry_strategy = kwargs.get("entry_strategy", "auto_buy")
+                self.exit_strategy = kwargs.get("exit_strategy", "auto_stop")
+                self.pnl_pct = 1.0
+                self.pnl = 1000
+                self.hold_days = 1.0
+
+        trips = [
+            _Trip(
+                name="단타종목",
+                code="111111",
+                entry_time=datetime(2026, 12, 18, 10, 0),
+                exit_time=datetime(2026, 12, 18, 14, 30),
+                entry_reason="단타 조건 편입",
+            ),
+            _Trip(
+                name="스윙종목",
+                code="222222",
+                entry_time=datetime(2026, 12, 14, 10, 0),
+                exit_time=datetime(2026, 12, 29, 11, 0),
+                entry_reason="스윙 조건 편입",
+            ),
+            _Trip(
+                name="역매종목",
+                code="333333",
+                entry_time=datetime(2026, 12, 14, 10, 0),
+                exit_time=datetime(2026, 12, 21, 15, 20),
+                exit_reason="전략 보유 기한 만기 청산",
+                entry_reason="역매공파 조건 편입",
+            ),
+            _Trip(
+                name="늦은단타",
+                code="444444",
+                entry_time=datetime(2026, 12, 18, 10, 0),
+                exit_time=datetime(2026, 12, 22, 10, 0),
+                entry_reason="단기 매수",
+            ),
+        ]
+
+        class _Review:
+            pass
+
+        _Review.trips = trips
+
+        meta = {
+            "555555": {
+                "strategy_key": "스윙",
+                "bought_date": "2026-12-14",
+                "primary_cond_name": "스윙",
+            }
+        }
+        auto = {
+            "items": [
+                {"stk_cd": "555555", "stk_nm": "남은스윙", "qty": 2, "status": "held"},
+            ]
+        }
+
+        with mock.patch(
+            "trading.buy_followup.load_buy_followup_outcomes", return_value=[]
+        ), mock.patch(
+            "trading.sell_followup.load_sell_followup_outcomes", return_value=[]
+        ), mock.patch(
+            "trading.deferred_sell.load_defer_outcomes", return_value=[]
+        ), mock.patch(
+            "trading.trade_review.review_trades", return_value=_Review()
+        ), mock.patch(
+            "trading.condition_strategy.load_position_strategy_meta", return_value=meta
+        ), mock.patch(
+            "trading.trade_journal.load_journal", return_value=[]
+        ), mock.patch.object(
+            loader, "_safe_json", side_effect=lambda path, default: (
+                (auto, None) if str(path).endswith("auto_stops.json") else (default, None)
+            )
+        ), mock.patch.object(
+            loader,
+            "_dashboard_now",
+            return_value=datetime(2026, 12, 29, 16, 0, tzinfo=__import__("datetime").timezone.utc),
+        ):
+            snap = loader.load_trade_review(days=30)
+
+        by_name = {row["name"]: row for row in snap["closed_trades"]}
+        self.assertEqual(by_name["단타종목"]["hold_strategy"], "단타(단기)")
+        self.assertEqual(by_name["단타종목"]["hold_verdict"], "within")
+        self.assertEqual(by_name["단타종목"]["hold_bdays"], 0)
+        self.assertEqual(by_name["스윙종목"]["hold_verdict"], "overdue")
+        self.assertEqual(by_name["역매종목"]["hold_verdict"], "expiry")
+        self.assertEqual(by_name["늦은단타"]["hold_strategy"], "단타(단기)")
+        self.assertEqual(by_name["늦은단타"]["hold_verdict"], "overdue")
+        hold = snap["hold_review"]
+        self.assertGreaterEqual(hold["within"], 1)
+        self.assertGreaterEqual(hold["overdue"], 2)
+        self.assertGreaterEqual(hold["expiry"], 1)
+        self.assertEqual(hold["open_overdue"], 1)
+        open_row = next(row for row in hold["rows"] if row.get("kind") == "open_hold")
+        self.assertEqual(open_row["name"], "남은스윙")
+        self.assertEqual(open_row["hold_verdict"], "open_overdue")
+        blob = json.dumps(snap, ensure_ascii=False)
+        for code in ("111111", "222222", "333333", "444444", "555555"):
+            self.assertNotIn(code, blob)
+        self.assertTrue(any("보유 기한" in line for line in snap.get("lessons") or []))
 
     def test_api_review_requires_auth_and_returns_json(self) -> None:
         from dashboard import auth
