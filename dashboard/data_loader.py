@@ -618,6 +618,262 @@ def load_trade_fill_events(
     )
 
 
+_JOB_NAME_KO = {
+    "renewal": "토큰 갱신",
+    "morning": "오전 매수 후보",
+    "pick": "내일의 매수 후보",
+    "sell": "정기 매도 진단",
+    "buy": "정기 자동매수",
+    "real": "타사 계좌 점검",
+    "perf": "추천·복기 성과 갱신",
+    "briefing": "AI 시스템 브리핑",
+    "gitsync": "GitHub 자동 업로드",
+    "elevate": "AI 고도화 제안",
+    "rsv": "사용자 예약 명령",
+    "eod_digest": "장후 외부계좌 로그 요약",
+    "deferred_sells": "장 개시 유예매도 재개",
+    "resume_monitors": "장 개시 모니터 재개",
+}
+_RUN_STATUS_KO = {"ok": "성공", "error": "실패", "skipped": "건너뜀", "running": "실행 중"}
+_PICK_HISTORY = _ROOT / "logs" / "nextday_pick" / "pick_history.jsonl"
+_MORNING_HISTORY = _ROOT / "logs" / "nextday_pick" / "morning_history.jsonl"
+
+
+def _read_jsonl(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    rows: list[dict] = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def _history_event(ts: str, category: str, title: str, body_lines: list[str], names: list[str], source: str) -> dict:
+    from utils.dashboard_events import local_code_name_map, scrub_stock_codes
+
+    name_map = local_code_name_map()
+    clean_names = []
+    for name in names:
+        text = scrub_stock_codes(str(name or ""), name_map).strip()
+        if text and text not in clean_names and not text.isdigit():
+            clean_names.append(text)
+    return {
+        "ts": str(ts or ""),
+        "category": category,
+        "title": scrub_stock_codes(title, name_map)[:160],
+        "body": scrub_stock_codes("\n".join(body_lines), name_map)[:8000],
+        "names": clean_names[:20],
+        "source": source,
+    }
+
+
+def _schedule_run_events() -> list[dict]:
+    from utils.schedule_status import RUNS_PATH, sanitize_error
+
+    events = []
+    for row in _read_jsonl(RUNS_PATH):
+        job_key = str(row.get("job_key") or "").strip()
+        status = str(row.get("status") or "").strip()
+        name = _JOB_NAME_KO.get(job_key, job_key or "스케줄")
+        status_ko = _RUN_STATUS_KO.get(status, status or "기록")
+        slot = str(row.get("slot") or "").strip()
+        duration = int(row.get("duration_ms") or 0)
+        error = sanitize_error(str(row.get("error") or ""))
+        body = [
+            f"실행 시각 {str(row.get('at') or '')[:19].replace('T', ' ')}",
+            f"작업 {name}",
+            f"결과 {status_ko}",
+        ]
+        if slot:
+            body.append(f"예정 시각 {slot}")
+        if duration:
+            body.append(f"소요 {duration}ms")
+        if error:
+            body.append(f"오류 {error}")
+        events.append(
+            _history_event(
+                str(row.get("at") or ""),
+                "SCHEDULE",
+                f"{name} · {status_ko}",
+                body,
+                [],
+                "schedule_run",
+            )
+        )
+    return events
+
+
+def _recommend_events() -> list[dict]:
+    events = []
+    seen: set[tuple] = set()
+    for path, mode_label, time_key, item_key in (
+        (_PICK_HISTORY, "내일의 매수 후보", "run_at", "picks"),
+        (_MORNING_HISTORY, "오전 매수 후보", "ts", "items"),
+    ):
+        for row in _read_jsonl(path):
+            items = row.get(item_key) if isinstance(row.get(item_key), list) else []
+            names = []
+            for item in items:
+                if isinstance(item, dict):
+                    name = str(item.get("name") or "").strip()
+                    if name and name not in names:
+                        names.append(name)
+            ts = str(row.get(time_key) or "")
+            key = (ts, mode_label, tuple(names))
+            if key in seen:
+                continue
+            seen.add(key)
+            body = [
+                f"추천 시각 {ts[:19].replace('T', ' ')}",
+                f"구분 {mode_label}",
+                f"종목 {len(names)}개",
+            ]
+            if names:
+                body.append("목록 " + ", ".join(names[:12]))
+            events.append(
+                _history_event(
+                    ts,
+                    "RECOMMEND",
+                    f"{mode_label} {len(names)}종목",
+                    body,
+                    names,
+                    "recommend",
+                )
+            )
+    return events
+
+
+def _deploy_notice_events() -> list[dict]:
+    from utils.changelog import load_change_notices
+
+    events = []
+    for row in load_change_notices():
+        title = str(row.get("title") or "배포 변경").strip()
+        pr = row.get("pr")
+        pr_label = f"PR #{pr}" if pr else "배포 기록"
+        details = row.get("details") if isinstance(row.get("details"), list) else []
+        body = [
+            f"배포 시각 {str(row.get('at') or '')[:19].replace('T', ' ')}",
+            pr_label,
+            str(row.get("summary") or "").strip(),
+        ]
+        body.extend(str(item).strip() for item in details[:6] if str(item).strip())
+        events.append(
+            _history_event(
+                str(row.get("at") or ""),
+                "DEPLOY",
+                f"{pr_label} · {title}",
+                [line for line in body if line],
+                [],
+                "deploy_notice",
+            )
+        )
+    return events
+
+
+def _ops_error_events() -> list[dict]:
+    from utils.dashboard_events import EVENTS_PATH
+    from utils.ops_events import EVENTS_PATH as OPS_PATH
+
+    events = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def add(ts: str, source: str, message: str) -> None:
+        key = (str(ts or "")[:19], str(source or ""), str(message or "")[:200])
+        if key in seen or not message:
+            return
+        seen.add(key)
+        label = source.replace("ops:", "") or "운영"
+        events.append(
+            _history_event(
+                ts,
+                "ERROR",
+                f"{label} · {message[:80]}",
+                [
+                    f"발생 시각 {str(ts or '')[:19].replace('T', ' ')}",
+                    f"출처 {label}",
+                    f"내용 {message}",
+                ],
+                [],
+                "ops_error",
+            )
+        )
+
+    for row in _read_jsonl(OPS_PATH):
+        level = str(row.get("level") or "error").lower()
+        if level not in ("error", "critical", "fail"):
+            continue
+        add(str(row.get("at") or ""), str(row.get("source") or ""), str(row.get("message") or ""))
+
+    event_files = [EVENTS_PATH]
+    event_files.extend(sorted(EVENTS_PATH.parent.glob("dashboard_events_*.jsonl")))
+    for path in event_files:
+        for row in _read_jsonl(path):
+            source = str(row.get("source") or "")
+            if not source.startswith("ops:"):
+                continue
+            if str(row.get("category") or "").upper() != "ERROR":
+                continue
+            add(str(row.get("ts") or ""), source, str(row.get("body") or row.get("title") or ""))
+    return events
+
+
+def load_overview_history_events(
+    *,
+    category: str | None = None,
+    q: str | None = None,
+    limit: int = 100,
+) -> dict:
+    """개요 스케줄/추천·배포/오류 필터. 알림 문구 키워드가 아니라 실제 기록을 보여 준다."""
+    cat = str(category or "").strip().upper()
+    query = str(q or "").strip().lower()
+    limit = max(1, min(int(limit or 100), 500))
+    if cat == "SCHEDULE":
+        rows = _schedule_run_events() + _recommend_events()
+    elif cat == "DEPLOY":
+        rows = _deploy_notice_events() + _ops_error_events()
+    else:
+        rows = []
+    rows.sort(key=lambda item: str(item.get("ts") or ""), reverse=True)
+    if query:
+        rows = [
+            item
+            for item in rows
+            if query in f"{item.get('title')}\n{item.get('body')}\n{' '.join(item.get('names') or [])}".lower()
+        ]
+    schedule_count = sum(1 for item in rows if item.get("source") == "schedule_run")
+    recommend_count = sum(1 for item in rows if item.get("source") == "recommend")
+    deploy_count = sum(1 for item in rows if item.get("source") == "deploy_notice")
+    error_count = sum(1 for item in rows if item.get("source") == "ops_error")
+    events = rows[:limit]
+    return scrub_secrets(
+        {
+            "events": events,
+            "data_warning": "" if events else "no_history",
+            "history_summary": {
+                "count": len(rows),
+                "shown": len(events),
+                "schedule_count": schedule_count,
+                "recommend_count": recommend_count,
+                "deploy_count": deploy_count,
+                "error_count": error_count,
+            },
+        }
+    )
+
+
 def _count_today_events() -> dict:
     from utils.dashboard_events import load_dashboard_events
 

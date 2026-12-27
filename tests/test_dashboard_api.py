@@ -73,7 +73,7 @@ class DashboardAuthApiTest(unittest.TestCase):
         self.assertEqual(health.status_code, 200)
         body = health.json()
         self.assertEqual(body.get("status"), "ok")
-        self.assertEqual(body.get("ui_version"), "5.16")
+        self.assertEqual(body.get("ui_version"), "5.17")
 
     def test_login_success_and_rate_limit(self) -> None:
         ok = self.client.post(
@@ -496,6 +496,144 @@ class DashboardPasswordChangeTest(unittest.TestCase):
 
             whole_titles = [ev.get("title") or "" for ev in whole.json().get("events") or []]
             self.assertTrue(any("auto buy 오류" in title for title in whole_titles))
+
+    def test_overview_schedule_deploy_filters_use_real_records(self) -> None:
+        from dashboard import data_loader as loader
+        from utils import changelog as cl
+        from utils import dashboard_events as de
+        from utils import ops_events as ops
+        from utils import schedule_status as sched
+
+        self.client.post(
+            "/login",
+            data={"username": self.username, "password": self.password},
+            follow_redirects=False,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_dir = root / "logs"
+            pick_dir = log_dir / "nextday_pick"
+            notice_dir = root / "config" / "data"
+            pick_dir.mkdir(parents=True)
+            notice_dir.mkdir(parents=True)
+            (log_dir / "schedule_runs.jsonl").write_text(
+                json.dumps(
+                    {
+                        "at": "2026-12-25T09:00:04+09:00",
+                        "job_key": "buy",
+                        "scheduler": "exit",
+                        "slot": "09:00",
+                        "status": "ok",
+                        "duration_ms": 1200,
+                        "error": "",
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (pick_dir / "pick_history.jsonl").write_text(
+                json.dumps(
+                    {
+                        "run_at": "2026-12-25T21:00:11",
+                        "mode": "nextday",
+                        "picks": [
+                            {"code": "005930", "name": "삼성전자"},
+                            {"code": "000660", "name": "SK하이닉스"},
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (pick_dir / "morning_history.jsonl").write_text("", encoding="utf-8")
+            (notice_dir / "change_notices.jsonl").write_text(
+                json.dumps(
+                    {
+                        "id": "n-test",
+                        "at": "2026-12-25T18:10:00",
+                        "title": "개요 필터 수정",
+                        "summary": "실제 기록만 표시",
+                        "details": ["스케줄 실행 이력을 표시"],
+                        "pr": 199,
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            ops_path = log_dir / "ops" / "events.jsonl"
+            ops_path.parent.mkdir()
+            ops_path.write_text(
+                json.dumps(
+                    {
+                        "at": "2026-12-25T11:15:34",
+                        "source": "autobuy",
+                        "level": "error",
+                        "message": "float() NAType",
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            events_path = log_dir / "dashboard_events.jsonl"
+            events_path.write_text(
+                json.dumps(
+                    {
+                        "ts": "2026-12-25T11:20:00+09:00",
+                        "category": "SCHEDULE",
+                        "title": "watch 추천 스케줄 문구",
+                        "body": "이 알림에는 추천과 스케줄 글자만 있습니다",
+                        "names": [],
+                        "source": "telegram",
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+                + json.dumps(
+                    {
+                        "ts": "2026-12-25T11:21:00+09:00",
+                        "category": "DEPLOY",
+                        "title": "cloud 배포 오류 문구",
+                        "body": "배포와 오류라는 글자만 있는 알림",
+                        "names": [],
+                        "source": "telegram",
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(sched, "RUNS_PATH", log_dir / "schedule_runs.jsonl"), mock.patch.object(
+                loader, "_PICK_HISTORY", pick_dir / "pick_history.jsonl"
+            ), mock.patch.object(loader, "_MORNING_HISTORY", pick_dir / "morning_history.jsonl"), mock.patch.object(
+                cl, "ROOT", root
+            ), mock.patch.object(ops, "EVENTS_PATH", ops_path), mock.patch.object(de, "EVENTS_PATH", events_path):
+                sched_res = self.client.get("/api/events", params={"category": "SCHEDULE"})
+                deploy_res = self.client.get("/api/events", params={"category": "DEPLOY"})
+            self.assertEqual(sched_res.status_code, 200)
+            sched_body = sched_res.json()
+            sched_text = sched_res.text
+            self.assertIn("정기 자동매수", sched_text)
+            self.assertIn("09:00:04", sched_text)
+            self.assertIn("삼성전자", sched_text)
+            self.assertIn("SK하이닉스", sched_text)
+            self.assertNotIn("watch 추천 스케줄 문구", sched_text)
+            self.assertNotIn("005930", sched_text)
+            self.assertEqual(sched_body["history_summary"]["schedule_count"], 1)
+            self.assertEqual(sched_body["history_summary"]["recommend_count"], 1)
+
+            self.assertEqual(deploy_res.status_code, 200)
+            deploy_text = deploy_res.text
+            self.assertIn("PR #199", deploy_text)
+            self.assertIn("개요 필터 수정", deploy_text)
+            self.assertIn("float() NAType", deploy_text)
+            self.assertIn("11:15:34", deploy_text)
+            self.assertNotIn("cloud 배포 오류 문구", deploy_text)
+            self.assertEqual(deploy_res.json()["history_summary"]["deploy_count"], 1)
+            self.assertEqual(deploy_res.json()["history_summary"]["error_count"], 1)
 
 
 class DashboardEventsClassifyTest(unittest.TestCase):

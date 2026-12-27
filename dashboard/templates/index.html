@@ -773,7 +773,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     let toastMuted=false, feedLimit=80, reviewNameQ='', accentTheme='teal', frozen=false, lastSeenAt=0, searchHistory=[], hideEmptyReview=false, positionsLoaded=false, healthAbs=false, lastToast=null, feedScrollTop=0, feedExpanded=false;
     let buySel=[], sellSel=[], deferSel=[];
     let pnlChart, guardChart, es=null;
-    let lastPositions={positions:[],data_warning:''}, lastEvents=[], lastReview={}, lastOverview={}, lastFillSummary=null;
+    let lastPositions={positions:[],data_warning:''}, lastEvents=[], lastReview={}, lastOverview={}, lastFillSummary=null, lastHistorySummary=null;
     let lastEventKey='', eventSearchTimer=null, nowMs=Date.now(), lastFetchMs=Date.now();
     let latestBriefing='';
 
@@ -796,7 +796,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     function statusLabel(map,s){ if(!s) return '-'; return map[s]||'기타 상태'; }
     const POS_SOURCE_LABEL={auto_stop:'자동 손절·익절',deferred_sell:'보류 매도',external:'외부 보유',account:'계좌 보유'};
     const POS_STATUS_LABEL={held:'보유',pending:'체결 대기',deferred:'매도 보류',external:'외부 보유',waiting:'대기 중',active:'가동 중',inactive:'중지됨',failed:'오류 중단',unknown:'확인 불가',unavailable:'조회 불가'};
-    const CAT_LABEL_KO={BUY:'매수',SELL:'매도',STOP:'손절',GUARD:'차단',SCHEDULE:'일정',DEPLOY:'배포',ERROR:'오류',INFO:'정보'};
+    const CAT_LABEL_KO={BUY:'매수',SELL:'매도',STOP:'손절',GUARD:'차단',SCHEDULE:'일정',RECOMMEND:'추천',DEPLOY:'배포',ERROR:'오류',INFO:'정보'};
     const PLAYBOOK_FALLBACK_KO={OFFSET_PAIR:'수익·손실 상계',SMALL_TRIM:'소액 손실 잡주 정리',LOSS_BUFFER_STEP:'계단식 분할 손절',REBOUND_LIMIT_LADDER:'반등 지정가 분할 탈출',TIME_STOP_SWAP:'정체·저점수 종목 현금화',CROSS_DUP_DEOVERLAP:'교차 중복·섹터 쏠림 축소'};
     const PRICE_SOURCE_KO={snapshot:'스냅샷',holding_field:'보유장부',avg_price_fallback:'평단가 기준',mixed_snapshot_holding:'최신 스냅샷과 보유장부 기록가',mixed_fallback:'일부 평단가 대체(시세 없음)',mixed:'혼합 가격 기준'};
     function catLabelKo(cat){ const key=String(cat||'').toUpperCase(); return CAT_LABEL_KO[key]||'기타'; }
@@ -1057,14 +1057,17 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         const catHit=CATS.find(c=>c.id===activeCat);
         const q=(document.getElementById('eventSearch')||{}).value||'';
         const fill=lastFillSummary;
+        const hist=lastHistorySummary;
         const fillNote=fill?(' · 실제 체결 '+fill.count+'건 · 종목 '+fill.name_count+'개 · 최근 '+fill.lookback_days+'일'+(fill.stop_count?(' · 손절 '+fill.stop_count+'건'):'')):'';
-        feedStatus.textContent='적용 필터: '+(catHit?catHit.label:'전체')+(String(q).trim()?' · 검색 '+String(q).trim():'')+fillNote+' · 표시 '+lastEvents.length+'건';
+        const histNote=hist?(activeCat==='SCHEDULE'?(' · 실제 기록 '+hist.count+'건 · 스케줄 '+hist.schedule_count+' · 추천 '+hist.recommend_count):(' · 실제 기록 '+hist.count+'건 · 배포 '+hist.deploy_count+' · 오류 '+hist.error_count)):'';
+        feedStatus.textContent='적용 필터: '+(catHit?catHit.label:'전체')+(String(q).trim()?' · 검색 '+String(q).trim():'')+fillNote+histNote+' · 표시 '+lastEvents.length+'건';
       }
       document.getElementById('feedCard').classList.remove('feed-compact');
       if(!lastEvents.length){
         const tradeFilter=activeCat==='BUY'||activeCat==='SELL';
-        const emptyTitle=tradeFilter?'실제 체결 이력 없음':'표시할 이벤트 없음';
-        const emptyBody=tradeFilter?(activeCat==='BUY'?'최근 실제 매수 체결이 없습니다. 알림 문구의 매수 글자는 여기에 넣지 않습니다.':'최근 실제 매도·손절 체결이 없습니다. 알림 문구의 매도·손절 글자는 여기에 넣지 않습니다.'):(activeCat||document.getElementById('eventSearch').value?'필터·검색 조건을 넓혀 보세요.':'이벤트가 쌓이면 여기에 표시됩니다.');
+        const recordFilter=activeCat==='SCHEDULE'||activeCat==='DEPLOY';
+        const emptyTitle=tradeFilter?'실제 체결 이력 없음':(recordFilter?'실제 기록 없음':'표시할 이벤트 없음');
+        const emptyBody=tradeFilter?(activeCat==='BUY'?'최근 실제 매수 체결이 없습니다. 알림 문구의 매수 글자는 여기에 넣지 않습니다.':'최근 실제 매도·손절 체결이 없습니다. 알림 문구의 매도·손절 글자는 여기에 넣지 않습니다.'):(recordFilter?(activeCat==='SCHEDULE'?'실제 스케줄 실행·추천 기록이 없습니다. 알림 문구의 스케줄·추천 글자는 여기에 넣지 않습니다.':'실제 배포·오류 기록이 없습니다. 알림 문구의 배포·오류 글자는 여기에 넣지 않습니다.'):(activeCat||document.getElementById('eventSearch').value?'필터·검색 조건을 넓혀 보세요.':'이벤트가 쌓이면 여기에 표시됩니다.'));
         box.innerHTML=`<div class="text-sm empty-accent"><p class="font-semibold mb-1">${emptyTitle}</p><p class="text-slate-500">${emptyBody}</p>${(activeCat||document.getElementById('eventSearch').value)?`<button type="button" id="clearFeedFilters" class="mt-2 text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">필터 초기화</button>`:''}</div>`;
         const clr=document.getElementById('clearFeedFilters'); if(clr) clr.onclick=()=>{ activeCat=''; document.getElementById('eventSearch').value=''; refreshPills(); savePrefs(); loadEvents(); };
         return;
@@ -1075,7 +1078,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         const tsMs=Date.parse(ev.ts||'');
         const isNew=Number.isFinite(tsMs) && lastSeenAt>0 && tsMs>lastSeenAt;
         if(isNew) card.classList.add('feed-new');
-        const catCls=cat==='BUY'?'bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-200':(cat==='SELL'||cat==='STOP')?'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200':cat==='SCHEDULE'?'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200':'bg-slate-200 dark:bg-slate-800';
+        const catCls=cat==='BUY'?'bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-200':(cat==='SELL'||cat==='STOP')?'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200':(cat==='SCHEDULE'||cat==='RECOMMEND')?'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200':'bg-slate-200 dark:bg-slate-800';
         const names=(ev.names||[]).filter(Boolean).map(n=>`<span class="ml-1 text-xs px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200">${escapeHtml(n)}</span>`).join('');
         const sum=document.createElement('summary'); sum.className='cursor-pointer text-sm';
         sum.innerHTML=`<span class="text-slate-500 tabular" title="${escapeHtml(ev.ts||'')}">${escapeHtml(formatFeedTs(ev.ts))}</span><span class="ml-2 text-xs px-1.5 py-0.5 rounded ${catCls}">${escapeHtml(catLabelKo(cat))}</span>${isNew?'<span class="new-badge">NEW</span>':''}<span class="ml-2 font-medium">${escapeHtml(ev.title||'')}</span>${names}`;
@@ -1241,10 +1244,12 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       if(!lastEvents.length) document.getElementById('feed').innerHTML='<div class="skeleton"></div><div class="skeleton short"></div><div class="skeleton"></div><div class="skeleton short"></div>';
       const d=await jget(u); const events=d.events||[];
       lastFillSummary=(activeCat==='BUY'||activeCat==='SELL')?(d.fill_summary||{count:0,name_count:0,lookback_days:14,stop_count:0}):null;
+      lastHistorySummary=(activeCat==='SCHEDULE'||activeCat==='DEPLOY')?(d.history_summary||{count:0,schedule_count:0,recommend_count:0,deploy_count:0,error_count:0}):null;
       const newest=events[0]; const key=newest?`${newest.ts}|${newest.category}|${newest.title}`:'';
       if(lastEventKey && key && key!==lastEventKey){ const cat=String(newest.category||'').toUpperCase(); if(cat==='BUY'||cat==='SELL'||cat==='STOP') showToast(`${catLabelKo(cat)} · ${String(newest.title||'새 이벤트').slice(0,48)}`, cat==='STOP'?'SELL':cat); }
       if(key) lastEventKey=key; renderFeed(events); lastFetchMs=Date.now();
-      const sched=events.filter(e=>String(e.category||'').toUpperCase()==='SCHEDULE').slice(0,8);
+      const schedSrc=activeCat==='SCHEDULE'?events:((await jget('/api/events?category=SCHEDULE&limit=8')).events||[]);
+      const sched=schedSrc.slice(0,8);
       const box=document.getElementById('briefSchedule');
       box.innerHTML=sched.length?sched.map(ev=>`<div class="rounded border border-slate-700 p-2"><div class="text-xs text-slate-500 tabular">${escapeHtml((ev.ts||'').slice(0,19))}</div><div class="font-medium">${escapeHtml(ev.title||'')}</div><pre class="mono-feed mt-1">${escapeHtml((ev.body||'').slice(0,400))}</pre></div>`).join(''):'<p class="text-slate-500">관련 일정 없음</p>';
     }
