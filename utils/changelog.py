@@ -114,6 +114,10 @@ def _applied_path(base: Path) -> Path:
     return base / "applied_notices.json"
 
 
+def _announced_path(base: Path) -> Path:
+    return base / "announced_notices.json"
+
+
 def load_change_notices(root: Path | None = None) -> list[dict]:
     path = notices_path(root)
     if not path.is_file():
@@ -145,6 +149,29 @@ def _load_applied_notice_ids(base: Path) -> set[str]:
     if isinstance(raw, dict):
         return {str(x) for x in (raw.get("ids") or [])}
     return set()
+
+
+def _load_announced_notice_ids(base: Path) -> set[str] | None:
+    path = _announced_path(base)
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    if isinstance(raw, list):
+        return {str(x) for x in raw}
+    if isinstance(raw, dict):
+        return {str(x) for x in (raw.get("ids") or [])}
+    return set()
+
+
+def _save_announced_notice_ids(ids: set[str], base: Path) -> None:
+    base.mkdir(parents=True, exist_ok=True)
+    path = _announced_path(base)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"ids": sorted(ids)}, ensure_ascii=False, indent=0), encoding="utf-8")
+    tmp.replace(path)
 
 
 def _mark_notice_applied(notice_id: str, base: Path) -> None:
@@ -597,9 +624,18 @@ def _apply_notice_to_entry(entry: Entry, notice: dict) -> None:
         entry.kind = KIND_MANUAL
 
 
+def _pending_change_paths(root: Path, base: Path) -> set[str]:
+    try:
+        changes, _, _ = scan(root=root, base=base)
+    except OSError:
+        return set()
+    return {c.path for c in changes}
+
+
 def attach_missing_prs_from_notices(*, root: Path | None = None, base: Path | None = None) -> int:
     """로컬 이력에 PR이 없으면 동기 알림 파일 겹침으로 GitHub PR 번호를 붙인다."""
     root, base = root or ROOT, base or BASE_DIR
+    pending_paths = _pending_change_paths(root, base)
     with _lock:
         entries = load_entries(base)
         if not entries:
@@ -667,6 +703,10 @@ def attach_missing_prs_from_notices(*, root: Path | None = None, base: Path | No
                 except (TypeError, ValueError):
                     continue
                 if pr_n in used_prs:
+                    continue
+                # 아직 기록하지 않은 배포 파일과 겹치면, 이전 자동 감지에 붙이지 않는다
+                nfiles = {str(p) for p in (notice.get("files") or []) if p}
+                if pending_paths and (not nfiles or nfiles & pending_paths):
                     continue
                 if not _notice_near_entry(notice, entry, hours=48):
                     continue
@@ -1017,9 +1057,8 @@ def _three_line_content_summary(e: Entry, *, base: Path | None = None) -> list[s
         t = str(d).strip()
         if t:
             candidates.append(t)
-    # 요건 설명이 부족할 때만 설정 키·함수명 하이라이트 (파일명 나열은 하지 않음)
-    if len(candidates) < 3:
-        candidates.extend(_patch_readable_highlights(e, base=base, limit=3))
+    # 대시보드 고도화 이력과 같이 요건 문장만 보여 주고, 함수명·설정 키는 넣지 않는다
+    del base
     for raw in candidates:
         if _is_dup_notice_bit(raw, bits, title=e.title or ""):
             continue
@@ -1031,7 +1070,7 @@ def _three_line_content_summary(e: Entry, *, base: Path | None = None) -> list[s
         if len(bits) >= 3:
             break
     if not bits:
-        bits = ["개발 요건 요약이 없습니다. 아래 상세 번호으로 확인하세요."]
+        bits = ["개발 요건 요약이 없습니다."]
     out: list[str] = []
     for b in bits[:3]:
         if len(b) > 120:
@@ -1065,6 +1104,154 @@ def detect_notice_text(
     text = "\n".join(lines)
     if len(text) > 3500:
         text = text[:3500] + "\n...(생략)"
+    return text
+
+
+def _notice_pr(notice: dict) -> int | None:
+    try:
+        pr = notice.get("pr")
+        if pr in (None, "", 0, "0"):
+            return None
+        return int(pr)
+    except (TypeError, ValueError):
+        return None
+
+
+def notice_user_lines(notice: dict) -> list[str]:
+    """대시보드 고도화 이력과 같은 제목·요약·상세. 파일·함수명은 넣지 않는다."""
+    pr = _notice_pr(notice)
+    title = str(notice.get("title") or "").strip() or "제목 없음"
+    when = _when(str(notice.get("at") or ""))
+    head = f"PR #{pr} {when} {title}" if pr else f"{when} {title}"
+    lines = [head]
+    summary = str(notice.get("summary") or "").strip()
+    if summary:
+        lines.append(f"  {summary}")
+    for item in notice.get("details") or []:
+        text = str(item).strip()
+        if text and text != summary:
+            lines.append(f" - {text}")
+    return lines
+
+
+def notice_detail_lines(notice: dict) -> list[str]:
+    pr = _notice_pr(notice)
+    title = str(notice.get("title") or "").strip() or "제목 없음"
+    head = f"[변경 이력 PR #{pr}] {title}" if pr else f"[변경 이력] {title}"
+    lines = [head, f"* 일시: {_when(str(notice.get('at') or ''))}"]
+    summary = str(notice.get("summary") or "").strip()
+    if summary:
+        lines.append(f"* 요약: {summary}")
+    details = [str(x).strip() for x in (notice.get("details") or []) if str(x).strip()]
+    if details:
+        lines.append("* 상세")
+        lines += [f" - {d}" for d in details]
+    return lines
+
+
+def find_notice_by_pr(number: int, root: Path | None = None) -> dict | None:
+    hits = [n for n in load_change_notices(root) if _notice_pr(n) == int(number)]
+    return hits[-1] if hits else None
+
+
+def user_history_notices(*, count: int = 15, root: Path | None = None) -> list[dict]:
+    """대시보드와 같은 배포 요건 목록. 최신 순."""
+    notices = [n for n in load_change_notices(root) if str(n.get("title") or "").strip() or _notice_pr(n)]
+    notices.sort(key=lambda n: str(n.get("at") or ""), reverse=True)
+    return notices[: max(1, count)]
+
+
+def _notice_after_previous(notice: dict, previous_at: str) -> bool:
+    """이전 재기동 이후에 올라온 배포 알림인지. UTC·KST 9시간 차이를 보정한다."""
+    notice_at = _parse_at(notice.get("at") or "")
+    entry_at = _parse_at(previous_at)
+    if notice_at is None or entry_at is None:
+        return True
+    raw = (notice_at - entry_at).total_seconds()
+    if abs(abs(raw) - 9 * 3600) <= 2 * 3600:
+        aligned = notice_at + timedelta(hours=9) if raw < 0 else notice_at - timedelta(hours=9)
+        return aligned > entry_at
+    return raw > 0
+
+
+def pending_deploy_notices(
+    *,
+    previous_at: str = "",
+    root: Path | None = None,
+    base: Path | None = None,
+) -> list[dict]:
+    """아직 텔레그램에 알리지 않은 PR 배포 알림. 오래된 순."""
+    root, base = root or ROOT, base or BASE_DIR
+    notices = [n for n in load_change_notices(root) if _notice_pr(n) and n.get("id")]
+    announced = _load_announced_notice_ids(base)
+    if announced is None:
+        announced = set()
+        for notice in notices:
+            recent = _notice_recent(notice, hours=36)
+            fresh = (not previous_at) or _notice_after_previous(notice, previous_at)
+            if not (recent and fresh):
+                announced.add(str(notice["id"]))
+        _save_announced_notice_ids(announced, base)
+    pending = [
+        n for n in notices
+        if str(n.get("id")) not in announced and _notice_recent(n, hours=36)
+    ]
+    pending.sort(key=lambda n: str(n.get("at") or ""))
+    return pending
+
+
+def mark_notices_announced(notices: list[dict], base: Path | None = None) -> None:
+    base = base or BASE_DIR
+    ids = _load_announced_notice_ids(base) or set()
+    for notice in notices:
+        nid = str(notice.get("id") or "")
+        if nid:
+            ids.add(nid)
+    _save_announced_notice_ids(ids, base)
+
+
+def deploy_notice_text(notices: list[dict]) -> str:
+    """재기동 알림 본문. 대시보드 고도화 이력과 같은 내용."""
+    blocks = ["\n".join(notice_user_lines(n)) for n in notices]
+    body = "\n\n".join(blocks)
+    tail: list[str] = []
+    try:
+        from utils.app_version import version_label
+
+        tail.append(f"> 버전: {version_label()}")
+    except Exception:
+        pass
+    latest_pr = _notice_pr(notices[-1]) if notices else None
+    if latest_pr:
+        tail.append(f"> 상세: 변경이력 {latest_pr}")
+    text = body if not tail else body + "\n" + "\n".join(tail)
+    if len(text) > 3500:
+        text = text[:3500] + "\n...(생략)"
+    return text
+
+
+def prepare_startup_changelog(*, root: Path | None = None, base: Path | None = None) -> str | None:
+    """시작 시 소스 스냅샷을 갱신하고, 대시보드와 같은 배포 알림 본문을 만든다."""
+    root, base = root or ROOT, base or BASE_DIR
+    before = load_entries(base)
+    previous_at = before[-1].at if before else ""
+    entry = record(title="자동 감지 (프로그램 시작 시)", root=root, base=base)
+    attach_missing_prs_from_notices(root=root, base=base)
+    pending = pending_deploy_notices(previous_at=previous_at, root=root, base=base)
+    if entry is not None and pending and not entry.pr:
+        latest = pending[-1]
+        entries = load_entries(base)
+        for item in entries:
+            if item.id == entry.id:
+                _apply_notice_to_entry(item, latest)
+                if item.notice_id:
+                    _mark_notice_applied(item.notice_id, base)
+                break
+        _rewrite_entries(entries, base)
+    if not pending:
+        return None
+    text = deploy_notice_text(pending)
+    mark_notices_announced(pending, base)
     return text
 
 

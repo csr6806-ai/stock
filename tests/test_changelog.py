@@ -109,6 +109,15 @@ class RecordTest(_Project):
         self.assertEqual(len(content_lines), 3)
         # 요약과 동일한 상세는 한 번만
         self.assertEqual(notice.count("첫 요약 문장"), 1)
+        shown = "\n".join(cl.notice_user_lines({
+            "title": "다파일 변경",
+            "summary": "첫 요약 문장",
+            "details": ["첫 요약 문장", "상세2", "상세3", "상세4"],
+            "at": entry.at,
+            "pr": 10,
+        }))
+        self.assertIn("상세4", shown)
+        self.assertNotIn("trading/", shown)
 
     def test_auto_detect_notice_is_human_readable(self) -> None:
         """자동 감지는 raw JSON 조각 대신 영역·키 요약 3줄."""
@@ -149,10 +158,9 @@ class RecordTest(_Project):
                 msg=f"raw json fragment in notice: {ln!r}",
             )
         blob = "\n".join(content)
-        self.assertTrue(
-            "설정" in blob or "max_soften_flags" in blob or "evaluate_compound_soften" in blob,
-            msg=blob,
-        )
+        self.assertNotIn("evaluate_compound_soften", blob)
+        self.assertNotIn("max_soften_flags", blob)
+        self.assertNotIn("코드:", notice)
         self.assertTrue(all("trading/" not in ln for ln in content), msg=blob)
 
     def test_synced_notice_fills_startup_and_shows_pr(self) -> None:
@@ -189,7 +197,7 @@ class RecordTest(_Project):
         self.assertIn("edited_message", notice)
         self.assertNotIn("trading/a.py", notice)
         self.assertIn("> 상세: 변경이력 29", notice)
-        self.assertIn("> 버전: v5.06", notice)
+        self.assertIn("> 버전: v5.07", notice)
         self.assertFalse(notice.rstrip().endswith("변경이력 2"))
         # 한 번 적용되면 재매칭 안 함
         (self.root / "trading" / "a.py").write_text("A = 10\nB = 2\n", encoding="utf-8")
@@ -236,10 +244,12 @@ class CommandTest(_Project):
             (self.root / "trading" / "a.py").write_text("A = 5\n", encoding="utf-8")
             self.record("A 수정", summary="A 값을 5로 맞춤", details=["테스트용"], kind=cl.KIND_MANUAL)
             listing = changelog_cmd.handle_changelog("변경이력")
-            self.assertIn("[변경 이력] 최근 2건 / 전체 2건", listing)
-            self.assertLess(listing.index("#2"), listing.index("#1"))  # 최신 순
+            self.assertIn("[변경 이력] 최근 1건", listing)
+            self.assertIn("A 수정", listing)
             self.assertIn("A 값을 5로 맞춤", listing)
-            self.assertIn("[변경 이력 #2] A 수정", changelog_cmd.handle_changelog("/changelog 2"))
+            self.assertNotIn("trading/a.py", listing)
+            self.assertIn("[변경 이력] A 수정", changelog_cmd.handle_changelog("/changelog 2"))
+            self.assertNotIn("trading/a.py", changelog_cmd.handle_changelog("/changelog 2"))
             with mock.patch.object(changelog_cmd, "send_document") as send:
                 reply = changelog_cmd.handle_changelog("변경이력 diff 2")
             self.assertTrue(send.called)
@@ -255,10 +265,13 @@ class CommandTest(_Project):
             (self.root / "trading" / "a.py").write_text("A = 8\n", encoding="utf-8")
             self.record("A 수정", summary="A 값을 8로 맞춤", details=["테스트용"], kind=cl.KIND_MANUAL, pr=119)
             listing = changelog_cmd.handle_changelog("변경이력")
-            self.assertIn("#119", listing)
+            self.assertIn("PR #119", listing)
             self.assertNotIn("이력 #2", listing)
+            self.assertNotIn("trading/a.py", listing)
             detail = changelog_cmd.handle_changelog("변경이력 119")
-            self.assertIn("[변경 이력 #119]", detail)
+            self.assertIn("[변경 이력 PR #119]", detail)
+            self.assertIn("A 값을 8로 맞춤", detail)
+            self.assertNotIn("trading/a.py", detail)
             self.assertEqual(cl.find_entry_by_user_number(119, self.base).pr, 119)
 
     def test_backfill_unmatched_local_entry_uses_pr(self) -> None:
@@ -279,11 +292,12 @@ class CommandTest(_Project):
                 root=self.root,
             )
             listing = changelog_cmd.handle_changelog("변경이력")
-            self.assertIn("#119", listing)
+            self.assertIn("PR #119", listing)
+            self.assertIn("누적 상한을 적용", listing)
             self.assertNotIn("#2 ", listing)
             detail = changelog_cmd.handle_changelog("변경이력 119")
-            self.assertIn("[변경 이력 #119]", detail)
-            self.assertEqual(cl.get_entry(auto.id, self.base).pr, 119)
+            self.assertIn("[변경 이력 PR #119]", detail)
+            self.assertIn("단타 3천만", detail)
 
     def test_backfill_ignores_old_overlapping_notice(self) -> None:
         self.record()
@@ -416,8 +430,41 @@ class CommandTest(_Project):
         text = cl.detect_notice_text(entry, base=self.base)
         self.assertTrue(text.startswith("#188 "), msg=text)
         self.assertIn("> 상세: 변경이력 188", text)
-        self.assertIn("> 버전: v5.06", text)
+        self.assertIn("> 버전: v5.07", text)
         self.assertNotIn("> 상세: 변경이력 177", text)
+
+    def test_startup_keeps_new_pr_off_previous_auto_entry(self) -> None:
+        """이전 자동 감지가 남아 있어도, 새 배포 알림은 이번 재기동 번호로 나간다."""
+        self.record()
+        (self.root / "trading" / "a.py").write_text("A = 2\n", encoding="utf-8")
+        old = self.record(title="자동 감지 (프로그램 시작 시)", kind=cl.KIND_AUTO)
+        self.assertIsNotNone(old)
+        self.assertIsNone(old.pr)
+        entries = cl.load_entries(self.base)
+        entries[-1].at = "2026-12-26T21:15:00"
+        cl._rewrite_entries(entries, self.base)
+        cl.publish_change_notice(
+            title="변경이력 번호를 PR·버전과 맞춤",
+            summary="재기동 알림이 대시보드와 같은 PR 번호를 쓴다",
+            details=["상세 번호는 PR 우선", "함수 이름은 알리지 않음"],
+            files=["trading/a.py", "trading/b.py"],
+            pr=189,
+            root=self.root,
+        )
+        (self.root / "trading" / "b.py").write_text("def version_label():\n    return 1\n", encoding="utf-8")
+        text = cl.prepare_startup_changelog(root=self.root, base=self.base)
+        self.assertIsNotNone(text)
+        self.assertIn("PR #189", text)
+        self.assertIn("재기동 알림이 대시보드와 같은 PR 번호를 쓴다", text)
+        self.assertIn("함수 이름은 알리지 않음", text)
+        self.assertIn("> 상세: 변경이력 189", text)
+        self.assertIn("> 버전: v5.07", text)
+        self.assertNotIn("자동 감지", text)
+        self.assertNotIn("version_label", text)
+        self.assertNotIn("코드:", text)
+        self.assertIsNone(cl.get_entry(old.id, self.base).pr)
+        again = cl.prepare_startup_changelog(root=self.root, base=self.base)
+        self.assertIsNone(again)
 
     def test_dispatch_routes(self) -> None:
         from telegram.commands.dispatch import dispatch_command

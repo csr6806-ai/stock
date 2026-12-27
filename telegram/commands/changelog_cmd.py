@@ -18,8 +18,8 @@ DEFAULT_COUNT = 15
 MAX_COUNT = 50
 USAGE = (
     "변경이력 — 프로그램 수정 이력\n"
-    "  변경이력 [개수] — 최근 이력 요약 (기본 15건)\n"
-    "  변경이력 {번호} — 상세 (번호는 GitHub PR 우선)\n"
+    "  변경이력 [개수] — 최근 이력 요약 (기본 15건, 대시보드와 같은 내용)\n"
+    "  변경이력 {번호} — 상세 (번호는 GitHub PR)\n"
     "  변경이력 diff {번호} — 코드 diff 파일 전송\n"
     "  변경이력 scan — 지금 소스 변경 감지·기록"
 )
@@ -37,22 +37,50 @@ def handle_changelog(command: str) -> str:
         return _send_diff(int(parts[1].lstrip("#")))
     if len(parts) == 1 and parts[0].lstrip("#").isdigit():
         value = int(parts[0].lstrip("#"))
+        notice = changelog.find_notice_by_pr(value)
+        if notice is not None:
+            return "\n".join(changelog.notice_detail_lines(notice))
         entry = changelog.find_entry_by_user_number(value)
         if entry is not None:
-            return "\n".join(changelog.detail_lines(entry))
+            if entry.notice_id:
+                matched = next(
+                    (n for n in changelog.load_change_notices() if str(n.get("id")) == str(entry.notice_id)),
+                    None,
+                )
+                if matched is not None:
+                    return "\n".join(changelog.notice_detail_lines(matched))
+            return "\n".join(
+                changelog.notice_detail_lines(
+                    {
+                        "title": entry.title,
+                        "summary": entry.summary,
+                        "details": list(entry.details or []),
+                        "at": entry.at,
+                        "pr": entry.pr,
+                    }
+                )
+            )
         return _list_text(min(value, MAX_COUNT)) if value <= MAX_COUNT else f"#{value} 이력이 없습니다."
     return USAGE
 
 
 def _list_text(count: int) -> str:
+    notices = changelog.user_history_notices(count=count)
+    if notices:
+        lines = [f"[변경 이력] 최근 {len(notices)}건 (최신 순)"]
+        for notice in notices:
+            lines.extend(changelog.notice_user_lines(notice))
+        lines.append("> 상세: 변경이력 {PR번호}")
+        return "\n".join(lines)
     changelog.attach_missing_prs_from_notices()
     entries = changelog.load_entries()
     if not entries:
         return "기록된 변경 이력이 없습니다. (변경이력 scan 으로 기준 스냅샷 생성)"
     recent = list(reversed(entries[-count:]))
     lines = [f"[변경 이력] 최근 {len(recent)}건 / 전체 {len(entries)}건 (최신 순)"]
-    lines += [changelog.summary_line(e, brief=True) for e in recent]
-    lines.append("> 상세: 변경이력 {번호} · 코드 diff: 변경이력 diff {번호} · 번호는 GitHub PR 우선")
+    for entry in recent:
+        lines.append(changelog.summary_line(entry, brief=True, for_notice=True))
+    lines.append("> 상세: 변경이력 {번호} · 번호는 GitHub PR 우선")
     return "\n".join(lines)
 
 
@@ -80,7 +108,16 @@ def _scan_job() -> None:
     if entry is None:
         send_message("[변경이력] 마지막 기록 이후 소스 변경이 없습니다.")
         return
-    send_message(f"[변경이력] 소스 변경 감지\n{changelog.detect_notice_text(entry)}")
+    notice = None
+    if entry.pr:
+        notice = changelog.find_notice_by_pr(entry.pr)
+    if notice is not None:
+        send_message(f"[변경이력] 배포 변경\n{changelog.deploy_notice_text([notice])}")
+        return
+    send_message(
+        "[변경이력] 소스 변경은 감지됐지만 대시보드 배포 요건이 없습니다.\n"
+        f"> 상세: 변경이력 {entry.pr or entry.id}"
+    )
 
 
 def record_on_startup() -> None:
@@ -91,31 +128,13 @@ def record_on_startup() -> None:
 
     def _job() -> None:
         try:
-            before = changelog.load_entries()
-            before_pr = before[-1].pr if before else None
-            before_id = before[-1].id if before else None
-            changelog.attach_missing_prs_from_notices()
-            entry = changelog.record(title="자동 감지 (프로그램 시작 시)")
-            if entry is not None and not entry.pr:
-                changelog.attach_missing_prs_from_notices()
-                entry = changelog.get_entry(entry.id) or entry
+            text = changelog.prepare_startup_changelog()
         except Exception as exc:
             print(f"[changelog] 시작 시 변경 감지 실패: {exc}", flush=True)
             return
-        if entry is None:
-            latest = changelog.load_entries()
-            if (
-                latest
-                and before_id == latest[-1].id
-                and before_pr is None
-                and latest[-1].pr
-            ):
-                entry = latest[-1]
-            else:
-                return
-        print(f"[changelog] {changelog.summary_line(entry)}", flush=True)
-        # 동기 알림 매칭(수정)이든 순수 자동 감지든, 재기동 후 바뀐 내용은 사용자에게 알림
-        head = "[변경이력] 배포·재기동 후 적용된 변경" if entry.pr or entry.notice_id else "[변경이력] 지난 실행 이후 소스 변경 감지"
-        send_message(f"{head}\n{changelog.detect_notice_text(entry)}")
+        if not text:
+            return
+        print(f"[changelog] {text.splitlines()[0]}", flush=True)
+        send_message(f"[변경이력] 배포·재기동 후 적용된 변경\n{text}")
 
     threading.Thread(target=_job, name="changelog-startup", daemon=True).start()
