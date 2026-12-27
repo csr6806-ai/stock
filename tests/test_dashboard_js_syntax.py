@@ -529,6 +529,8 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             compact,
         )
         self.assertNotIn("visibleKeys.has(r.job_key)", html)
+        self.assertIn("매도/손절/익절", html)
+        self.assertIn("TAKE:'익절'", html.replace(" ", ""))
         cases = (ROOT / "docs" / "DASHBOARD_UI_TEST_CASES.md").read_text(encoding="utf-8")
         for needle in (
             "매수 필터",
@@ -537,7 +539,9 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             "불러오는 중",
             "한투 현금",
             "필터를 바꿔도",
+            "매도/손절/익절",
         ):
+
             self.assertIn(needle, cases, needle)
 
     def test_password_change_controls_present(self) -> None:
