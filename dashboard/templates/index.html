@@ -405,6 +405,7 @@
             <button id="feedCsvBtn" type="button" class="export-btn text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">내역(CSV)</button>
             <button id="markSeenBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">확인</button>
           </div>
+          <p id="feedFilterStatus" class="text-xs text-slate-600 dark:text-slate-300 mb-2">적용 필터: 전체 · 표시 0건</p>
           <div id="feed" class="flex-1 overflow-y-auto space-y-2 max-h-[32rem]"></div>
         </div>
         <div id="positionsCard" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 overflow-x-auto">
@@ -417,6 +418,7 @@
             <button id="posCopyBtn" type="button" class="export-btn text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">요약복사</button>
           </div>
           <div id="posStatusPills" class="flex flex-wrap gap-1 mb-2"></div>
+          <p id="posFilterStatus" class="text-xs text-slate-600 dark:text-slate-300 mb-2">적용 필터: 전체 · 손익 전체 · 표시 0건</p>
           <table class="w-full text-sm"><thead class="text-left text-slate-500"><tr><th class="py-1 pr-2">종목명</th><th class="py-1 pr-2">수익률</th><th class="py-1">구간</th></tr></thead><tbody id="posBody" class="tabular"></tbody></table>
           <div id="posHeatLegend" class="heat-legend"><span><i class="heat-swatch bg-rose-200 dark:bg-rose-900"></i>≤ -5%</span><span><i class="heat-swatch bg-rose-100 dark:bg-rose-950"></i>&lt; 0%</span><span><i class="heat-swatch bg-teal-100 dark:bg-teal-950"></i>&gt; 0%</span><span><i class="heat-swatch bg-teal-200 dark:bg-teal-900"></i>≥ 5%</span></div>
           <p id="posWarn" class="text-xs text-amber-600 mt-2 hidden"></p>
@@ -427,22 +429,22 @@
       <div id="schedBanner" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 text-sm"></div>
       <div id="schedKpis" class="grid grid-cols-2 lg:grid-cols-5 gap-3"></div>
       <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2">
-        <p id="schedFilterStatus" class="text-xs text-slate-600 dark:text-slate-300">적용 필터: 전체 · 표시 0건</p>
         <div class="flex flex-wrap gap-2 items-center">
           <div id="schedFilters" class="flex flex-wrap gap-1"></div>
           <label class="ml-auto inline-flex items-center gap-1 text-xs min-h-11"><input id="schedAutoRefresh" type="checkbox" checked class="rounded" /> 30초 자동 갱신</label>
           <button id="schedRefreshBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">새로고침</button>
         </div>
-      </div>
-      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-        <h2 class="text-sm font-semibold mb-1">오늘 타임라인 <span id="schedTimelineCount" class="feed-count tabular">0</span></h2>
-        <p class="text-xs text-slate-500 mb-2">00:00부터 23:59까지, 현재 시각 기준으로 놓친 작업을 확인합니다.</p>
-        <div id="schedTimeline" class="sched-timeline"></div>
+        <p id="schedFilterStatus" class="text-xs text-slate-600 dark:text-slate-300">적용 필터: 전체 · 표시 0건</p>
       </div>
       <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 overflow-x-auto">
         <h2 id="schedDetailTitle" class="text-sm font-semibold mb-2">스케줄 상세</h2>
         <div id="schedTableWrap" class="hidden md:block"></div>
         <div id="schedCards" class="md:hidden space-y-2"></div>
+      </div>
+      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+        <h2 class="text-sm font-semibold mb-1">오늘 타임라인 <span id="schedTimelineCount" class="feed-count tabular">0</span></h2>
+        <p class="text-xs text-slate-500 mb-2">00:00부터 23:59까지, 현재 시각 기준으로 놓친 작업을 확인합니다.</p>
+        <div id="schedTimeline" class="sched-timeline"></div>
       </div>
       <details class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
         <summary class="cursor-pointer text-sm font-semibold min-h-11">스케줄러 스레드 생존</summary>
@@ -454,6 +456,7 @@
           <button id="schedRunAllBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">전체</button>
           <button id="schedRunErrBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">오류만</button>
         </div>
+        <p id="schedRunFilterStatus" class="text-xs text-slate-600 dark:text-slate-300 mb-2">적용 필터: 전체 · 표시 0건</p>
         <div id="schedRuns" class="space-y-2 text-sm"></div>
       </div>
     </section>
@@ -473,6 +476,7 @@
         <button id="reviewCollapseAllBtn" type="button" class="review-collapse-all text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">접기</button>
         <button id="hideEmptyReviewBtn" type="button" class="hide-empty-review-btn text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">빈섹션</button>
       </div>
+      <p id="reviewFilterStatus" class="text-xs text-slate-600 dark:text-slate-300">적용 필터: 7일 · 검색 없음 · 청산 0건 · 매수 0건 · 매도 0건 · 유예 0건</p>
       <div id="reviewGuide" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 text-sm text-slate-600 dark:text-slate-300"></div>
       <div id="reviewLessons" class="rounded-xl border border-l-4 border-l-sky-500 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 text-sm space-y-1"></div>
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3" id="reviewKpis"></div>
@@ -504,12 +508,14 @@
           <h2 class="text-sm font-semibold mb-0.5">매수 추격</h2>
           <p class="text-xs text-slate-500 mb-2">미체결 매수를 추격했는지, 가드가 막았는지</p>
           <div id="buyStatusChips" class="flex flex-wrap gap-1 mb-2"></div>
+          <p id="buyFilterStatus" class="text-xs text-slate-600 dark:text-slate-300 mb-2">적용 필터: 전체 · 표시 0건</p>
           <div id="buyRows" class="space-y-2 text-sm"></div>
         </div>
         <div id="reviewSellSec" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
           <h2 class="text-sm font-semibold mb-0.5">매도 재주문</h2>
           <p class="text-xs text-slate-500 mb-2">미체결 매도를 다시 넣었는지, 실패했는지</p>
           <div id="sellStatusChips" class="flex flex-wrap gap-1 mb-2"></div>
+          <p id="sellFilterStatus" class="text-xs text-slate-600 dark:text-slate-300 mb-2">적용 필터: 전체 · 표시 0건</p>
           <div id="sellRows" class="space-y-2 text-sm"></div>
         </div>
       </div>
@@ -517,6 +523,7 @@
         <h2 class="text-sm font-semibold mb-0.5">유예매도</h2>
         <p class="text-xs text-slate-500 mb-2">장외·비중 한도 때문에 미룬 매도. 「매도한도 초과 보류」= 예수금 부족이 아니라, 한 회차 매도비중 상한을 넘겨 미룬 것</p>
         <div id="deferStatusChips" class="flex flex-wrap gap-1 mb-2"></div>
+        <p id="deferFilterStatus" class="text-xs text-slate-600 dark:text-slate-300 mb-2">적용 필터: 전체 · 표시 0건</p>
         <div id="deferRows" class="space-y-2 text-sm"></div>
       </div>
     </section>
@@ -534,6 +541,7 @@
           </div>
           <div id="analyticsDays" class="flex gap-1"></div>
         </div>
+        <p id="analyticsFilterStatus" class="text-xs text-slate-600 dark:text-slate-300 mt-2">적용 기간: 30일 · 완료 매매 0건</p>
       </div>
       <div class="analytics-grid grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 min-w-0">
@@ -550,6 +558,7 @@
           <h2 class="text-sm font-semibold mb-0.5">청산·가드 사유</h2>
           <p class="text-xs text-slate-500 mb-2">건수 요약 + 청산/가드 이벤트 상세(펼치면 전문)</p>
           <div id="guardFilterChips" class="flex flex-wrap gap-1 mb-2 text-xs"></div>
+          <p id="guardFilterStatus" class="text-xs text-slate-600 dark:text-slate-300 mb-2">적용 필터: 전체 · 표시 0건</p>
           <div id="guardChartWrap" class="chart-shell relative w-full" style="height:180px"><canvas id="guardChart" aria-label="청산 가드 사유 차트"></canvas></div>
           <div id="guardEmpty" class="hidden empty-cta empty-accent text-sm">
             <p class="font-semibold mb-1">가드·청산 사유 없음</p>
@@ -568,9 +577,34 @@
           <h2 class="text-sm font-semibold">외부계좌(삼증·한투) 분석</h2>
           <div id="extAccountPills" class="flex flex-wrap gap-1 text-xs"></div>
         </div>
+        <p id="extFilterStatus" class="text-xs text-slate-600 dark:text-slate-300">적용 계좌: 전체 통합 · 보유 0종목</p>
         <div id="extMeta" class="text-xs text-slate-500"></div>
         <div id="extPriceBadge" class="hidden text-xs px-2 py-1 rounded-lg border border-amber-400/60 text-amber-700 dark:text-amber-200"></div>
         <p class="text-xs text-slate-500">읽기 전용 · 주문은 실행하지 않습니다.</p>
+      </div>
+      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+        <h3 class="text-sm font-semibold mb-2">보유 종목</h3>
+        <div class="ext-hold-sort mb-2 flex-wrap gap-1 text-xs">
+          <button type="button" class="ext-sort px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" data-sort="cost_krw">매수금액</button>
+          <button type="button" class="ext-sort px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" data-sort="pnl_krw">평가손익</button>
+          <button type="button" class="ext-sort px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" data-sort="return_pct">수익률</button>
+        </div>
+        <div id="extHoldCards" class="ext-hold-cards space-y-2"></div>
+        <div class="ext-hold-table overflow-x-auto">
+          <table class="min-w-full text-xs tabular">
+            <thead><tr class="text-left text-slate-500">
+              <th class="py-1 pr-2">계좌</th><th class="py-1 pr-2">종목</th><th class="py-1 pr-2">수량</th>
+              <th class="py-1 pr-2">평단가</th><th class="py-1 pr-2">현재가</th>
+              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="cost_krw">매수금액</button></th>
+              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="pnl_krw">평가손익</button></th>
+              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="return_pct">수익률</button></th>
+              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="breakeven_gain_needed_pct">본전 필요</button></th>
+              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="weight_pct">비중</button></th>
+              <th class="py-1 pr-2">섹터</th>
+            </tr></thead>
+            <tbody id="extHoldBody"></tbody>
+          </table>
+        </div>
       </div>
       <section id="extCashCard" class="hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
         <div class="flex flex-wrap items-baseline justify-between gap-2">
@@ -599,30 +633,6 @@
       <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
         <h3 class="text-sm font-semibold mb-2">손실 복구 플레이북</h3>
         <div id="extPlaybooks" class="grid grid-cols-1 lg:grid-cols-2 gap-2 text-sm"></div>
-      </div>
-      <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-        <h3 class="text-sm font-semibold mb-2">보유 종목</h3>
-        <div class="ext-hold-sort mb-2 flex-wrap gap-1 text-xs">
-          <button type="button" class="ext-sort px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" data-sort="cost_krw">매수금액</button>
-          <button type="button" class="ext-sort px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" data-sort="pnl_krw">평가손익</button>
-          <button type="button" class="ext-sort px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" data-sort="return_pct">수익률</button>
-        </div>
-        <div id="extHoldCards" class="ext-hold-cards space-y-2"></div>
-        <div class="ext-hold-table overflow-x-auto">
-          <table class="min-w-full text-xs tabular">
-            <thead><tr class="text-left text-slate-500">
-              <th class="py-1 pr-2">계좌</th><th class="py-1 pr-2">종목</th><th class="py-1 pr-2">수량</th>
-              <th class="py-1 pr-2">평단가</th><th class="py-1 pr-2">현재가</th>
-              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="cost_krw">매수금액</button></th>
-              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="pnl_krw">평가손익</button></th>
-              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="return_pct">수익률</button></th>
-              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="breakeven_gain_needed_pct">본전 필요</button></th>
-              <th class="py-1 pr-2"><button type="button" class="ext-sort" data-sort="weight_pct">비중</button></th>
-              <th class="py-1 pr-2">섹터</th>
-            </tr></thead>
-            <tbody id="extHoldBody"></tbody>
-          </table>
-        </div>
       </div>
       <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
         <h3 class="text-sm font-semibold mb-2">AI 조언 기록</h3>
@@ -753,8 +763,8 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       return 60;
     }
     let POLL_MS=15000;
-    const BUY_STATUS={amended:'정정',cancelled:'가드취소',cancelled_rr:'손익비 부족 취소',cancelled_stale:'노후화 취소',cancelled_vwap:'평균가 이탈 취소',cancelled_safety:'변동성완화(VI)/안전 취소',filled:'체결',exhausted:'한도초과'};
-    const SELL_STATUS={filled:'체결',reordered:'재주문',reorder_failed:'재주문 실패',exhausted:'한도초과',session_end:'장종료'};
+    const BUY_STATUS={amended:'정정',cancelled:'가드취소',cancelled_rr:'손익비 부족 취소',cancelled_stale:'노후화 취소',cancelled_vwap:'평균가 이탈 취소',cancelled_safety:'변동성완화(VI)/안전 취소',filled:'체결',exhausted:'한도 초과'};
+    const SELL_STATUS={filled:'체결',reordered:'재주문',reorder_failed:'재주문 실패',exhausted:'한도 초과',session_end:'장종료'};
     const DEFER_STATUS={executed:'유예 후 실행',escalated_sell:'긴급매도 전환',escalated_drop:'긴급매도 전환',invalidated_rebound:'반등으로 유예 취소',budget_deferred:'매도한도 초과 보류',recheck:'재확인 대기',hold_cancel:'보유로 취소'};
     const PREF_KEY='ai-stock-fastapi-prefs-v2';
     const DASH_TABS=['overview','schedules','review','analytics','external','history','password'];
@@ -1001,7 +1011,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       paint(); return paint;
     }
     const refreshReviewDays=mkDayBtns(document.getElementById('reviewDays'), REVIEW_DAYS, ()=>reviewDays, d=>{ reviewDays=d; buySel=[]; sellSel=[]; deferSel=[]; }, ()=>loadReview());
-    const refreshAnalyticsDays=(()=>{ const paint=mkDayBtns(document.getElementById('analyticsDays'), ANALYTICS_DAYS, ()=>analyticsDays, d=>analyticsDays=d, ()=>loadAnalytics()); return ()=>{ document.getElementById('analyticsDaysLabel').textContent='('+analyticsDays+'일)'; paint(); }; })();
+    const refreshAnalyticsDays=(()=>{ const paint=mkDayBtns(document.getElementById('analyticsDays'), ANALYTICS_DAYS, ()=>analyticsDays, d=>{ analyticsDays=d; const lab=document.getElementById('analyticsDaysLabel'); if(lab) lab.textContent='('+analyticsDays+'일)'; }, ()=>loadAnalytics()); return ()=>{ document.getElementById('analyticsDaysLabel').textContent='('+analyticsDays+'일)'; paint(); }; })();
     refreshAnalyticsDays();
 
     function showToast(text, cat){
@@ -1021,6 +1031,12 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       lastEvents=events||[];
       const box=document.getElementById('feed'); box.innerHTML='';
       const badge=document.getElementById('feedCountBadge'); if(badge) badge.textContent=String(lastEvents.length)+'건';
+      const feedStatus=document.getElementById('feedFilterStatus');
+      if(feedStatus){
+        const catHit=CATS.find(c=>c.id===activeCat);
+        const q=(document.getElementById('eventSearch')||{}).value||'';
+        feedStatus.textContent='적용 필터: '+(catHit?catHit.label:'전체')+(String(q).trim()?' · 검색 '+String(q).trim():'')+' · 표시 '+lastEvents.length+'건';
+      }
       document.getElementById('feedCard').classList.remove('feed-compact');
       if(!lastEvents.length){
         box.innerHTML=`<div class="text-sm empty-accent"><p class="font-semibold mb-1">표시할 이벤트 없음</p><p class="text-slate-500">${activeCat||document.getElementById('eventSearch').value?'필터·검색 조건을 넓혀 보세요.':'이벤트가 쌓이면 여기에 표시됩니다.'}</p>${(activeCat||document.getElementById('eventSearch').value)?`<button type="button" id="clearFeedFilters" class="mt-2 text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">필터 초기화</button>`:''}</div>`;
@@ -1096,6 +1112,12 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       document.getElementById('posSortBtn').textContent=posSort==='pnl_asc'?'손익 ↑손실':posSort==='pnl_desc'?'손익 ↓수익':'손익 정렬';
       paintPosSort();
       const pcb=document.getElementById('posCountBadge'); if(pcb) pcb.textContent=String(rows.length)+'건';
+      const posStatusEl=document.getElementById('posFilterStatus');
+      if(posStatusEl){
+        const statusText=posStatus?fmtPosStatus(posStatus):'전체';
+        const pnlText=posPnlFilter==='profit'?'수익만':posPnlFilter==='loss'?'손실만':'손익 전체';
+        posStatusEl.textContent='적용 필터: '+statusText+' · '+pnlText+(q?' · 검색 '+q:'')+' · 표시 '+rows.length+'건 / 전체 '+(lastPositions.positions||[]).length+'건';
+      }
     }
 
     function uniqueStatuses(rows, map){ const set=new Set(); (rows||[]).forEach(r=>{ const s=String(r.status||'').trim(); if(s) set.add(s); }); return [...set].sort((a,b)=> (map[a]||a).localeCompare(map[b]||b,'ko')); }
@@ -1271,6 +1293,16 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       renderStatusChips(document.getElementById('buyStatusChips'), uniqueStatuses(buy.records,BUY_STATUS), buySel, BUY_STATUS, n=>{ buySel=n; loadReview(); });
       renderStatusChips(document.getElementById('sellStatusChips'), uniqueStatuses(sell.records,SELL_STATUS), sellSel, SELL_STATUS, n=>{ sellSel=n; loadReview(); });
       renderStatusChips(document.getElementById('deferStatusChips'), uniqueStatuses(deferred.records,DEFER_STATUS), deferSel, DEFER_STATUS, n=>{ deferSel=n; loadReview(); });
+      const reviewStatus=document.getElementById('reviewFilterStatus');
+      if(reviewStatus) reviewStatus.textContent='적용 필터: '+reviewDays+'일 · 검색 '+(rq||'없음')+' · 청산 '+closedRows.length+'건 · 매수 '+buyRows.length+'건 · 매도 '+sellRows.length+'건 · 유예 '+deferRows.length+'건';
+      const chipStatus=(id, selected, map, shown, total)=>{
+        const el=document.getElementById(id); if(!el) return;
+        const label=selected.length?selected.map(s=>statusLabel(map,s)).join(', '):'전체';
+        el.textContent='적용 필터: '+label+' · 표시 '+shown+'건 / 전체 '+total+'건';
+      };
+      chipStatus('buyFilterStatus', buySel, BUY_STATUS, buyRows.length, (buy.records||[]).length);
+      chipStatus('sellFilterStatus', sellSel, SELL_STATUS, sellRows.length, (sell.records||[]).length);
+      chipStatus('deferFilterStatus', deferSel, DEFER_STATUS, deferRows.length, (deferred.records||[]).length);
       renderReviewSide(document.getElementById('buyRows'), buyRows, (buy.records||[]).length?'필터에 맞는 매수 판정 없음':'매수 추격 기록 없음', BUY_STATUS, r=> r.chase_pct==null?(r.detail||''):`추격 ${Number(r.chase_pct).toFixed(2)}%${r.effective_rr!=null?` · R:R ${Number(r.effective_rr).toFixed(2)}`:''}`);
       renderReviewSide(document.getElementById('sellRows'), sellRows, (sell.records||[]).length?'필터에 맞는 매도 판정 없음':'매도 재주문 기록 없음', SELL_STATUS, r=>[r.qty?`${r.qty}주`:'', r.steps?`${r.steps}회`:'', r.detail||''].filter(Boolean).join(' · '));
       renderReviewSide(document.getElementById('deferRows'), deferRows, (deferred.records||[]).length?'필터에 맞는 유예매도 없음':'유예매도 기록 없음', DEFER_STATUS, r=>{
@@ -1365,6 +1397,10 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const rows=d.daily_pnl||[]; const latestCum=rows.length?rows[rows.length-1].cum_pnl:null;
       const mc=d.mode_trip_counts||{};
       document.getElementById('analyticsMeta').textContent=`완료 매매 ${d.n_trips||0}건 · 승률 ${wr==null?'-':wr.toFixed(1)+'%'} · 누적 ${latestCum==null?'-':Number(latestCum).toLocaleString('ko-KR')+'원'} · 모의 ${mc.paper??'-'}/실전 ${mc.real??'-'}`;
+      const dayLabel=document.getElementById('analyticsDaysLabel');
+      if(dayLabel) dayLabel.textContent='('+(d.days||analyticsDays)+'일)';
+      const analyticsStatus=document.getElementById('analyticsFilterStatus');
+      if(analyticsStatus) analyticsStatus.textContent='적용 기간: '+(d.days||analyticsDays)+'일 · 완료 매매 '+(d.n_trips||0)+'건 · 가드 '+((d.guard_events||[]).length)+'건 · 청산 '+((d.exit_details||[]).length)+'건';
       const pnlEmpty=document.getElementById('pnlEmpty');
       const pnlWrap=document.getElementById('pnlChartWrap');
       const pnlCanvas=document.getElementById('pnlChart');
@@ -1434,6 +1470,12 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         chips.querySelectorAll('[data-guard-filter]').forEach(btn=>{
           btn.onclick=()=>{ guardViewFilter=btn.getAttribute('data-guard-filter')||'all'; renderGuardAnalytics(lastAnalyticsGuard); };
         });
+      }
+      const guardStatus=document.getElementById('guardFilterStatus');
+      if(guardStatus){
+        const guardLabel=guardViewFilter==='liquidation'?'청산':guardViewFilter==='guard'?'가드':'전체';
+        const shown=(guardViewFilter==='guard'?events.length:guardViewFilter==='liquidation'?exits.length:(exits.length+events.length));
+        guardStatus.textContent='적용 필터: '+guardLabel+' · 사유 '+reasons.length+'건 · 표시 '+shown+'건';
       }
       const chartEl=document.getElementById('guardChart');
       const chartWrap=document.getElementById('guardChartWrap');
@@ -1990,6 +2032,11 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     function renderExternal(data){
       extData=data;
       paintExtPills(data.accounts||[]);
+      const extStatus=document.getElementById('extFilterStatus');
+      if(extStatus){
+        const acctLabel=extAccount==='all'?'전체 통합':String(extAccount||'전체 통합');
+        extStatus.textContent='적용 계좌: '+acctLabel+' · 보유 '+((data.holdings||[]).length)+'종목';
+      }
       const meta=document.getElementById('extMeta');
       if(meta) meta.textContent=`기준 ${data.as_of||'-'} · 가격 ${priceSourceKo(data)}`+((data.warning_labels&&data.warning_labels.length)?(' · '+data.warning_labels.join(', ')):(data.warnings&&data.warnings.length?' · '+data.warnings.join(', '):''));
       const badge=document.getElementById('extPriceBadge');
@@ -2148,6 +2195,8 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       (data.items||[]).forEach(it=>{ nameByKey[it.key]=it.name_ko; });
       nameByKey.auto_adv='보유 종목 리뷰';
       const runs=(data.recent_runs||[]).slice().reverse().filter(r=>(schedRunFilter!=='error' || r.status==='error') && (schedFilter==='all' || visibleKeys.has(r.job_key)));
+      const runStatus=document.getElementById('schedRunFilterStatus');
+      if(runStatus) runStatus.textContent='적용 필터: '+(schedRunFilter==='error'?'오류만':'전체')+' · 표시 '+runs.length+'건';
       const runHost=document.getElementById('schedRuns');
       if(runHost){
         runHost.innerHTML=runs.map(r=>'<div class="rounded-lg border border-slate-200 dark:border-slate-800 p-2"><div class="flex justify-between gap-2"><strong>'+escapeHtml(nameByKey[r.job_key]||r.job_key||'-')+'</strong><span>'+escapeHtml(r.status_label||r.status||'')+'</span></div><div class="text-xs text-slate-500">'+escapeHtml((r.at||'').replace('T',' ').slice(0,19))+' · '+escapeHtml(r.slot||'-')+' · '+escapeHtml(String(r.duration_ms||0))+'ms</div>'+(r.error?'<div class="text-xs mt-1">'+escapeHtml(r.error)+'</div>':'')+'</div>').join('') || '<p class="text-sm text-slate-500">최근 실행 기록이 없습니다.</p>';
