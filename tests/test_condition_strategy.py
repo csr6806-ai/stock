@@ -55,27 +55,31 @@ class HoldExpiryTest(unittest.TestCase):
         self.assertTrue(is_entry_allowed_now(profile, "14:39")[0])
         self.assertFalse(is_entry_allowed_now(profile, "14:40")[0])
         meta = {"strategy_key": "단타", "bought_date": "2026-12-18"}
-        should, reason, force = evaluate_hold_expiry(meta, date(2026, 12, 18), "15:10")
+        self.assertFalse(evaluate_hold_expiry(meta, date(2026, 12, 18), "15:10")[0])
+        should, reason, force = evaluate_hold_expiry(meta, date(2026, 12, 18), "15:15")
         self.assertTrue(should)
         self.assertIn("당일", reason)
         self.assertFalse(force)
-        should, reason, force = evaluate_hold_expiry(meta, date(2026, 12, 21), "09:10")
+        self.assertFalse(evaluate_hold_expiry(meta, date(2026, 12, 21), "09:10")[0])
+        should, reason, force = evaluate_hold_expiry(meta, date(2026, 12, 21), "10:00")
         self.assertTrue(should)
         self.assertTrue(force)
-        self.assertIn("익일", reason)
+        self.assertIn("10:00", reason)
 
     def test_reverse_and_swing_boundaries(self) -> None:
         bought = date(2026, 12, 14)  # Monday
         self.assertEqual(count_business_days(bought, date(2026, 12, 18)), 4)
         rev = {"strategy_key": "역매공파", "bought_date": bought.isoformat()}
-        self.assertFalse(evaluate_hold_expiry(rev, date(2026, 12, 18), "15:10")[0])
-        self.assertTrue(evaluate_hold_expiry(rev, date(2026, 12, 21), "15:10")[0])
+        self.assertFalse(evaluate_hold_expiry(rev, date(2026, 12, 18), "15:15")[0])
+        self.assertFalse(evaluate_hold_expiry(rev, date(2026, 12, 21), "09:50")[0])  # calendar 7, before 10:00
         self.assertTrue(evaluate_hold_expiry(rev, date(2026, 12, 21), "10:00")[0])  # calendar 7
+        self.assertTrue(evaluate_hold_expiry(rev, date(2026, 12, 21), "15:15")[0])
         swing = {"strategy_key": "스윙", "bought_date": bought.isoformat()}
         self.assertEqual(count_business_days(bought, date(2026, 12, 25)), 9)
-        self.assertFalse(evaluate_hold_expiry(swing, date(2026, 12, 25), "15:10")[0])
-        self.assertTrue(evaluate_hold_expiry(swing, date(2026, 12, 28), "15:10")[0])
+        self.assertFalse(evaluate_hold_expiry(swing, date(2026, 12, 25), "15:15")[0])
+        self.assertFalse(evaluate_hold_expiry(swing, date(2026, 12, 28), "09:50")[0])  # calendar 14, before 10:00
         self.assertTrue(evaluate_hold_expiry(swing, date(2026, 12, 28), "11:00")[0])  # calendar 14
+        self.assertTrue(evaluate_hold_expiry(swing, date(2026, 12, 28), "15:15")[0])
 
 
 class MetaAndFailSafeTest(unittest.TestCase):

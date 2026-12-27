@@ -569,20 +569,27 @@ def evaluate_hold_expiry(
         bdays = count_business_days(bought, day)
         cdays = max(0, (day - bought).days)
         now = _hhmm(now_hhmm)
-        force_at = _hhmm(str(block.get("force_exit_hhmm") or "15:10"))
+        force_at = _hhmm(str(block.get("force_exit_hhmm") or "15:15"))
+        catchup_at = _hhmm(str(block.get("next_day_force_exit_from") or "10:00"))
         if key == "단타":
             if bdays >= 1 or bool(meta.get("overnight_force_exit")):
-                return True, "단타 익일 전량 강제 청산(이월 해소)", True
+                if now >= catchup_at:
+                    return True, "단타 당일 미매도 · 다음 거래일 10:00 강제 청산", True
+                return False, "", False
             if bdays == 0 and now >= force_at:
-                return True, "단타 당일 청산(15:10 도달)", False
+                return True, "단타 당일 청산(15:15 도달)", False
             return False, "", False
         if key == "역매공파":
-            if (bdays >= 5 and now >= force_at) or cdays >= 7 or bdays >= 6:
+            if bdays >= 5 and now >= force_at:
                 return True, "역매공파 최대 1주(5영업일) 만기 청산", False
+            if (cdays >= 7 or bdays >= 6) and now >= catchup_at:
+                return True, "역매공파 만기 미매도 · 다음 거래일 10:00 강제 청산", False
             return False, "", False
         if key == "스윙":
-            if (bdays >= 10 and now >= force_at) or cdays >= 14 or bdays >= 11:
+            if bdays >= 10 and now >= force_at:
                 return True, "스윙 최대 2주(10영업일) 만기 청산", False
+            if (cdays >= 14 or bdays >= 11) and now >= catchup_at:
+                return True, "스윙 만기 미매도 · 다음 거래일 10:00 강제 청산", False
             return False, "", False
         return False, "", False
     except Exception:

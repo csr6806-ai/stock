@@ -275,6 +275,18 @@ def _run_dev_prompt_queue_notify() -> None:
         print(f"[exit_scheduler] dev_prompt_queue notify 실패: {exc}", flush=True)
 
 
+def _run_hold_close() -> str:
+    from trading.hold_expiry_schedule import run_hold_period_schedule
+
+    return run_hold_period_schedule("close")
+
+
+def _run_hold_catchup() -> str:
+    from trading.hold_expiry_schedule import run_hold_period_schedule
+
+    return run_hold_period_schedule("catchup")
+
+
 def _loop() -> None:
     print("정기 매도 진단·추천 성과 스케줄러 시작", flush=True)
     while not _stop_event.is_set():
@@ -326,6 +338,9 @@ def _loop() -> None:
             jobs.append((str(briefing["time"]), "briefing", _run_daily_briefing, ()))
         if git_time:
             jobs.append((git_time, "gitsync", _run_git_sync, ()))
+        if trading_day:
+            jobs.append(("15:15", "hold-close", _run_hold_close, ()))
+            jobs.append(("10:00", "hold-catchup", _run_hold_catchup, ()))
         for at, kind, fn, args in jobs:
             key = f"{today} {at} {kind}"
             if hhmm == at and key not in _done:
@@ -338,6 +353,10 @@ def _loop() -> None:
                     job_key = "real"
                 elif kind.startswith("auto-adv-"):
                     job_key = "auto_adv"
+                elif kind == "hold-close":
+                    job_key = "hold_close"
+                elif kind == "hold-catchup":
+                    job_key = "hold_catchup"
                 else:
                     job_key = kind
                 threading.Thread(
