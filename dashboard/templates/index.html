@@ -773,7 +773,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     let toastMuted=false, feedLimit=80, reviewNameQ='', accentTheme='teal', frozen=false, lastSeenAt=0, searchHistory=[], hideEmptyReview=false, positionsLoaded=false, healthAbs=false, lastToast=null, feedScrollTop=0, feedExpanded=false;
     let buySel=[], sellSel=[], deferSel=[];
     let pnlChart, guardChart, es=null;
-    let lastPositions={positions:[],data_warning:''}, lastEvents=[], lastReview={}, lastOverview={};
+    let lastPositions={positions:[],data_warning:''}, lastEvents=[], lastReview={}, lastOverview={}, lastFillSummary=null;
     let lastEventKey='', eventSearchTimer=null, nowMs=Date.now(), lastFetchMs=Date.now();
     let latestBriefing='';
 
@@ -1056,11 +1056,16 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       if(feedStatus){
         const catHit=CATS.find(c=>c.id===activeCat);
         const q=(document.getElementById('eventSearch')||{}).value||'';
-        feedStatus.textContent='적용 필터: '+(catHit?catHit.label:'전체')+(String(q).trim()?' · 검색 '+String(q).trim():'')+' · 표시 '+lastEvents.length+'건';
+        const fill=lastFillSummary;
+        const fillNote=fill?(' · 실제 체결 '+fill.count+'건 · 종목 '+fill.name_count+'개 · 최근 '+fill.lookback_days+'일'+(fill.stop_count?(' · 손절 '+fill.stop_count+'건'):'')):'';
+        feedStatus.textContent='적용 필터: '+(catHit?catHit.label:'전체')+(String(q).trim()?' · 검색 '+String(q).trim():'')+fillNote+' · 표시 '+lastEvents.length+'건';
       }
       document.getElementById('feedCard').classList.remove('feed-compact');
       if(!lastEvents.length){
-        box.innerHTML=`<div class="text-sm empty-accent"><p class="font-semibold mb-1">표시할 이벤트 없음</p><p class="text-slate-500">${activeCat||document.getElementById('eventSearch').value?'필터·검색 조건을 넓혀 보세요.':'이벤트가 쌓이면 여기에 표시됩니다.'}</p>${(activeCat||document.getElementById('eventSearch').value)?`<button type="button" id="clearFeedFilters" class="mt-2 text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">필터 초기화</button>`:''}</div>`;
+        const tradeFilter=activeCat==='BUY'||activeCat==='SELL';
+        const emptyTitle=tradeFilter?'실제 체결 이력 없음':'표시할 이벤트 없음';
+        const emptyBody=tradeFilter?(activeCat==='BUY'?'최근 실제 매수 체결이 없습니다. 알림 문구의 매수 글자는 여기에 넣지 않습니다.':'최근 실제 매도·손절 체결이 없습니다. 알림 문구의 매도·손절 글자는 여기에 넣지 않습니다.'):(activeCat||document.getElementById('eventSearch').value?'필터·검색 조건을 넓혀 보세요.':'이벤트가 쌓이면 여기에 표시됩니다.');
+        box.innerHTML=`<div class="text-sm empty-accent"><p class="font-semibold mb-1">${emptyTitle}</p><p class="text-slate-500">${emptyBody}</p>${(activeCat||document.getElementById('eventSearch').value)?`<button type="button" id="clearFeedFilters" class="mt-2 text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">필터 초기화</button>`:''}</div>`;
         const clr=document.getElementById('clearFeedFilters'); if(clr) clr.onclick=()=>{ activeCat=''; document.getElementById('eventSearch').value=''; refreshPills(); savePrefs(); loadEvents(); };
         return;
       }
@@ -1235,6 +1240,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       if(activeCat) u.searchParams.set('category', activeCat); if(q) u.searchParams.set('q', q); u.searchParams.set('limit', String(feedLimit));
       if(!lastEvents.length) document.getElementById('feed').innerHTML='<div class="skeleton"></div><div class="skeleton short"></div><div class="skeleton"></div><div class="skeleton short"></div>';
       const d=await jget(u); const events=d.events||[];
+      lastFillSummary=(activeCat==='BUY'||activeCat==='SELL')?(d.fill_summary||{count:0,name_count:0,lookback_days:14,stop_count:0}):null;
       const newest=events[0]; const key=newest?`${newest.ts}|${newest.category}|${newest.title}`:'';
       if(lastEventKey && key && key!==lastEventKey){ const cat=String(newest.category||'').toUpperCase(); if(cat==='BUY'||cat==='SELL'||cat==='STOP') showToast(`${catLabelKo(cat)} · ${String(newest.title||'새 이벤트').slice(0,48)}`, cat==='STOP'?'SELL':cat); }
       if(key) lastEventKey=key; renderFeed(events); lastFetchMs=Date.now();

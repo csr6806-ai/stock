@@ -164,6 +164,10 @@ def api_events(
     user = _require_user(request)
     if not isinstance(user, str):
         return user
+    cat = (category or "").strip().upper()
+    if cat in ("BUY", "SELL"):
+        payload = loader.load_trade_fill_events(category=cat, q=q or None, limit=limit)
+        return JSONResponse(payload)
     events = load_dashboard_events(category=category or None, q=q or None, limit=limit)
     return JSONResponse({"events": events, "data_warning": "" if events is not None else "empty"})
 
