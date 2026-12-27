@@ -122,6 +122,8 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             'id="feedCountBadge"',
             'id="posCopyBtn"',
             'id="hideEmptyReviewBtn"',
+            "기록 없는 칸 숨기기",
+            "기록 없는 칸 다시 보기",
             'id="reviewBuySec"',
             "drawer-in",
             "poll-chip",

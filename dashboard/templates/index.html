@@ -474,10 +474,10 @@
         <div id="reviewDays" class="flex gap-1"></div>
         <button id="reviewExpandAllBtn" type="button" class="review-expand-all text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="청산 결과, 매수 추격, 매도 재주문, 유예매도 카드의 상세를 모두 엽니다">매매 상세 모두 펼치기</button>
         <button id="reviewCollapseAllBtn" type="button" class="review-collapse-all text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="청산 결과, 매수 추격, 매도 재주문, 유예매도 카드의 상세를 모두 닫습니다">매매 상세 모두 접기</button>
-        <button id="hideEmptyReviewBtn" type="button" class="hide-empty-review-btn text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">빈섹션</button>
+        <button id="hideEmptyReviewBtn" type="button" class="hide-empty-review-btn text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="기록이 없는 청산·매수 추격·매도 재주문·유예매도 칸을 숨깁니다">기록 없는 칸 숨기기</button>
       </div>
       <p id="reviewFilterStatus" class="text-xs text-slate-600 dark:text-slate-300">적용 필터: 7일 · 검색 없음 · 청산 0건 · 매수 0건 · 매도 0건 · 유예 0건</p>
-      <p id="reviewExpandHint" class="text-xs text-slate-500">매매 상세 모두 펼치기·접기는 청산 결과, 매수 추격, 매도 재주문, 유예매도 카드의 사유와 다음 행동을 한꺼번에 열거나 닫습니다.</p>
+      <p id="reviewExpandHint" class="text-xs text-slate-500">매매 상세 모두 펼치기·접기는 청산 결과, 매수 추격, 매도 재주문, 유예매도 카드의 사유와 다음 행동을 한꺼번에 열거나 닫습니다. 기록 없는 칸 숨기기는 해당 기간에 기록이 없는 칸만 숨깁니다.</p>
       <div id="reviewGuide" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 text-sm text-slate-600 dark:text-slate-300"></div>
       <div id="reviewLessons" class="rounded-xl border border-l-4 border-l-sky-500 border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 text-sm space-y-1"></div>
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3" id="reviewKpis"></div>
@@ -490,7 +490,7 @@
           <div class="flex flex-wrap gap-1" id="reviewClosedTools">
             <button type="button" class="review-expand-all text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="청산 결과, 매수 추격, 매도 재주문, 유예매도 카드의 상세를 모두 엽니다">매매 상세 모두 펼치기</button>
             <button type="button" class="review-collapse-all text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="청산 결과, 매수 추격, 매도 재주문, 유예매도 카드의 상세를 모두 닫습니다">매매 상세 모두 접기</button>
-            <button type="button" class="hide-empty-review-btn text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">빈섹션</button>
+            <button type="button" class="hide-empty-review-btn text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11" title="기록이 없는 청산·매수 추격·매도 재주문·유예매도 칸을 숨깁니다">기록 없는 칸 숨기기</button>
           </div>
         </div>
         <div id="closedTradeRows" class="space-y-2 text-sm"></div>
@@ -696,7 +696,7 @@
         <li><kbd>1</kbd>/<kbd>o</kbd> 개요 · <kbd>2</kbd> 매매복기 · <kbd>3</kbd> 분석 · <kbd>c</kbd> 카테고리 · <kbd>b</kbd> 브리핑</li>
         <li><kbd>e</kbd> 펼침 · <kbd>w</kbd> 접기 · <kbd>y</kbd> 복기일 · <kbd>u</kbd> 분석일 · <kbd>n</kbd> 확인</li>
         <li><kbd>l</kbd> 건수 · <kbd>Shift+C</kbd> 주소 복사 · <kbd>/</kbd> 검색 · <kbd>h</kbd> 도움말</li>
-        <li><kbd>x</kbd> 검색클리어 · <kbd>z</kbd> 빈섹션 · <kbd>q</kbd> 손익 필터 · <kbd>k</kbd> 종목필터 · <kbd>j</kbd> 정렬</li>
+        <li><kbd>x</kbd> 검색클리어 · <kbd>z</kbd> 기록 없는 칸 숨기기 · <kbd>q</kbd> 손익 필터 · <kbd>k</kbd> 종목필터 · <kbd>j</kbd> 정렬</li>
         <li><kbd>i</kbd> 복기검색 · <kbd>v</kbd> 테마 · <kbd>0</kbd> 카테고리초기화 · <kbd>,</kbd> 폴링 · <kbd>.</kbd> 맨위</li>
         <li><kbd>Shift+E</kbd> 복기 매매 상세 펼치기 · <kbd>Shift+W</kbd> 복기 매매 상세 접기 · <kbd>4</kbd> 포지션 · <kbd>5</kbd> 요약복사 · <kbd>6</kbd> 내역 내려받기</li>
         <li><kbd>7</kbd> 분석메타 · <kbd>8</kbd> 손익차트 · <kbd>9</kbd> 30일 · <kbd>;</kbd> 복기요약 · Esc 복기검색클리어</li>
@@ -1668,7 +1668,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     };
     (document.getElementById('markSeenBtn')||{}).onclick=markSeenNow;
     async function copyDashUrl(){ try{ await navigator.clipboard.writeText(location.href); flash('URL 복사됨'); }catch(err){ flash('복사 실패: 권한/차단'); } }
-    function paintHideEmptyBtns(){ document.querySelectorAll('.hide-empty-review-btn').forEach(b=>{ b.textContent=hideEmptyReview?'빈숨김':'빈섹션'; }); }
+    function paintHideEmptyBtns(){ document.querySelectorAll('.hide-empty-review-btn').forEach(b=>{ b.textContent=hideEmptyReview?'기록 없는 칸 다시 보기':'기록 없는 칸 숨기기'; b.title=hideEmptyReview?'숨긴 빈 칸을 다시 보여 줍니다':'기록이 없는 청산·매수 추격·매도 재주문·유예매도 칸을 숨깁니다'; b.setAttribute('aria-pressed', hideEmptyReview?'true':'false'); }); }
     function setReviewDetailsOpen(open){ document.querySelectorAll('#panel-review details.review-item').forEach(d=>d.open=open); }
     function toggleHideEmptyReview(){ hideEmptyReview=!hideEmptyReview; paintHideEmptyBtns(); savePrefs(); if(activeTab==='review') loadReview(); }
     document.querySelectorAll('.review-expand-all').forEach(b=>b.onclick=()=>setReviewDetailsOpen(true));
@@ -1796,7 +1796,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       else if((e.key==='x'||e.key==='X') && e.shiftKey){ e.preventDefault(); const ps=document.getElementById('posSearch'); if(ps){ ps.value=''; savePrefs(); renderPositions(lastPositions); flash('종목필터 초기화'); } used=true; }
       else if(e.key==='x'||e.key==='X'){ e.preventDefault(); const es=document.getElementById('eventSearch'); if(es){ es.value=''; savePrefs(); loadEvents(); flash('검색 초기화'); } used=true; }
       else if((e.key==='z'||e.key==='Z') && e.shiftKey){ e.preventDefault(); const rs=document.getElementById('reviewSearch'); if(rs){ rs.value=''; savePrefs(); loadReview(); flash('복기검색 초기화'); } used=true; }
-      else if(e.key==='z'||e.key==='Z'){ e.preventDefault(); toggleHideEmptyReview(); flash(hideEmptyReview?'빈섹션 숨김':'빈섹션 표시'); used=true; }
+      else if(e.key==='z'||e.key==='Z'){ e.preventDefault(); toggleHideEmptyReview(); flash(hideEmptyReview?'기록 없는 칸을 숨겼습니다':'기록 없는 칸을 다시 보여 줍니다'); used=true; }
       else if((e.key==='q'||e.key==='Q') && e.shiftKey){ e.preventDefault(); posPnlFilter='all'; paintPosPnl(); renderPositions(lastPositions); savePrefs(); flash('손익 전체'); used=true; }
       else if(e.key==='q'||e.key==='Q'){ e.preventDefault(); posPnlFilter=posPnlFilter==='all'?'profit':posPnlFilter==='profit'?'loss':'all'; paintPosPnl(); renderPositions(lastPositions); savePrefs(); used=true; }
       else if(e.key==='k'||e.key==='K'){ e.preventDefault(); const ps=document.getElementById('posSearch'); if(ps){ setTab('overview'); ps.focus(); ps.select(); } used=true; }
