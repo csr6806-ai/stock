@@ -409,7 +409,7 @@
         </div>
         <div id="positionsCard" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 overflow-x-auto">
           <div class="flex flex-wrap gap-2 items-center mb-2">
-            <h2 class="text-sm font-semibold">감시 포지션 · 손절/익절 <span id="posCountBadge" class="feed-count tabular">0</span></h2>
+            <h2 class="text-sm font-semibold">보유 종목 <span id="posCountBadge" class="feed-count tabular">0</span></h2>
             <input id="posSearch" placeholder="종목명 필터" class="ml-auto text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1 w-36 min-h-11" />
             <button id="posSortBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">손익 정렬</button>
             <button id="posPnlFilterBtn" type="button" class="text-xs px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 min-h-11">손익 전체</button>
@@ -783,7 +783,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     function statusLabel(map,s){ if(!s) return '-'; return map[s]||'기타 상태'; }
     const POS_SOURCE_LABEL={auto_stop:'자동 손절·익절',deferred_sell:'보류 매도',external:'외부 보유',account:'계좌 보유'};
     const POS_STATUS_LABEL={held:'보유',pending:'체결 대기',deferred:'매도 보류',external:'외부 보유',waiting:'대기 중',active:'가동 중',inactive:'중지됨',failed:'오류 중단',unknown:'확인 불가',unavailable:'조회 불가'};
-    const CAT_LABEL_KO={BUY:'매수',SELL:'매도',STOP:'손절',GUARD:'차단',SCHEDULE:'일정',DEPLOY:'배포'};
+    const CAT_LABEL_KO={BUY:'매수',SELL:'매도',STOP:'손절',GUARD:'차단',SCHEDULE:'일정',DEPLOY:'배포',ERROR:'오류',INFO:'정보'};
     const PLAYBOOK_FALLBACK_KO={OFFSET_PAIR:'수익·손실 상계',SMALL_TRIM:'소액 손실 잡주 정리',LOSS_BUFFER_STEP:'계단식 분할 손절',REBOUND_LIMIT_LADDER:'반등 지정가 분할 탈출',TIME_STOP_SWAP:'정체·저점수 종목 현금화',CROSS_DUP_DEOVERLAP:'교차 중복·섹터 쏠림 축소'};
     const PRICE_SOURCE_KO={snapshot:'스냅샷',holding_field:'보유장부',avg_price_fallback:'평단가 기준',mixed_snapshot_holding:'최신 스냅샷과 보유장부 기록가',mixed_fallback:'일부 평단가 대체(시세 없음)',mixed:'혼합 가격 기준'};
     function catLabelKo(cat){ const key=String(cat||'').toUpperCase(); return CAT_LABEL_KO[key]||'기타'; }
@@ -795,6 +795,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     function priceSourceKo(data){
       if(data && data.price_source_label) return data.price_source_label;
       const key=String((data&&data.price_source)||'');
+      if(!key && Array.isArray(data&&data.holdings) && data.holdings.length===0) return '보유 없음';
       return PRICE_SOURCE_KO[key]|| (key? '기타 가격 기준' : '-');
     }
     function warningTextKo(data){
@@ -1032,11 +1033,11 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         const catCls=cat==='BUY'?'bg-teal-100 text-teal-800 dark:bg-teal-950 dark:text-teal-200':(cat==='SELL'||cat==='STOP')?'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200':cat==='SCHEDULE'?'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200':'bg-slate-200 dark:bg-slate-800';
         const names=(ev.names||[]).filter(Boolean).map(n=>`<span class="ml-1 text-xs px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200">${escapeHtml(n)}</span>`).join('');
         const sum=document.createElement('summary'); sum.className='cursor-pointer text-sm';
-        sum.innerHTML=`<span class="text-slate-500 tabular" title="${escapeHtml(ev.ts||'')}">${escapeHtml(formatFeedTs(ev.ts))}</span><span class="ml-2 text-xs px-1.5 py-0.5 rounded ${catCls}">${escapeHtml(ev.category||'')}</span>${isNew?'<span class="new-badge">NEW</span>':''}<span class="ml-2 font-medium">${escapeHtml(ev.title||'')}</span>${names}`;
+        sum.innerHTML=`<span class="text-slate-500 tabular" title="${escapeHtml(ev.ts||'')}">${escapeHtml(formatFeedTs(ev.ts))}</span><span class="ml-2 text-xs px-1.5 py-0.5 rounded ${catCls}">${escapeHtml(catLabelKo(cat))}</span>${isNew?'<span class="new-badge">NEW</span>':''}<span class="ml-2 font-medium">${escapeHtml(ev.title||'')}</span>${names}`;
         const pre=document.createElement('div'); pre.className='mono-feed mt-2 text-slate-700 dark:text-slate-300'; pre.textContent=ev.body||'';
         const actions=document.createElement('div'); actions.className='mt-2 flex gap-2';
         const copyBtn=document.createElement('button'); copyBtn.type='button'; copyBtn.className='text-xs px-2 py-1 rounded border border-slate-300 dark:border-slate-700 min-h-11'; copyBtn.textContent='복사';
-        copyBtn.onclick=async e=>{ e.preventDefault(); const text=`[${ev.category||'-'}] ${ev.title||''}\n${ev.body||''}`.trim(); if(/\b\d{6}\b/.test(text)) return; try{ await navigator.clipboard.writeText(text); flash('이벤트 복사됨'); }catch(err){ flash('복사 실패: 권한/차단'); }};
+        copyBtn.onclick=async e=>{ e.preventDefault(); const text=`[${catLabelKo(ev.category)||'-'}] ${ev.title||''}\n${ev.body||''}`.trim(); if(/\b\d{6}\b/.test(text)) return; try{ await navigator.clipboard.writeText(text); flash('이벤트 복사됨'); }catch(err){ flash('복사 실패: 권한/차단'); }};
         actions.appendChild(copyBtn); card.appendChild(sum); card.appendChild(pre); card.appendChild(actions);
         card.ondblclick=(e)=>{ e.preventDefault(); document.querySelectorAll('#feed details').forEach(d=>{ if(d!==card) d.open=false; }); card.open=true; };
         if(feedExpanded) card.open=true;
@@ -1078,10 +1079,14 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         const entryTxt=entry?Number(entry).toLocaleString('ko-KR'):'-';
         const lastTxt=last?Number(last).toLocaleString('ko-KR'):'-';
         const qtyTxt=Number(p.qty||0)>0?`${Number(p.qty).toLocaleString('ko-KR')}주`:'수량 없음';
+        const external=String(p.status||'')==='external'||String(p.source||'').startsWith('external:');
+        const stopCell=external
+          ? `<div class="text-[10px] text-slate-500 leading-snug">손절 감시 없음 · 매수 ${escapeHtml(entryTxt)} · 현재 ${escapeHtml(lastTxt)}</div>`
+          : `<div class="h-2 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden"><div style="width:${pct}%" class="h-full bg-sky-500"></div></div>
+          <div class="text-[10px] text-slate-500 mt-1 leading-snug"><span class="px-1 rounded bg-slate-200 dark:bg-slate-800">${escapeHtml(stageLbl)}</span> 손절 ${escapeHtml(hardTxt)} · 매수 ${escapeHtml(entryTxt)} · 현재 ${escapeHtml(lastTxt)}</div>`;
         tr.innerHTML=`<td class="py-2 pr-2 align-top"><div class="font-medium">${escapeHtml(p.name||'-')}</div><div class="text-xs text-slate-500">${escapeHtml(fmtPosSource(p))} · ${escapeHtml(fmtPosStatus(p.status, p))} · ${escapeHtml(qtyTxt)}</div></td>
           <td class="py-2 pr-2 align-top ${pnlClass(p.pnl_pct)}">${p.pnl_pct==null?'-':p.pnl_pct.toFixed(2)+'%'}</td>
-          <td class="py-2 align-top min-w-[9rem]"><div class="h-2 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden"><div style="width:${pct}%" class="h-full bg-sky-500"></div></div>
-          <div class="text-[10px] text-slate-500 mt-1 leading-snug"><span class="px-1 rounded bg-slate-200 dark:bg-slate-800">${escapeHtml(stageLbl)}</span> 손절 ${escapeHtml(hardTxt)} · 매수 ${escapeHtml(entryTxt)} · 현재 ${escapeHtml(lastTxt)}</div></td>`;
+          <td class="py-2 align-top min-w-[9rem]">${stopCell}</td>`;
         body.appendChild(tr);
       });
       const w=document.getElementById('posWarn'); const posWarnText=warningTextKo(lastPositions); if(posWarnText){ w.textContent=posWarnText; w.classList.remove('hidden'); } else w.classList.add('hidden');
@@ -1584,7 +1589,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     (document.getElementById('feedCsvBtn')||{}).onclick=()=>{
       const lines=['ts,category,title,body'];
       (lastEvents||[]).forEach(ev=>{
-        const row=`"${String(ev.ts||'').replaceAll('"','""')}","${String(ev.category||'').replaceAll('"','""')}","${String(ev.title||'').replaceAll('"','""')}","${String(ev.body||'').replaceAll('"','""').replaceAll('\n',' ')}"`;
+        const row=`"${String(ev.ts||'').replaceAll('"','""')}","${String(catLabelKo(ev.category)||'').replaceAll('"','""')}","${String(ev.title||'').replaceAll('"','""')}","${String(ev.body||'').replaceAll('"','""').replaceAll('\n',' ')}"`;
         lines.push(row);
       });
       const csv=lines.join('\n'); if(/\b\d{6}\b/.test(csv)){ flash('다운로드 차단'); return; }

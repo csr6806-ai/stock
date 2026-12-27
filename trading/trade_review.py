@@ -1360,7 +1360,8 @@ def format_followup_review_block(
         lines += [
             (
                 f"* 매수 추격: {buy['total']}건 "
-                f"(정정 {buy['amended']} / 가드취소 {buy['cancelled']} / 체결 {buy['filled']})"
+                f"(정정 {buy['amended']} / 가드취소 {buy['cancelled']} / 체결 {buy['filled']}"
+                f" / 소진 {buy.get('exhausted') or 0})"
             ),
             (
                 f"- 가드취소 상세: R:R {buy['cancelled_rr']} · 노후화 {buy['cancelled_stale']}"

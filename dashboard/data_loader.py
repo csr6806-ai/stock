@@ -797,6 +797,27 @@ def _parse_budget_used_need(detail: str) -> tuple[str | None, str | None, str | 
     return None, None, None
 
 
+def _defer_reason_ko(reason: str) -> str:
+    raw = str(reason or "").strip()
+    return {
+        "trailing": "추적 손절",
+        "hard_stop": "절대 손절",
+        "soft_exit_escalate": "긴급 손절",
+        "rebalance": "리밸런싱",
+        "take_profit": "익절",
+    }.get(raw, raw)
+
+
+def _defer_priority_ko(priority: str) -> str:
+    raw = str(priority or "").strip()
+    return {
+        "P0": "긴급(손절 우선)",
+        "P0_EMERGENCY": "긴급(손절 우선)",
+        "P1_NORMAL": "일반 매도",
+        "P2_REBALANCE": "리밸런싱(후순위)",
+    }.get(raw, raw)
+
+
 def defer_reason_detail(row: dict[str, Any]) -> str:
     """유예매도 1건 사유를 사람이 읽기 쉬운 여러 줄로."""
     st = str(row.get("status") or "")
@@ -821,15 +842,10 @@ def defer_reason_detail(row: dict[str, Any]) -> str:
             pass
         pri = str(row.get("priority") or "").strip()
         if pri:
-            pri_ko = {
-                "P0": "긴급(손절 우선)",
-                "P1_NORMAL": "일반 매도",
-                "P2_REBALANCE": "리밸런싱(후순위)",
-            }.get(pri, pri)
-            lines.append(f"· 우선순위: {pri_ko}")
+            lines.append(f"· 우선순위: {_defer_priority_ko(pri)}")
         reason = str(row.get("reason") or "").strip()
         if reason:
-            lines.append(f"· 매도 유형/태그: {reason}")
+            lines.append(f"· 매도 유형/태그: {_defer_reason_ko(reason)}")
         detail = str(row.get("detail") or "").strip()
         if detail and "used=" not in detail and "상한" not in detail:
             lines.append(f"· 기록: {detail}")
@@ -851,7 +867,7 @@ def defer_reason_detail(row: dict[str, Any]) -> str:
     reason = str(row.get("reason") or "").strip()
     detail = str(row.get("detail") or "").strip()
     if reason:
-        lines.append(f"· 사유: {reason}")
+        lines.append(f"· 사유: {_defer_reason_ko(reason)}")
     if detail:
         lines.append(f"· 상세: {detail}")
     cvp = row.get("close_vs_plan_pct")
@@ -862,7 +878,7 @@ def defer_reason_detail(row: dict[str, Any]) -> str:
         pass
     pri = str(row.get("priority") or "").strip()
     if pri:
-        lines.append(f"· 우선순위: {pri}")
+        lines.append(f"· 우선순위: {_defer_priority_ko(pri)}")
     return "\n".join(lines)
 
 
@@ -1609,10 +1625,15 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
     recovered_by_account: dict[str, list[dict]] = {}
     for row in recovered_rows:
         recovered_by_account.setdefault(str(row.get("account") or ""), []).append(row)
-    if recovered_rows:
+    recovered_for_view = (
+        recovered_rows
+        if selected == "all"
+        else [row for row in recovered_rows if str(row.get("account") or "") == selected]
+    )
+    if recovered_for_view:
         warnings.append("external_snapshot:ledger_empty")
-        if "missing:external_accounts.json" in warnings:
-            warnings = [item for item in warnings if item != "missing:external_accounts.json"]
+    if recovered_rows and "missing:external_accounts.json" in warnings:
+        warnings = [item for item in warnings if item != "missing:external_accounts.json"]
     analysis_accounts = dict(accounts_map)
     for acct_name, rows in recovered_by_account.items():
         if acct_name and acct_name not in analysis_accounts:
@@ -1793,7 +1814,9 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
     # missing history warning is the same file; keep one copy
     warnings = list(dict.fromkeys(warnings))
 
-    if not sources:
+    if not holdings:
+        price_source = ""
+    elif not sources:
         price_source = "avg_price_fallback"
     elif len(sources) == 1:
         price_source = next(iter(sources))
@@ -1837,7 +1860,7 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
         {
             "as_of": max(as_of_candidates) if as_of_candidates else datetime.now(_KST).isoformat(timespec="seconds"),
             "price_source": price_source,
-            "price_source_label": price_source_label(price_source),
+            "price_source_label": "보유 없음" if not holdings else price_source_label(price_source),
             "selected_account": selected,
             "accounts": names,
             "fee_tax_pct": fee,

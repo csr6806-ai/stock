@@ -106,6 +106,7 @@ class FollowupReviewBlockTest(unittest.TestCase):
         self.assertIn("매수 추격", block)
         self.assertIn("매도 재주문", block)
         self.assertIn("가드취소", block)
+        self.assertIn("소진 0", block)
         self.assertNotRegex(block, r"[\U0001F300-\U0001FAFF]")
 
     def test_empty_when_no_events(self) -> None:
