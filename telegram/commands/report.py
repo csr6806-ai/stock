@@ -399,4 +399,11 @@ def handle_report() -> str:
     if not _return_ok(result.get("return_code")):
         return f"계좌 정보 조회 실패: {result.get('return_msg', '알 수 없는 오류')}"
 
+    try:
+        from utils.account_quotes import save_account_quotes
+
+        save_account_quotes(result)
+    except Exception as exc:
+        print(f"[report] 시세 스냅샷 저장 실패: {exc}", flush=True)
+
     return build_report_message(result, host_url)

@@ -68,6 +68,13 @@ def _fetch_snapshot() -> dict[str, tuple[int, str]] | None:
         if not host or not session.get_token():
             return None
         result = fn_kt00004(host, get_api_account_number())
+        if isinstance(result, dict):
+            try:
+                from utils.account_quotes import save_account_quotes
+
+                save_account_quotes(result)
+            except Exception as exc:
+                print(f"[holdings] 시세 스냅샷 저장 실패: {exc}", flush=True)
         if not isinstance(result, dict):
             print("[holdings] 조회 실패: 비정상 응답", flush=True)
             return None

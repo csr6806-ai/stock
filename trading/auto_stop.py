@@ -322,6 +322,12 @@ def _fetch_holdings(host: str) -> dict[str, Held]:
     from utils.kt00004_fields import holdings_rows
 
     result = fn_kt00004(host, get_api_account_number())
+    try:
+        from utils.account_quotes import save_account_quotes
+
+        save_account_quotes(result)
+    except Exception as exc:
+        print(f"[auto_stop] 시세 스냅샷 저장 실패: {exc}", flush=True)
     if result.get("return_code") not in (0, "0", None):
         raise RuntimeError(f"계좌 조회 실패: {result.get('return_msg')}")
     out: dict[str, Held] = {}

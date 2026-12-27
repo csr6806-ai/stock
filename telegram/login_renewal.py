@@ -46,6 +46,18 @@ def run_renewal_scheduler() -> None:
         run_key = f"{today} {cfg['time']}"
         if cfg.get("enabled", True) and hhmm == cfg["time"] and _last_run_key != run_key:
             _last_run_key = run_key
+            from utils.krx_calendar import krx_closed_reason
+
+            closed = krx_closed_reason(now)
+            if closed:
+                msg = f"휴장일({closed})이라 토큰 갱신을 건너뜁니다."
+                print(f"[{now.strftime('%Y-%m-%d %H:%M:%S')}] {msg}", flush=True)
+                send_message(msg)
+                if _scheduler_wakeup.is_set():
+                    _scheduler_wakeup.clear()
+                if stop_event.wait(timeout=max(60 - now.second, 1)):
+                    break
+                continue
             print(f"[{now.strftime('%Y-%m-%d %H:%M:%S')}] 로그인 토큰 갱신 시작", flush=True)
 
             def _renew() -> None:
