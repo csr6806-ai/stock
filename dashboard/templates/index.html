@@ -1077,7 +1077,8 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         const hardTxt=hard?Number(hard).toLocaleString('ko-KR'):'-';
         const entryTxt=entry?Number(entry).toLocaleString('ko-KR'):'-';
         const lastTxt=last?Number(last).toLocaleString('ko-KR'):'-';
-        tr.innerHTML=`<td class="py-2 pr-2 align-top"><div class="font-medium">${escapeHtml(p.name||'-')}</div><div class="text-xs text-slate-500">${escapeHtml(fmtPosSource(p))} · ${escapeHtml(fmtPosStatus(p.status, p))}</div></td>
+        const qtyTxt=Number(p.qty||0)>0?`${Number(p.qty).toLocaleString('ko-KR')}주`:'수량 없음';
+        tr.innerHTML=`<td class="py-2 pr-2 align-top"><div class="font-medium">${escapeHtml(p.name||'-')}</div><div class="text-xs text-slate-500">${escapeHtml(fmtPosSource(p))} · ${escapeHtml(fmtPosStatus(p.status, p))} · ${escapeHtml(qtyTxt)}</div></td>
           <td class="py-2 pr-2 align-top ${pnlClass(p.pnl_pct)}">${p.pnl_pct==null?'-':p.pnl_pct.toFixed(2)+'%'}</td>
           <td class="py-2 align-top min-w-[9rem]"><div class="h-2 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden"><div style="width:${pct}%" class="h-full bg-sky-500"></div></div>
           <div class="text-[10px] text-slate-500 mt-1 leading-snug"><span class="px-1 rounded bg-slate-200 dark:bg-slate-800">${escapeHtml(stageLbl)}</span> 손절 ${escapeHtml(hardTxt)} · 매수 ${escapeHtml(entryTxt)} · 현재 ${escapeHtml(lastTxt)}</div></td>`;
@@ -1097,7 +1098,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       statuses.forEach(st=>{ const b=document.createElement('button'); b.textContent=statusLabel(map,st); const on=selected.includes(st); b.className='text-xs px-2 py-1 rounded-lg border min-h-11 '+(on?'bg-sky-600 text-white border-sky-600':'border-slate-300 dark:border-slate-700'); b.onclick=()=>{ const next=on?selected.filter(x=>x!==st):selected.concat(st); onChange(next); }; el.appendChild(b); });
     }
     function renderReviewSide(el, records, empty, map, extra){
-      el.innerHTML=''; const rows=(records||[]).slice(0,20);
+      el.innerHTML=''; const rows=(records||[]).slice();
       if(!rows.length){ el.innerHTML=`<p class="text-slate-500 text-sm">${escapeHtml(empty)}</p>`; return; }
       rows.forEach(r=>{
         const card=document.createElement('details'); card.className='review-item rounded-lg border border-slate-200 dark:border-slate-800 p-2 review-card-rail '+statusTone(r.status);
@@ -1115,7 +1116,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     }
     function renderClosedTrades(el, rows){
       el.innerHTML='';
-      const list=(rows||[]).slice(0,20);
+      const list=(rows||[]).slice();
       if(!list.length){ el.innerHTML='<p class="text-slate-500 text-sm">이 기간 청산 매매가 없습니다. 기간을 늘리거나 동기화 후 확인하세요.</p>'; return; }
       list.forEach(t=>{
         const pnl=Number(t.pnl_pct||0);
@@ -1367,7 +1368,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         const warn=warningTextKo(d).trim();
         emptyDetail.textContent=warn
           ? `데이터 경고: ${warn}`
-          : `모의투자 ${((mc.paper??0))}건 · 실전투자 ${((mc.real??0))}건. 체결 기록 동기화 후 새로고침하세요.`;
+          : `이 기간 완료된 매매가 없습니다. 모의투자 ${((mc.paper??0))}건 · 실전투자 ${((mc.real??0))}건.`;
       }
       if(pnlChart){ pnlChart.destroy(); pnlChart=null; }
       if(rows.length){
@@ -1601,11 +1602,12 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const text=document.getElementById('analyticsMeta')?.textContent||'';
       try{ await navigator.clipboard.writeText(text); flash('분석 메타 복사'); }catch(err){ flash('복사 실패: 권한/차단'); }
     };
+    function exportHasStockCode(text){ const s=String(text||''); return /"code"\s*:/.test(s) || /종목코드/.test(s) || /(?:^|[,\n])code(?:[,\n]|$)/.test(s); }
     (document.getElementById('posCopyBtn')||{}).onclick=async()=>{
       const rows=lastPositions.positions||[];
-      const lines=rows.slice(0,40).map(p=>`${p.name||'-'} ${p.pnl_pct==null?'-':Number(p.pnl_pct).toFixed(2)+'%'} ${p.status||''}`.trim());
+      const lines=rows.slice(0,40).map(p=>{ const qty=Number(p.qty||0); const qtyTxt=qty>0?`${qty.toLocaleString('ko-KR')}주`:'수량 없음'; return `${p.name||'-'} ${qtyTxt} ${p.pnl_pct==null?'-':Number(p.pnl_pct).toFixed(2)+'%'} ${fmtPosStatus(p.status, p)}`.trim(); });
       const text=`포지션 ${rows.length}건\n`+lines.join('\n');
-      if(/\b\d{6}\b/.test(text)){ flash('복사 차단'); return; }
+      if(exportHasStockCode(text)){ flash('복사 차단'); return; }
       try{ await navigator.clipboard.writeText(text); flash('포지션 요약 복사'); }catch(err){ flash('복사 실패: 권한/차단'); }
     };
     document.getElementById('sseToggle').onchange=()=>{ paintSseLabel(); connectSSE(); updateHealth(); };
@@ -1630,8 +1632,8 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     };
     document.getElementById('copyReviewBtn').onclick=async()=>{ try{ await navigator.clipboard.writeText(document.getElementById('reviewSummary').textContent||''); flash('요약 복사됨'); }catch(err){ flash('복사 실패: 권한/차단'); }};
     document.getElementById('downloadReviewBtn').onclick=()=>{
-      const payload={days:lastReview.days??reviewDays,as_of:lastReview.as_of||'',summary_lines:lastReview.summary_lines||[],buy:lastReview.buy||{},sell:lastReview.sell||{},deferred:lastReview.deferred||{}};
-      const blob=JSON.stringify(payload,null,2); if(/\b\d{6}\b/.test(blob)){ flash('다운로드 차단'); return; }
+      const payload={days:lastReview.days??reviewDays,as_of:lastReview.as_of||'',summary_lines:lastReview.summary_lines||[],lessons:lastReview.lessons||[],closed_trades:lastReview.closed_trades||[],buy:lastReview.buy||{},sell:lastReview.sell||{},deferred:lastReview.deferred||{}};
+      const blob=JSON.stringify(payload,null,2); if(exportHasStockCode(blob)){ flash('다운로드 차단'); return; }
       const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([blob],{type:'application/json'})); a.download=`review-${reviewDays}d.json`; a.click(); URL.revokeObjectURL(a.href); flash('복기 내려받기 완료');
     };
     document.getElementById('csvBtn').onclick=()=>{
@@ -1641,8 +1643,8 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       if(posPnlFilter==='profit') rows=rows.filter(p=>p.pnl_pct!=null && Number(p.pnl_pct)>0);
       if(posPnlFilter==='loss') rows=rows.filter(p=>p.pnl_pct!=null && Number(p.pnl_pct)<0);
       const note=`# filter status=${posStatus||'all'}; pnl=${posPnlFilter}; q=${q||'-'}; sort=${posSort}`;
-      const lines=[note,'name,pnl_pct,stage,status']; rows.forEach(p=>{ lines.push(`"${String(p.name||'').replaceAll('"','""')}",${p.pnl_pct==null?'':Number(p.pnl_pct).toFixed(2)},${p.stage??''},"${String(p.status||'').replaceAll('"','""')}"`); });
-      const csv=lines.join('\n'); if(/\b\d{6}\b/.test(csv)) return;
+      const lines=[note,'name,qty,source,status,pnl_pct,entry_price,last_price,stage']; rows.forEach(p=>{ lines.push(`"${String(p.name||'').replaceAll('"','""')}",${Number(p.qty||0)},"${String(fmtPosSource(p)).replaceAll('"','""')}","${String(fmtPosStatus(p.status, p)).replaceAll('"','""')}",${p.pnl_pct==null?'':Number(p.pnl_pct).toFixed(2)},${p.entry_price??''},${p.last_price??''},${p.stage??''}`); });
+      const csv=lines.join('\n'); if(exportHasStockCode(csv)){ flash('다운로드 차단'); return; }
       const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})); a.download='positions.csv'; a.click(); URL.revokeObjectURL(a.href);
     };
     (document.getElementById('kpiStopsJump')||{}).onclick=()=>{ setTab('overview'); setTimeout(()=>{ const c=document.getElementById('positionsCard'); if(c) c.scrollIntoView({behavior:'smooth',block:'start'}); },50); };
