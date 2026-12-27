@@ -208,6 +208,11 @@ class ScheduleApiAndHtmlTest(unittest.TestCase):
         self.assertNotIn("강제 실행", panel)
         self.assertNotIn("지금 실행", panel)
         self.assertNotIn("onclick=\"run", panel)
+        self.assertLess(panel.find('id="schedFilterStatus"'), panel.find('id="schedFilters"'))
+        self.assertIn("적용 필터:", html)
+        self.assertIn("schedMatchesFilter", html)
+        self.assertIn("today_timeline||[]).filter(row=>schedFilter==='all' || visibleKeys.has(row.job_key))", html)
+        self.assertIn("schedFilters')?.addEventListener('click'", html)
 
 
 if __name__ == "__main__":
