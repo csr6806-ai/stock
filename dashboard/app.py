@@ -227,7 +227,11 @@ def api_analytics(request: Request, days: int = 30) -> Response:
     user = _require_user(request)
     if not isinstance(user, str):
         return user
-    return JSONResponse(loader.load_analytics(days=days))
+    try:
+        payload = loader.load_analytics(days=days)
+        return JSONResponse(loader.json_safe(payload))
+    except Exception:
+        return JSONResponse({"detail": "매매분석 조회 오류"}, status_code=500)
 
 
 @app.get("/api/review")

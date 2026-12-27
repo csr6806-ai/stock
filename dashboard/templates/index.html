@@ -1388,7 +1388,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       }
       const req=++reviewReq;
       const keep=reviewHasData();
-      paintReviewLoading(true);
+      if(!keep) paintReviewLoading(true);
       if(!keep) resetReviewShell();
       let d=null;
       try{
@@ -1481,7 +1481,18 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
 
     let lastAnalyticsGuard=null;
     let analyticsReq=0;
+    let analyticsInflight=false;
+    let analyticsQueued=false;
+    let analyticsActiveDays=null;
     let guardViewFilter='all'; // all | liquidation | guard
+    function analyticsHasData(){
+      return !!(lastAnalyticsGuard && (lastAnalyticsGuard.as_of || lastAnalyticsGuard.n_trips!=null || (lastAnalyticsGuard.daily_pnl&&lastAnalyticsGuard.daily_pnl.length)));
+    }
+    function finishAnalyticsLoad(){
+      analyticsInflight=false;
+      paintAnalyticsLoading(false);
+      if(analyticsQueued){ analyticsQueued=false; loadAnalytics(); }
+    }
 
     function paintAnalyticsLoading(on){
       const panel=document.getElementById('panel-analytics');
@@ -1523,28 +1534,52 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       analyticsResizeObs.observe(panel);
     }
 
-    async function loadAnalytics(){
+    async function loadAnalytics(attempt){
+      attempt=Number(attempt||0);
+      if(attempt===0){
+        if(analyticsInflight){
+          if(analyticsDays!==analyticsActiveDays) analyticsQueued=true;
+          return;
+        }
+        analyticsInflight=true;
+        analyticsActiveDays=analyticsDays;
+      }
       const req=++analyticsReq;
-      paintAnalyticsLoading(true);
-      resetAnalyticsShell();
+      const keep=analyticsHasData();
+      if(!keep){
+        paintAnalyticsLoading(true);
+        resetAnalyticsShell();
+      }
       let d=null;
       try{
         d=await jget('/api/analytics?days='+analyticsDays);
       }catch(err){
-        if(req!==analyticsReq) return;
-        const meta=document.getElementById('analyticsMeta');
-        if(meta) meta.textContent='분석을 불러오지 못했습니다. 새로고침을 눌러 주세요.';
-        const pnlEmpty=document.getElementById('pnlEmpty');
-        const pnlWrap=document.getElementById('pnlChartWrap');
-        if(pnlWrap) pnlWrap.classList.add('hidden');
-        if(pnlEmpty) pnlEmpty.classList.remove('hidden');
-        const detail=document.getElementById('pnlEmptyDetail');
-        if(detail) detail.textContent=String(err&&err.message||err||'네트워크 오류');
-        paintAnalyticsLoading(false);
+        if(attempt<2){
+          const meta=document.getElementById('analyticsMeta');
+          if(meta && !keep) meta.textContent='분석 데이터를 다시 불러오는 중…';
+          await new Promise(r=>setTimeout(r, 700));
+          return loadAnalytics(attempt+1);
+        }
+        if(!keep){
+          const meta=document.getElementById('analyticsMeta');
+          if(meta) meta.textContent='분석을 불러오지 못했습니다. 새로고침을 눌러 주세요.';
+          const pnlEmpty=document.getElementById('pnlEmpty');
+          const pnlWrap=document.getElementById('pnlChartWrap');
+          if(pnlWrap) pnlWrap.classList.add('hidden');
+          if(pnlEmpty) pnlEmpty.classList.remove('hidden');
+          const detail=document.getElementById('pnlEmptyDetail');
+          if(detail) detail.textContent=String(err&&err.message||err||'네트워크 오류');
+        }
+        finishAnalyticsLoad();
         return;
       }
-      if(req!==analyticsReq) return;
-      const wr=d.win_rate==null?null:Math.max(0,Math.min(100,Number(d.win_rate)));
+      if(req!==analyticsReq){
+        finishAnalyticsLoad();
+        return;
+      }
+      try{
+      const wrRaw=d.win_rate==null?null:Number(d.win_rate);
+      const wr=wrRaw==null||!Number.isFinite(wrRaw)?null:Math.max(0,Math.min(100,wrRaw));
       const ring=document.getElementById('winRing');
       ring.style.setProperty('--wr', wr==null?0:wr);
       ring.classList.toggle('is-hot', wr!=null && wr>=50);
@@ -1603,8 +1638,12 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       }
       lastAnalyticsGuard=d;
       renderGuardAnalytics(d, req);
-      if(req===analyticsReq) paintAnalyticsLoading(false);
       requestAnimationFrame(()=>{ if(req===analyticsReq) resizeAnalyticsCharts(); });
+      }catch(err){
+        const meta=document.getElementById('analyticsMeta');
+        if(meta && !keep) meta.textContent='분석 화면을 그리지 못했습니다. 새로고침을 눌러 주세요.';
+      }
+      finishAnalyticsLoad();
     }
 
     function renderGuardAnalytics(d, reqToken){
