@@ -860,6 +860,35 @@ def _ops_error_events() -> list[dict]:
     return events
 
 
+def _history_sort_key(item: dict) -> tuple[int, float, str]:
+    parsed = _parse_iso(str(item.get("ts") or ""))
+    if parsed is None:
+        return (0, 0.0, str(item.get("ts") or ""))
+    return (1, parsed.timestamp(), str(item.get("ts") or ""))
+
+
+def _history_page(rows: list[dict], *, category: str, limit: int) -> list[dict]:
+    """한 종류 기록이 최근 목록을 채워도, 같은 필터의 다른 종류가 첫 화면에 남게 한다."""
+    if len(rows) <= limit:
+        return list(rows)
+    if category == "DEPLOY":
+        primary_source, secondary_source = "ops_error", "deploy_notice"
+    elif category == "SCHEDULE":
+        primary_source, secondary_source = "schedule_run", "recommend"
+    else:
+        return rows[:limit]
+    primary = [item for item in rows if item.get("source") == primary_source]
+    secondary = [item for item in rows if item.get("source") == secondary_source]
+    if not primary or not secondary:
+        return rows[:limit]
+    reserve = min(len(primary), max(8, limit // 4), limit - 1)
+    picked = primary[:reserve] + secondary[: max(0, limit - reserve)]
+    if len(picked) < limit:
+        picked.extend(primary[reserve : reserve + (limit - len(picked))])
+    picked.sort(key=_history_sort_key, reverse=True)
+    return picked[:limit]
+
+
 def load_overview_history_events(
     *,
     category: str | None = None,
@@ -876,7 +905,7 @@ def load_overview_history_events(
         rows = _deploy_notice_events() + _ops_error_events()
     else:
         rows = []
-    rows.sort(key=lambda item: str(item.get("ts") or ""), reverse=True)
+    rows.sort(key=_history_sort_key, reverse=True)
     if query:
         rows = [
             item
@@ -887,7 +916,7 @@ def load_overview_history_events(
     recommend_count = sum(1 for item in rows if item.get("source") == "recommend")
     deploy_count = sum(1 for item in rows if item.get("source") == "deploy_notice")
     error_count = sum(1 for item in rows if item.get("source") == "ops_error")
-    events = rows[:limit]
+    events = _history_page(rows, category=cat, limit=limit)
     return scrub_secrets(
         {
             "events": events,
