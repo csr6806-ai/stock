@@ -777,9 +777,9 @@
     "seq_priority_override": {},
     "dedup_by_priority": true,
     "keep_stricter_hold_on_add": true,
-    "force_exit_hhmm": "15:10",
-    "next_day_force_exit_from": "09:05",
-    "next_day_force_exit_until": "09:25",
+    "force_exit_hhmm": "15:15",
+    "next_day_force_exit_from": "10:00",
+    "next_day_force_exit_until": "10:20",
     "allow_profit_runner_past_limit": false,
     "profiles": {
       "단타": {

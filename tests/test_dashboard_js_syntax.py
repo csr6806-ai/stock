@@ -496,6 +496,7 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             "next_action",
             "청산 결과 · 다음 행동",
             "보유기간 매도 점검",
+            "다음 거래일 10:00",
             "reviewHoldSec",
             "renderHoldChecks",
             "Shift+C",

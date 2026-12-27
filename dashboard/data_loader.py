@@ -750,6 +750,8 @@ _JOB_NAME_KO = {
     "eod_digest": "장후 외부계좌 로그 요약",
     "deferred_sells": "장 개시 유예매도 재개",
     "resume_monitors": "장 개시 모니터 재개",
+    "hold_close": "보유기간 검증",
+    "hold_catchup": "보유기간 미매도 청산",
 }
 _RUN_STATUS_KO = {"ok": "성공", "error": "실패", "skipped": "건너뜀", "running": "실행 중"}
 _PICK_HISTORY = _ROOT / "logs" / "nextday_pick" / "pick_history.jsonl"
@@ -1097,7 +1099,7 @@ def _fmt_trip_ts(value: Any) -> str:
 
 _HOLD_STRATEGY_LABEL = {"단타": "단타(단기)", "역매공파": "역매공파", "스윙": "스윙"}
 _HOLD_RULE_TEXT = {
-    "단타": "당일 15:10까지 청산, 못 팔면 다음 거래일 강제 청산",
+    "단타": "당일 15:15까지 청산, 못 팔면 다음 거래일 10:00 강제 청산",
     "역매공파": "최대 5영업일 또는 달력 7일",
     "스윙": "최대 10영업일 또는 달력 14일",
 }
@@ -1219,7 +1221,7 @@ def _hold_deadline_day(strategy: str, bought: date) -> date | None:
     for offset in range(0, 32):
         day = bought + timedelta(days=offset)
         due_morning = evaluate_hold_expiry(meta, day, "10:00")[0]
-        due_close = evaluate_hold_expiry(meta, day, "15:10")[0]
+        due_close = evaluate_hold_expiry(meta, day, "15:15")[0]
         if due_morning or due_close:
             return day
     return None
@@ -1283,7 +1285,7 @@ def _hold_check_for_trip(
             verdict = "expiry" if expiry_sell else "deadline"
         else:
             verdict = "within"
-        if strategy == "단타" and exit_day == entry_day and exit_dt and exit_dt.strftime("%H:%M") > "15:10":
+        if strategy == "단타" and exit_day == entry_day and exit_dt and exit_dt.strftime("%H:%M") > "15:15":
             if verdict == "within":
                 verdict = "deadline"
     elif strategy and not (entry_day and exit_day):
@@ -1401,7 +1403,7 @@ def _hold_review_summary(closed: list[dict], open_rows: list[dict]) -> dict[str,
         rows.append(item)
     return {
         "rules": [
-            "단타(단기): 당일 15:10까지 청산, 못 팔면 다음 거래일 강제 청산",
+            "단타(단기): 당일 15:15까지 청산, 못 팔면 다음 거래일 10:00 강제 청산",
             "역매공파: 최대 5영업일 또는 달력 7일",
             "스윙: 최대 10영업일 또는 달력 14일",
         ],
@@ -3341,6 +3343,28 @@ def _schedule_catalog(now: datetime) -> list[dict[str, Any]]:
         trading_day_only=True,
         slots=[market_start],
         schedule_text=f"거래일 장 개시 {market_start}",
+    )
+    add(
+        key="hold_close",
+        name_ko="보유기간 검증",
+        category_ko="매매",
+        scheduler="exit",
+        enabled=True,
+        weekday_only=True,
+        trading_day_only=True,
+        slots=["15:15"],
+        schedule_text="거래일 15:15 · 단타·역매공파·스윙 기한 점검 후 매도",
+    )
+    add(
+        key="hold_catchup",
+        name_ko="보유기간 미매도 청산",
+        category_ko="매매",
+        scheduler="exit",
+        enabled=True,
+        weekday_only=True,
+        trading_day_only=True,
+        slots=["10:00"],
+        schedule_text="거래일 10:00 · 전일 미매도 사유 알림 후 매도",
     )
     return items
 
