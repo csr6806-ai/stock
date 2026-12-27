@@ -341,6 +341,12 @@ class ExternalRecoveryLoaderTest(unittest.TestCase):
         external = [p for p in positions["positions"] if str(p.get("source") or "").startswith("external:")]
         self.assertEqual(sorted(p["name"] for p in external), ["삼천당제약", "카카오"])
         self.assertIn("external_snapshot:ledger_empty", positions["data_warning"])
+        samsung = self.loader.load_external_accounts_analysis("삼증")
+        self.assertEqual(samsung["holdings"], [])
+        self.assertNotIn("external_snapshot:ledger_empty", samsung["warnings"])
+        self.assertEqual(samsung["price_source_label"], "보유 없음")
+        hantu = self.loader.load_external_accounts_analysis("한투")
+        self.assertIn("external_snapshot:ledger_empty", hantu["warnings"])
 
     def test_ledger_holdings_are_not_replaced_by_snapshot_only_codes(self) -> None:
         self._write_accounts(

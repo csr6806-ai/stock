@@ -428,6 +428,23 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertNotIn("daily_pnl:empty_trips", str(snap.get("data_warning") or ""))
         self.assertFalse(any("완료된 매매 기록 없음" in str(item) for item in (snap.get("warning_labels") or [])))
 
+    def test_defer_reason_detail_uses_korean_labels(self) -> None:
+        from dashboard.data_loader import defer_reason_detail
+
+        text = defer_reason_detail(
+            {
+                "status": "executed",
+                "reason": "trailing",
+                "detail": "드리프트 +0.00% 허용",
+                "priority": "P1_NORMAL",
+                "close_vs_plan_pct": 0.0,
+            }
+        )
+        self.assertIn("추적 손절", text)
+        self.assertIn("일반 매도", text)
+        self.assertNotIn("trailing", text)
+        self.assertNotIn("P1_NORMAL", text)
+
 
 if __name__ == "__main__":
     unittest.main()
