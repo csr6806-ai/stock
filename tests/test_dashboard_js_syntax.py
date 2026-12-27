@@ -34,6 +34,27 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         finally:
             Path(path).unlink(missing_ok=True)
 
+    def test_filter_results_sit_under_controls(self) -> None:
+        html = INDEX.read_text(encoding="utf-8")
+        pairs = [
+            ('id="catPills"', 'id="feedFilterStatus"'),
+            ('id="posStatusPills"', 'id="posFilterStatus"'),
+            ('id="reviewDays"', 'id="reviewFilterStatus"'),
+            ('id="buyStatusChips"', 'id="buyFilterStatus"'),
+            ('id="sellStatusChips"', 'id="sellFilterStatus"'),
+            ('id="deferStatusChips"', 'id="deferFilterStatus"'),
+            ('id="analyticsDays"', 'id="analyticsFilterStatus"'),
+            ('id="guardFilterChips"', 'id="guardFilterStatus"'),
+            ('id="extAccountPills"', 'id="extFilterStatus"'),
+            ('id="extFilterStatus"', 'id="extHoldBody"'),
+            ('id="schedRunErrBtn"', 'id="schedRunFilterStatus"'),
+        ]
+        for before, after in pairs:
+            self.assertLess(html.find(before), html.find(after), before + " -> " + after)
+        self.assertIn("analyticsDaysLabel", html)
+        self.assertIn("적용 기간:", html)
+        self.assertIn("적용 계좌:", html)
+
     def test_poll_timer_not_recursive(self) -> None:
         html = INDEX.read_text(encoding="utf-8")
         self.assertNotIn(
