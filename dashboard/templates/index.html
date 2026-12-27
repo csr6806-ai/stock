@@ -607,13 +607,6 @@
           </table>
         </div>
       </div>
-      <section id="extCashCard" class="hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-        <div class="flex flex-wrap items-baseline justify-between gap-2">
-          <h3 class="text-sm font-semibold">한투 현금</h3>
-          <div id="extCashMeta" class="text-xs text-slate-500"></div>
-        </div>
-        <div id="extCashGrid" class="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-2 text-sm"></div>
-      </section>
       <section id="extKpis" class="grid grid-cols-2 lg:grid-cols-5 gap-3"></section>
       <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
@@ -2089,22 +2082,6 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       ];
       const kpiHost=document.getElementById('extKpis');
       if(kpiHost) kpiHost.innerHTML=kpis.map(([k,v,tone,evalWon])=>`<div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3"><div class="text-xs text-slate-500">${escapeHtml(k)}</div><div class="text-base font-semibold tabular mt-1 ${tone||''}">${escapeHtml(v)}</div>${evalWon?`<div class="text-xs tabular text-slate-500 mt-0.5">평가 ${escapeHtml(evalWon)}</div>`:''}</div>`).join('');
-      const cashHost=document.getElementById('extCashCard');
-      const cashGrid=document.getElementById('extCashGrid');
-      const cashMeta=document.getElementById('extCashMeta');
-      const cash=data.cash;
-      if(cashHost){
-        const show=!!(cash && (cash.deposit_krw||cash.withdrawable_krw||cash.total_asset_krw));
-        cashHost.classList.toggle('hidden', !show);
-        if(show && cashGrid){
-          if(cashMeta) cashMeta.textContent=[cash.label, cash.account_no, cash.as_of].filter(Boolean).join(' · ');
-          cashGrid.innerHTML=[
-            ['예수금', cash.deposit_krw],
-            ['출금가능금액', cash.withdrawable_krw],
-            ['계좌 총자산', cash.total_asset_krw],
-          ].map(([k,v])=>`<div class="rounded-lg border border-slate-200 dark:border-slate-800 p-2"><div class="text-xs text-slate-500">${escapeHtml(k)}</div><div class="font-semibold tabular mt-1">${escapeHtml(extWon(v))}</div></div>`).join('');
-        }
-      }
       renderExtCharts(data); renderPlaybooks(data); renderHoldings(data); renderAdvice(data);
     }
     async function loadExternal(){
