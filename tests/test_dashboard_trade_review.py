@@ -445,6 +445,77 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertNotIn("trailing", text)
         self.assertNotIn("P1_NORMAL", text)
 
+    def test_load_trade_review_drops_nan_and_keeps_other_sections(self) -> None:
+        from dashboard import data_loader as loader
+        from starlette.responses import JSONResponse
+
+        buy_raw = {
+            "total": 1,
+            "amended": 0,
+            "cancelled": 1,
+            "filled": 0,
+            "exhausted": 0,
+            "avg_chase_pct": float("nan"),
+            "records": [
+                {
+                    "at": "2026-12-25T02:15:33",
+                    "date": "2026-12-25",
+                    "status": "cancelled_rr",
+                    "name": "한싹",
+                    "chase_pct": float("nan"),
+                    "effective_rr": 0.87,
+                    "detail": "실질R:R 부족",
+                }
+            ],
+        }
+        defer_raw = {
+            "total": 1,
+            "executed": 1,
+            "escalated_sell": 0,
+            "invalidated_rebound": 0,
+            "budget_deferred": 0,
+            "records": [
+                {
+                    "at": "2026-12-25T02:15:52",
+                    "date": "2026-12-25",
+                    "status": "executed",
+                    "name": "삼성전자",
+                    "close_vs_plan_pct": 0.0,
+                    "detail": "드리프트",
+                    "reason": "trailing",
+                    "priority": "P1_NORMAL",
+                }
+            ],
+        }
+
+        class _Empty:
+            trips = []
+
+        with mock.patch(
+            "trading.trade_review.summarize_buy_followup_outcomes",
+            return_value=buy_raw,
+        ), mock.patch(
+            "trading.trade_review.summarize_sell_followup_outcomes",
+            side_effect=RuntimeError("sell broken"),
+        ), mock.patch(
+            "trading.trade_review.summarize_deferred_sell_outcomes",
+            return_value=defer_raw,
+        ), mock.patch(
+            "trading.trade_review.review_trades",
+            return_value=_Empty(),
+        ):
+            snap = loader.load_trade_review(days=7)
+
+        self.assertEqual(snap["buy"]["records"][0]["name"], "한싹")
+        self.assertIsNone(snap["buy"]["records"][0]["chase_pct"])
+        self.assertIsNone(snap["buy"]["avg_chase_pct"])
+        self.assertEqual(snap["deferred"]["records"][0]["name"], "삼성전자")
+        self.assertEqual(snap["sell"]["records"], [])
+        self.assertIn("trade_review:sell:RuntimeError", snap.get("data_warning") or "")
+        blob = JSONResponse(snap).body
+        self.assertNotIn(b"NaN", blob)
+        self.assertIn("삼성전자".encode("utf-8"), blob)
+
 
 if __name__ == "__main__":
     unittest.main()

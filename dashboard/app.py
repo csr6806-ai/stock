@@ -235,7 +235,11 @@ def api_review(request: Request, days: int = 7) -> Response:
     user = _require_user(request)
     if not isinstance(user, str):
         return user
-    return JSONResponse(loader.load_trade_review(days=days))
+    try:
+        payload = loader.load_trade_review(days=days)
+        return JSONResponse(loader.json_safe(payload))
+    except Exception:
+        return JSONResponse({"detail": "매매복기 조회 오류"}, status_code=500)
 
 
 @app.get("/api/external-accounts")
