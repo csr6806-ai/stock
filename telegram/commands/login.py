@@ -102,7 +102,7 @@ def handle_login(mode: str) -> str:
         return str(exc)
 
     login_msg = (
-        f"{label} 로그인 성공\n"
+        f"키움 로그인 성공\n"
         f"구분: {get_trading_mode_label(mode)}\n"
         f"HTS 계좌(8자리): {account_number_base(acnt_no)}\n"
         f"API 조회 계좌: {api_acnt}"

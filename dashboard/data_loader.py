@@ -86,9 +86,55 @@ def _resolve_display_name(code: object, name: object, name_map: dict[str, str]) 
     return ""
 
 
+def _quote_map() -> dict[str, dict]:
+    try:
+        from utils.account_quotes import load_account_quotes
+
+        return load_account_quotes(_DATA / "account_quotes.json")
+    except Exception:
+        return {}
+
+
+def _quote_return(quote: dict | None, entry: float) -> tuple[int, float | None]:
+    """r 명령과 같은 계좌 수익률. 시세가 없으면 고점이 아니라 평단을 현재가로 둔다."""
+    if not quote:
+        return (int(entry) if entry else 0, None)
+    cur = int(float(quote.get("cur_prc") or 0))
+    rate = quote.get("pl_rt")
+    try:
+        pnl = None if rate is None or rate == "" else round(float(rate), 2)
+    except (TypeError, ValueError):
+        pnl = None
+    if pnl is None and entry > 0 and cur > 0:
+        pnl = _pct(cur - entry, entry)
+    return (cur if cur > 0 else (int(entry) if entry else 0), pnl)
+
+
+def _external_mark(holding: dict, account: str, code: str, avg: float) -> tuple[int, float | None]:
+    snaps, _warn = _read_jsonl_rows(_EXTERNAL_SNAPSHOTS)
+    latest = _latest_snapshots(snaps)
+    by_code = _latest_snapshot_by_code(snaps)
+    code_key = code.zfill(6) if code.isdigit() else code
+    snap = latest.get((str(account), code_key))
+    price_snap = _newer_snapshot(snap, by_code.get(code_key))
+    price = 0.0
+    if price_snap:
+        price = _num(price_snap.get("price"))
+    if price <= 0:
+        field_price = holding.get("current_price", holding.get("eval_price"))
+        if field_price in (None, "") and holding.get("price") not in (None, ""):
+            field_price = holding.get("price")
+        price = _num(field_price)
+    if price <= 0 or avg <= 0:
+        return (int(avg) if avg else 0, None)
+    return int(round(price)), _pct(price - avg, avg)
+
+
 def load_positions() -> dict:
     warnings: list[str] = []
     positions: list[dict] = []
+    seen_codes: set[str] = set()
+    quotes = _quote_map()
     try:
         from utils.dashboard_events import local_code_name_map
 
@@ -109,9 +155,14 @@ def load_positions() -> dict:
             hard = float(raw.get("hard_floor") or 0)
             tp1 = float(raw.get("tp1") or 0)
             tp2 = float(raw.get("tp2") or 0)
-            high = float(raw.get("high_water") or 0)
-            last = high if high > 0 else entry
-            pnl = _pct(last - entry, entry)
+            code = str(raw.get("stk_cd") or "").strip()
+            code = code.zfill(6) if code.isdigit() else code
+            if code:
+                seen_codes.add(code)
+            quote = quotes.get(code)
+            if quote and float(quote.get("avg_prc") or 0) > 0:
+                entry = float(quote.get("avg_prc") or entry)
+            last, pnl = _quote_return(quote, entry)
             positions.append(
                 {
                     "source": "auto_stop",
@@ -146,6 +197,14 @@ def load_positions() -> dict:
                 continue
             try:
                 avg = float(order.get("avg_price") or order.get("price") or 0)
+                code = str(order.get("code") or "").strip()
+                code = code.zfill(6) if code.isdigit() else code
+                if code:
+                    seen_codes.add(code)
+                quote = quotes.get(code)
+                last, pnl = _quote_return(quote, avg)
+                if quote is None:
+                    last = int(float(order.get("price") or avg) or 0)
                 positions.append(
                     {
                         "source": "deferred_sell",
@@ -153,8 +212,8 @@ def load_positions() -> dict:
                         "qty": int(order.get("qty") or 0),
                         "status": "deferred",
                         "entry_price": int(avg) if avg else 0,
-                        "last_price": int(float(order.get("price") or avg) or 0),
-                        "pnl_pct": None,
+                        "last_price": last,
+                        "pnl_pct": pnl,
                         "hard_stop": 0,
                         "stop_price": 0,
                         "tp1": 0,
@@ -182,6 +241,8 @@ def load_positions() -> dict:
                     continue
                 try:
                     avg = float(h.get("avg_price") or 0)
+                    code = str(h.get("code") or "").strip()
+                    last, pnl = _external_mark(h, str(acct_name), code, avg)
                     positions.append(
                         {
                             "source": f"external:{acct_name}",
@@ -189,8 +250,8 @@ def load_positions() -> dict:
                             "qty": int(h.get("qty") or 0),
                             "status": "external",
                             "entry_price": int(avg) if avg else 0,
-                            "last_price": int(avg) if avg else 0,
-                            "pnl_pct": None,
+                            "last_price": last,
+                            "pnl_pct": pnl,
                             "hard_stop": 0,
                             "stop_price": 0,
                             "tp1": 0,
@@ -205,6 +266,38 @@ def load_positions() -> dict:
                     )
                 except (TypeError, ValueError):
                     continue
+
+    for code, quote in quotes.items():
+        if code in seen_codes:
+            continue
+        try:
+            avg = float(quote.get("avg_prc") or 0)
+            last, pnl = _quote_return(quote, avg)
+            qty = int(quote.get("qty") or 0)
+            if qty <= 0:
+                continue
+            positions.append(
+                {
+                    "source": "account",
+                    "name": _resolve_display_name(code, quote.get("name"), name_map),
+                    "qty": qty,
+                    "status": "held",
+                    "entry_price": int(avg) if avg else 0,
+                    "last_price": last,
+                    "pnl_pct": pnl,
+                    "hard_stop": 0,
+                    "stop_price": 0,
+                    "tp1": 0,
+                    "tp2": 0,
+                    "trail_floor": 0,
+                    "atr_pct": 0.0,
+                    "stage": 0,
+                    "holding_days": None,
+                    "registered_at": "",
+                }
+            )
+        except (TypeError, ValueError):
+            continue
 
     gap, w = _safe_json(_DATA / "pending_gap_queue.json", {"items": []})
     if w:
@@ -465,6 +558,7 @@ SOURCE_LABELS: dict[str, str] = {
     "deferred_sell": "보류 매도",
     "external:삼증": "외부 보유(삼증)",
     "external:한투": "외부 보유(한투)",
+    "account": "계좌 보유",
 }
 STATUS_LABELS: dict[str, str] = {
     "deferred": "매도 보류",

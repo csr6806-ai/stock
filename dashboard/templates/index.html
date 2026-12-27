@@ -781,7 +781,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     applyTheme();
 
     function statusLabel(map,s){ if(!s) return '-'; return map[s]||'기타 상태'; }
-    const POS_SOURCE_LABEL={auto_stop:'자동 손절·익절',deferred_sell:'보류 매도',external:'외부 보유'};
+    const POS_SOURCE_LABEL={auto_stop:'자동 손절·익절',deferred_sell:'보류 매도',external:'외부 보유',account:'계좌 보유'};
     const POS_STATUS_LABEL={held:'보유',pending:'체결 대기',deferred:'매도 보류',external:'외부 보유',waiting:'대기 중',active:'가동 중',inactive:'중지됨',failed:'오류 중단',unknown:'확인 불가',unavailable:'조회 불가'};
     const CAT_LABEL_KO={BUY:'매수',SELL:'매도',STOP:'손절',GUARD:'차단',SCHEDULE:'일정',DEPLOY:'배포'};
     const PLAYBOOK_FALLBACK_KO={OFFSET_PAIR:'수익·손실 상계',SMALL_TRIM:'소액 손실 잡주 정리',LOSS_BUFFER_STEP:'계단식 분할 손절',REBOUND_LIMIT_LADDER:'반등 지정가 분할 탈출',TIME_STOP_SWAP:'정체·저점수 종목 현금화',CROSS_DUP_DEOVERLAP:'교차 중복·섹터 쏠림 축소'};
