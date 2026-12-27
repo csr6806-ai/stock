@@ -73,7 +73,7 @@ class DashboardAuthApiTest(unittest.TestCase):
         self.assertEqual(health.status_code, 200)
         body = health.json()
         self.assertEqual(body.get("status"), "ok")
-        self.assertEqual(body.get("ui_version"), "5.23")
+        self.assertEqual(body.get("ui_version"), "5.24")
 
     def test_login_success_and_rate_limit(self) -> None:
         ok = self.client.post(
@@ -517,8 +517,12 @@ class DashboardPasswordChangeTest(unittest.TestCase):
             self.assertTrue(any(ev.get("category") == "STOP" for ev in sell_body["events"]))
             self.assertNotIn("035720", sell.text)
 
-            whole_titles = [ev.get("title") or "" for ev in whole.json().get("events") or []]
+            whole_events = whole.json().get("events") or []
+            whole_titles = [ev.get("title") or "" for ev in whole_events]
             self.assertTrue(any("auto buy 오류" in title for title in whole_titles))
+            error_rows = [ev for ev in whole_events if "auto buy 오류" in str(ev.get("title") or "")]
+            self.assertTrue(error_rows)
+            self.assertTrue(all(ev.get("category") == "ERROR" for ev in error_rows))
 
     def test_overview_schedule_deploy_filters_use_real_records(self) -> None:
         from dashboard import data_loader as loader
@@ -736,6 +740,7 @@ class DashboardEventsClassifyTest(unittest.TestCase):
 
         self.assertEqual(classify_category("자동 매수 체결"), "BUY")
         self.assertEqual(classify_category("손절 발동"), "STOP")
+        self.assertEqual(classify_category("KIS auto buy 오류(가드 Fail-safe)"), "ERROR")
         self.assertIn("005930", extract_tickers("종목 005930 매수"))
 
     def test_scrub_codes_and_names_filter(self) -> None:

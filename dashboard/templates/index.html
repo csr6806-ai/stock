@@ -775,7 +775,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     let buySel=[], sellSel=[], deferSel=[];
     let pnlChart, guardChart, es=null;
     let lastPositions={positions:[],data_warning:''}, lastEvents=[], lastReview={}, lastOverview={}, lastFillSummary=null, lastHistorySummary=null;
-    let lastEventKey='', eventSearchTimer=null, nowMs=Date.now(), lastFetchMs=Date.now();
+    let lastEventKey='', lastEventQuery='', eventSearchTimer=null, nowMs=Date.now(), lastFetchMs=Date.now();
     let latestBriefing='';
 
     function loadPrefs(){ try{ return JSON.parse(localStorage.getItem(PREF_KEY)||'{}'); }catch(_){ return {}; } }
@@ -1003,8 +1003,9 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       });
       paintNavMenu();
       savePrefs();
+      window.scrollTo(0,0);
       if(tab==='overview'){ requestAnimationFrame(()=>{ const f=document.getElementById('feed'); if(f) f.scrollTop=feedScrollTop; }); }
-      if(tab==='schedules'){ schedTimelinePinned=false; loadSchedules(); startSchedPoll(); } else { stopSchedPoll(); }
+      if(tab==='schedules'){ loadSchedules(); startSchedPoll(); } else { stopSchedPoll(); }
       if(tab==='review'){ savePrefs(); loadReview(); }
       if(tab==='analytics'){ loadAnalytics(); requestAnimationFrame(()=>requestAnimationFrame(resizeAnalyticsCharts)); }
       if(tab==='external') loadExternal();
@@ -1049,7 +1050,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
 
     const pills=document.getElementById('catPills');
     CATS.forEach(c=>{ const b=document.createElement('button'); b.textContent=c.label; b.dataset.cat=c.id; b.onclick=()=>{ activeCat=c.id; historyKind=''; refreshPills(); savePrefs(); loadEvents({reveal:true}); }; pills.appendChild(b); });
-    function refreshPills(){ [...pills.children].forEach(b=>{ const on=b.dataset.cat===activeCat; b.className='text-xs px-2 py-1 rounded-full border min-h-11 '+(on?'pill-accent-on':'border-slate-300 dark:border-slate-700'); }); }
+    function refreshPills(){ [...pills.children].forEach(b=>{ const on=b.dataset.cat===activeCat; b.className='text-xs px-2 py-1 rounded-full border min-h-11 '+(on?'pill-accent-on':'border-slate-300 dark:border-slate-700'); }); paintFeedLimit(); }
     refreshPills();
 
     function mkDayBtns(el, days, getter, setter, reload){
@@ -1086,10 +1087,18 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         : [['','전체'],['error','오류'],['deploy','배포']];
       const counts={};
       (events||[]).forEach(ev=>{ const kind=historyKindOf(ev); counts[kind]=(counts[kind]||0)+1; });
+      const summary=lastHistorySummary||null;
       kinds.forEach(([id,label])=>{
         const b=document.createElement('button');
         b.type='button';
-        const n=id?(counts[id]||0):(events||[]).length;
+        let n=id?(counts[id]||0):(events||[]).length;
+        if(summary){
+          if(!id) n=Number(summary.count||0);
+          else if(id==='schedule') n=Number(summary.schedule_count||0);
+          else if(id==='recommend') n=Number(summary.recommend_count||0);
+          else if(id==='error') n=Number(summary.error_count||0);
+          else if(id==='deploy') n=Number(summary.deploy_count||0);
+        }
         b.textContent=label+' '+n;
         b.className='text-xs px-2 py-1 rounded-full border min-h-11 '+(historyKind===id?'pill-accent-on':'border-slate-300 dark:border-slate-700');
         b.onclick=()=>{ historyKind=id; renderFeed(lastEvents); revealFeedResults(); };
@@ -1321,15 +1330,26 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const reveal=!!(opts&&opts.reveal);
       if(activeCat!=='SCHEDULE' && activeCat!=='DEPLOY') historyKind='';
       const q=document.getElementById('eventSearch').value.trim();
+      const recordFilter=activeCat==='SCHEDULE'||activeCat==='DEPLOY';
+      const requestLimit=recordFilter?500:feedLimit;
+      const queryKey=[activeCat||'', q, String(requestLimit)].join('|');
+      paintFeedLimit();
       const u=new URL('/api/events', location.origin);
-      if(activeCat) u.searchParams.set('category', activeCat); if(q) u.searchParams.set('q', q); u.searchParams.set('limit', String(feedLimit));
+      if(activeCat) u.searchParams.set('category', activeCat); if(q) u.searchParams.set('q', q); u.searchParams.set('limit', String(requestLimit));
       if(!lastEvents.length) document.getElementById('feed').innerHTML='<div class="skeleton"></div><div class="skeleton short"></div><div class="skeleton"></div><div class="skeleton short"></div>';
       const d=await jget(u); const events=d.events||[];
       lastFillSummary=(activeCat==='BUY'||activeCat==='SELL')?(d.fill_summary||{count:0,name_count:0,lookback_days:14,stop_count:0}):null;
-      lastHistorySummary=(activeCat==='SCHEDULE'||activeCat==='DEPLOY')?(d.history_summary||{count:0,schedule_count:0,recommend_count:0,deploy_count:0,error_count:0}):null;
+      lastHistorySummary=recordFilter?(d.history_summary||{count:0,schedule_count:0,recommend_count:0,deploy_count:0,error_count:0}):null;
       const newest=events[0]; const key=newest?`${newest.ts}|${newest.category}|${newest.title}`:'';
-      if(lastEventKey && key && key!==lastEventKey){ const cat=String(newest.category||'').toUpperCase(); if(cat==='BUY'||cat==='SELL'||cat==='STOP') showToast(`${catLabelKo(cat)} · ${String(newest.title||'새 이벤트').slice(0,48)}`, cat==='STOP'?'SELL':cat); }
-      if(key) lastEventKey=key; renderFeed(events); lastFetchMs=Date.now();
+      const sameQuery=lastEventQuery===queryKey;
+      if(sameQuery && lastEventKey && key && key!==lastEventKey){
+        const prevTs=Date.parse(String(lastEventKey).split('|')[0]||'');
+        const nextTs=Date.parse(newest.ts||'');
+        const newer=!Number.isFinite(prevTs) || !Number.isFinite(nextTs) || nextTs>=prevTs;
+        const cat=String(newest.category||'').toUpperCase();
+        if(newer && (cat==='BUY'||cat==='SELL'||cat==='STOP')) showToast(`${catLabelKo(cat)} · ${String(newest.title||'새 이벤트').slice(0,48)}`, cat==='STOP'?'SELL':cat);
+      }
+      if(key) lastEventKey=key; lastEventQuery=queryKey; renderFeed(events); lastFetchMs=Date.now();
       if(reveal) revealFeedResults();
       const schedSrc=activeCat==='SCHEDULE'?events:((await jget('/api/events?category=SCHEDULE&limit=8')).events||[]);
       const sched=schedSrc.slice(0,8);
@@ -1791,10 +1811,10 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       document.documentElement.classList.add('theme-'+accentTheme);
     }
     function paintMute(){ const b=document.getElementById('toastMuteBtn'); if(b) b.textContent=toastMuted?'알림 꺼짐':'알림 켜짐'; }
-    function paintFeedLimit(){ const b=document.getElementById('feedLimitBtn'); if(b) b.textContent=feedLimit+'건'; }
+    function paintFeedLimit(){ const b=document.getElementById('feedLimitBtn'); if(!b) return; const recordFilter=activeCat==='SCHEDULE'||activeCat==='DEPLOY'; b.textContent=recordFilter?'전체':(feedLimit+'건'); b.title=recordFilter?'스케줄·추천·배포·오류는 실제 기록을 모두 표시합니다':'표시 건수 바꾸기'; }
     function paintPollBtn(){ const b=document.getElementById('pollIntervalBtn'); if(b) b.textContent=(POLL_MS/1000)+'초'; }
     function paintPosPnl(){ const b=document.getElementById('posPnlFilterBtn'); if(b) b.textContent=posPnlFilter==='profit'?'수익만':posPnlFilter==='loss'?'손실만':'손익 전체'; }
-    (document.getElementById('feedLimitBtn')||{}).onclick=()=>{ feedLimit=FEED_LIMITS[(FEED_LIMITS.indexOf(feedLimit)+1)%FEED_LIMITS.length]; paintFeedLimit(); savePrefs(); loadEvents(); };
+    (document.getElementById('feedLimitBtn')||{}).onclick=()=>{ if(activeCat==='SCHEDULE'||activeCat==='DEPLOY'){ flash('스케줄·추천·배포·오류는 실제 기록을 모두 표시합니다'); return; } feedLimit=FEED_LIMITS[(FEED_LIMITS.indexOf(feedLimit)+1)%FEED_LIMITS.length]; paintFeedLimit(); savePrefs(); loadEvents(); };
     (document.getElementById('posPnlFilterBtn')||{}).onclick=()=>{ posPnlFilter=posPnlFilter==='all'?'profit':posPnlFilter==='profit'?'loss':'all'; paintPosPnl(); renderPositions(lastPositions); savePrefs(); };
     let reviewSearchTimer=null;
     (document.getElementById('reviewSearch')||{}).oninput=()=>{ clearTimeout(reviewSearchTimer); reviewSearchTimer=setTimeout(()=>{ savePrefs(); loadReview(); },300); };
@@ -1940,8 +1960,8 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       else if(e.key==='c'||e.key==='C'){ e.preventDefault(); const ids=CATS.map(x=>x.id); const i=Math.max(0, ids.indexOf(activeCat)); activeCat=ids[(i+1)%ids.length]; historyKind=''; refreshPills(); savePrefs(); setTab('overview'); loadEvents({reveal:true}); used=true; }
       else if((e.key==='m'||e.key==='M') && e.shiftKey){ e.preventDefault(); toastMuted=false; paintMute(); savePrefs(); flash('알림 켜짐'); used=true; }
       else if(e.key==='m'||e.key==='M'){ e.preventDefault(); toastMuted=!toastMuted; paintMute(); savePrefs(); flash(toastMuted?'알림 꺼짐':'알림 켜짐'); used=true; }
-      else if((e.key==='l'||e.key==='L') && e.shiftKey){ e.preventDefault(); feedLimit=FEED_LIMITS[0]; paintFeedLimit(); savePrefs(); loadEvents(); flash('건수 '+feedLimit); used=true; }
-      else if(e.key==='l'||e.key==='L'){ e.preventDefault(); feedLimit=FEED_LIMITS[(FEED_LIMITS.indexOf(feedLimit)+1)%FEED_LIMITS.length]; paintFeedLimit(); savePrefs(); loadEvents(); used=true; }
+      else if((e.key==='l'||e.key==='L') && e.shiftKey){ e.preventDefault(); if(activeCat==='SCHEDULE'||activeCat==='DEPLOY'){ flash('스케줄·추천·배포·오류는 실제 기록을 모두 표시합니다'); } else { feedLimit=FEED_LIMITS[0]; paintFeedLimit(); savePrefs(); loadEvents(); flash('건수 '+feedLimit); } used=true; }
+      else if(e.key==='l'||e.key==='L'){ e.preventDefault(); if(activeCat==='SCHEDULE'||activeCat==='DEPLOY'){ flash('스케줄·추천·배포·오류는 실제 기록을 모두 표시합니다'); } else { feedLimit=FEED_LIMITS[(FEED_LIMITS.indexOf(feedLimit)+1)%FEED_LIMITS.length]; paintFeedLimit(); savePrefs(); loadEvents(); } used=true; }
       else if((e.key==='y'||e.key==='Y') && e.shiftKey){ e.preventDefault(); reviewDays=REVIEW_DAYS[0]; buySel=[]; sellSel=[]; deferSel=[]; refreshReviewDays(); savePrefs(); setTab('review'); loadReview(); flash('복기 1일'); used=true; }
       else if(e.key==='y'||e.key==='Y'){ e.preventDefault(); reviewDays=REVIEW_DAYS[(REVIEW_DAYS.indexOf(reviewDays)+1)%REVIEW_DAYS.length]; buySel=[]; sellSel=[]; deferSel=[]; refreshReviewDays(); savePrefs(); setTab('review'); loadReview(); used=true; }
       else if((e.key==='u'||e.key==='U') && e.shiftKey){ e.preventDefault(); analyticsDays=ANALYTICS_DAYS[0]; refreshAnalyticsDays(); savePrefs(); setTab('analytics'); loadAnalytics(); flash('분석 7일'); used=true; }
@@ -2271,7 +2291,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       btn.onclick=()=>{ const key=btn.dataset.sort; if(extSort===key) extSortDir*=-1; else { extSort=key; extSortDir=1; } paintExtSort(); if(extData){ renderHoldings(extData); const extStatus=document.getElementById('extFilterStatus'); if(extStatus){ const acctLabel=extAccount==='all'?'전체 통합':String(extAccount||'전체 통합'); extStatus.textContent='적용 계좌: '+acctLabel+' · 보유 '+((extData.holdings||[]).length)+'종목 · 정렬 '+extSortLabel(extSort)+' '+(extSortDir<0?'↓':'↑'); } } };
     });
 
-    let schedFilter='all', schedRunFilter='all', schedPollTimer=null, schedSort='name', lastSchedules=null, schedTimelinePinned=false;
+    let schedFilter='all', schedRunFilter='all', schedPollTimer=null, schedSort='name', lastSchedules=null;
     const SCHED_STATE_LABEL={done:'완료',error:'오류',missed:'지연·미실행',upcoming:'예정',off:'꺼짐',weekend_wait:'휴장 대기'};
     function stopSchedPoll(){ if(schedPollTimer){ clearInterval(schedPollTimer); schedPollTimer=null; } }
     function startSchedPoll(){
@@ -2363,8 +2383,6 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         });
         if(timelineRows.length && !placed) html+='<div class="sched-now">현재 '+escapeHtml(now||'-')+'</div>';
         tl.innerHTML=html || '<p class="text-sm text-slate-500">이 필터에 해당하는 오늘 슬롯이 없습니다.</p>';
-        const nowEl=tl.querySelector('.sched-now');
-        if(nowEl && !schedTimelinePinned){ nowEl.scrollIntoView({block:'nearest'}); schedTimelinePinned=true; }
       }
       const threads=document.getElementById('schedThreads');
       if(threads){
@@ -2373,7 +2391,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const nameByKey={};
       (data.items||[]).forEach(it=>{ nameByKey[it.key]=it.name_ko; });
       nameByKey.auto_adv='보유 종목 리뷰';
-      const runs=(data.recent_runs||[]).slice().reverse().filter(r=>(schedRunFilter!=='error' || r.status==='error') && (schedFilter==='all' || visibleKeys.has(r.job_key)));
+      const runs=(data.recent_runs||[]).slice().reverse().filter(r=>(schedRunFilter!=='error' || r.status==='error'));
       const runStatus=document.getElementById('schedRunFilterStatus');
       if(runStatus) runStatus.textContent='적용 필터: '+(schedRunFilter==='error'?'오류만':'전체')+' · 표시 '+runs.length+'건';
       const runHost=document.getElementById('schedRuns');

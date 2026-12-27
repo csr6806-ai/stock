@@ -24,14 +24,16 @@ _NAME_PAREN_CODE_RE = re.compile(r"([^\s\(\)\[\]:/·|]{1,40}?)\s*\(\s*(\d{6})\s*
 _TITLE_RE = re.compile(r"\[(\d+)\]\s*(.+)")
 
 _CATEGORY_RULES: list[tuple[str, tuple[str, ...]]] = [
+    ("ERROR", ("오류", "실패", "error", "fail", "exception")),
     ("BUY", ("매수", "auto buy", "자동 매수", "추매")),
     ("SELL", ("매도", "익절", "청산", "deferred")),
     ("STOP", ("손절", "auto_stop", "스탑", "트레일")),
     ("BRIEFING", ("브리핑", "점검", "복기", "daily_briefing")),
     ("SCHEDULE", ("스케줄", "nextday", "추천", "recm", "watch", "모닝", "픽")),
     ("DEPLOY", ("배포", "cloud", "롤백", "deploy")),
-    ("ERROR", ("오류", "실패", "error", "fail", "exception")),
 ]
+_TRADE_CATEGORIES = {"BUY", "SELL", "STOP"}
+_ERROR_MARKERS = ("오류", "실패", "error", "fail", "exception")
 
 
 def _now_kst_iso() -> str:
@@ -135,6 +137,19 @@ def resolve_names_for_text(text: str, name_map: dict[str, str] | None = None) ->
         if nm and nm not in names:
             names.append(nm)
     return names[:20]
+
+
+def looks_like_error(text: str) -> bool:
+    blob = (text or "").lower()
+    return any(marker in blob for marker in _ERROR_MARKERS)
+
+
+def display_category(stored: str, text: str) -> str:
+    """이미 저장된 매수·매도·손절 표시가 실제로는 오류 문구면 오류로 바로잡는다."""
+    cat = str(stored or "INFO").upper() or "INFO"
+    if cat in _TRADE_CATEGORIES and looks_like_error(text):
+        return "ERROR"
+    return cat
 
 
 def classify_category(text: str, *, hint: str = "") -> str:
@@ -264,9 +279,10 @@ def load_dashboard_events(
         raw_body = str(row.get("body") or "")
         stored_names = [str(n) for n in (row.get("names") or []) if n]
         names = stored_names or resolve_names_for_text(f"{raw_title}\n{raw_body}", name_map)
+        stored_cat = str(row.get("category") or "INFO").upper()
         item = {
             "ts": str(row.get("ts") or ""),
-            "category": str(row.get("category") or "INFO").upper(),
+            "category": display_category(stored_cat, f"{raw_title}\n{raw_body}"),
             "title": scrub_stock_codes(raw_title, name_map)[:160],
             "body": scrub_stock_codes(raw_body, name_map)[:8000],
             "names": names[:20],
