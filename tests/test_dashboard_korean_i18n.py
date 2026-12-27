@@ -33,7 +33,13 @@ class DashboardKoreanI18nTest(unittest.TestCase):
         self.assertEqual(price_source_label("snapshot"), "최신 스냅샷")
         self.assertEqual(price_source_label("holding_field"), "보유장부 기록가")
         self.assertEqual(price_source_label("avg_price_fallback"), "평단가 대체(시세 없음)")
+        self.assertEqual(price_source_label("mixed_snapshot_holding"), "최신 스냅샷과 보유장부 기록가")
+        self.assertEqual(price_source_label("mixed_fallback"), "일부 평단가 대체(시세 없음)")
         self.assertEqual(price_source_label("broker"), "기타 가격 기준")
+        self.assertEqual(
+            format_warning_ko("external_snapshot:ledger_empty"),
+            "보유 장부가 비어 최근 점검 기록으로 외부 보유를 표시합니다",
+        )
         self.assertEqual(defer_status_label("executed"), "유예 후 실행")
         self.assertEqual(defer_status_label("weird_code"), "기타 상태")
 

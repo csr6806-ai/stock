@@ -299,6 +299,118 @@ class ExternalRecoveryLoaderTest(unittest.TestCase):
         self.assertEqual(self.loader._etf_theme_sector("KODEX 은선물(H)"), "은")
         self.assertEqual(self.loader._etf_theme_sector("ACE KRX금현물"), "금")
 
+    def test_empty_ledger_recovers_latest_snapshot_holdings(self) -> None:
+        self._write_accounts({"version": 1, "accounts": {}})
+        self.snap.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "ts": "2026-12-25T02:15:33",
+                            "account": "한투",
+                            "code": "035720",
+                            "name": "카카오",
+                            "price": 31700,
+                            "qty": 881,
+                            "avg": 37770,
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "ts": "2026-12-25T02:15:33",
+                            "account": "한투",
+                            "code": "000250",
+                            "name": "삼천당제약",
+                            "price": 215000,
+                            "qty": 5,
+                            "avg": 197700,
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        out = self.loader.load_external_accounts_analysis("all")
+        names = sorted(h["name"] for h in out["holdings"])
+        self.assertEqual(names, ["삼천당제약", "카카오"])
+        self.assertEqual(out["price_source"], "snapshot")
+        self.assertIn("external_snapshot:ledger_empty", out["warnings"])
+        self.assertFalse(any("external_advice_history.json" in w for w in out["warnings"]))
+        positions = self.loader.load_positions()
+        external = [p for p in positions["positions"] if str(p.get("source") or "").startswith("external:")]
+        self.assertEqual(sorted(p["name"] for p in external), ["삼천당제약", "카카오"])
+        self.assertIn("external_snapshot:ledger_empty", positions["data_warning"])
+
+    def test_ledger_holdings_are_not_replaced_by_snapshot_only_codes(self) -> None:
+        self._write_accounts(
+            {
+                "accounts": {
+                    "한투": {
+                        "holdings": [
+                            {"code": "035720", "name": "카카오", "qty": 10, "avg_price": 40000},
+                        ]
+                    }
+                }
+            }
+        )
+        self.snap.write_text(
+            json.dumps(
+                {
+                    "ts": "2026-12-25T02:15:33",
+                    "account": "한투",
+                    "code": "000250",
+                    "name": "삼천당제약",
+                    "price": 215000,
+                    "qty": 5,
+                    "avg": 197700,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        out = self.loader.load_external_accounts_analysis("한투")
+        self.assertEqual([h["name"] for h in out["holdings"]], ["카카오"])
+        self.assertNotIn("external_snapshot:ledger_empty", out["warnings"])
+
+    def test_mixed_price_sources_are_not_collapsed(self) -> None:
+        self._write_accounts(
+            {
+                "accounts": {
+                    "한투": {
+                        "holdings": [
+                            {"code": "035720", "name": "카카오", "qty": 10, "avg_price": 40000},
+                            {
+                                "code": "005930",
+                                "name": "삼성전자",
+                                "qty": 3,
+                                "avg_price": 70000,
+                                "current_price": 71400,
+                            },
+                        ]
+                    }
+                }
+            }
+        )
+        self.snap.write_text(
+            json.dumps(
+                {
+                    "ts": "2026-12-25T02:15:33",
+                    "account": "한투",
+                    "code": "035720",
+                    "name": "카카오",
+                    "price": 31700,
+                    "qty": 10,
+                    "avg": 40000,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        out = self.loader.load_external_accounts_analysis("한투")
+        self.assertEqual(out["price_source"], "mixed_snapshot_holding")
+        self.assertEqual(out["price_source_label"], "최신 스냅샷과 보유장부 기록가")
+
 
 class ExternalRecoveryApiTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -400,6 +512,8 @@ class ExternalRecoveryApiTest(unittest.TestCase):
         self.assertIn("ext-sector-btn", html)
         self.assertIn("섹터를 누르면 해당 종목이 열립니다.", html)
         self.assertNotIn("주문 실행", html)
+        self.assertIn("소진 ${buy.exhausted||0}", html)
+        self.assertIn("실행 ${deferred.executed||0}", html)
 
 
 if __name__ == "__main__":

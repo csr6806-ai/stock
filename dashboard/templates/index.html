@@ -785,7 +785,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     const POS_STATUS_LABEL={held:'보유',pending:'체결 대기',deferred:'매도 보류',external:'외부 보유',waiting:'대기 중',active:'가동 중',inactive:'중지됨',failed:'오류 중단',unknown:'확인 불가',unavailable:'조회 불가'};
     const CAT_LABEL_KO={BUY:'매수',SELL:'매도',STOP:'손절',GUARD:'차단',SCHEDULE:'일정',DEPLOY:'배포'};
     const PLAYBOOK_FALLBACK_KO={OFFSET_PAIR:'수익·손실 상계',SMALL_TRIM:'소액 손실 잡주 정리',LOSS_BUFFER_STEP:'계단식 분할 손절',REBOUND_LIMIT_LADDER:'반등 지정가 분할 탈출',TIME_STOP_SWAP:'정체·저점수 종목 현금화',CROSS_DUP_DEOVERLAP:'교차 중복·섹터 쏠림 축소'};
-    const PRICE_SOURCE_KO={snapshot:'스냅샷',holding_field:'보유장부',avg_price_fallback:'평단가 기준'};
+    const PRICE_SOURCE_KO={snapshot:'스냅샷',holding_field:'보유장부',avg_price_fallback:'평단가 기준',mixed_snapshot_holding:'최신 스냅샷과 보유장부 기록가',mixed_fallback:'일부 평단가 대체(시세 없음)',mixed:'혼합 가격 기준'};
     function catLabelKo(cat){ const key=String(cat||'').toUpperCase(); return CAT_LABEL_KO[key]||'기타'; }
     function playbookLabelKo(row){
       const raw=String((row&& (row.playbook_label||row.playbook))||'');
@@ -849,19 +849,34 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     function formatFeedTs(ts){ if(!ts) return '-'; return String(ts).slice(0,19); }
     function escapeHtml(s){ return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
     function pnlClass(v){ if(v==null||Number.isNaN(v)) return ''; return v>0?'up':(v<0?'down':''); }
+    const failedLoads=new Set();
+    function loadKey(url){ try{ const u=new URL(url, location.origin); return u.pathname; }catch(_){ return String(url||''); } }
+    function friendlyLoadError(err){
+      const raw=String(err&&err.message||err||'');
+      const matched=raw.match(/HTTP\s+(\d+)/);
+      const status=Number((err&&err.status)|| (matched?matched[1]:0));
+      if(status===502||status===503||status===504||/failed to fetch|networkerror|load failed|fetch failed/i.test(raw))
+        return '대시보드를 다시 시작하는 중입니다. 잠시 후 다시 시도해 주세요.';
+      return '자료를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.';
+    }
     async function jget(url){
+      const key=loadKey(url);
       try{
         const r=await fetch(url,{credentials:'same-origin'});
         if(r.status===401){ location.href='/login'; throw new Error('401'); }
-        if(!r.ok) throw new Error('HTTP '+r.status);
-        hideErrBanner();
+        if(!r.ok){ const err=new Error('HTTP '+r.status); err.status=r.status; throw err; }
+        failedLoads.delete(key);
+        if(!failedLoads.size && !frozen) hideErrBanner();
         return await r.json();
       }catch(err){
-        if(String(err&&err.message)!=='401') showErrBanner(String(err&&err.message||err||'fetch failed'));
+        if(String(err&&err.message)!=='401'){
+          failedLoads.add(key);
+          showErrBanner(friendlyLoadError(err));
+        }
         throw err;
       }
     }
-    function showErrBanner(msg){ const b=document.getElementById('errBanner'); const t=document.getElementById('errBannerText'); const text=String(msg||''); if(t) t.textContent=text.startsWith('연결 오류')||text.startsWith('동결')?text:'연결 오류: '+text; if(b) b.classList.add('show'); }
+    function showErrBanner(msg){ const b=document.getElementById('errBanner'); const t=document.getElementById('errBannerText'); const text=String(msg||''); const keep=text.startsWith('연결 오류')||text.startsWith('동결')||text.startsWith('대시보드')||text.startsWith('자료를'); if(t) t.textContent=keep?text:'연결 오류: '+text; if(b) b.classList.add('show'); }
     function hideErrBanner(){ const b=document.getElementById('errBanner'); if(b){ b.classList.remove('show','soft'); } const r=document.getElementById('errBannerRetry'); if(r && r.textContent==='동결 해제') r.textContent='재시도'; }
     function flashKpi(el){ if(!el) return; el.classList.remove('kpi-flash'); void el.offsetWidth; el.classList.add('kpi-flash'); }
     function openHelp(){ const el=document.getElementById('helpOverlay'); if(!el) return; el.classList.add('is-open'); el.hidden=false; }
@@ -1232,9 +1247,9 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const closedLoss=closed.filter(t=>t.result==='loss').length;
       document.getElementById('reviewKpis').innerHTML=`
         <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 border-l-4 border-l-sky-500"><div class="text-xs text-slate-500">청산 매매</div><div class="text-2xl font-semibold tabular">${closed.length}</div><div class="text-xs text-slate-500">수익 ${closedProf} · 손실 ${closedLoss}</div></div>
-        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 border-l-4 border-l-teal-500"><div class="text-xs text-slate-500">매수 추격</div><div class="text-2xl font-semibold tabular">${buy.total||0}</div><div class="text-xs text-slate-500">정정 ${buy.amended||0} · 가드취소 ${buy.cancelled||0} · 체결 ${buy.filled||0}</div></div>
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 border-l-4 border-l-teal-500"><div class="text-xs text-slate-500">매수 추격</div><div class="text-2xl font-semibold tabular">${buy.total||0}</div><div class="text-xs text-slate-500">정정 ${buy.amended||0} · 가드취소 ${buy.cancelled||0} · 체결 ${buy.filled||0} · 소진 ${buy.exhausted||0}</div></div>
         <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 border-l-4 border-l-rose-500"><div class="text-xs text-slate-500">매도 재주문</div><div class="text-2xl font-semibold tabular">${sell.total||0}</div><div class="text-xs text-slate-500">재주문 ${sell.reordered||0} · 실패 ${sell.reorder_failed||0} · 체결 ${sell.filled||0}</div></div>
-        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 border-l-4 border-l-amber-500"><div class="text-xs text-slate-500">유예매도</div><div class="text-2xl font-semibold tabular">${deferred.total||0}</div><div class="text-xs text-slate-500">긴급 ${deferred.escalated_sell||0} · 반등취소 ${deferred.invalidated_rebound||0} · 한도보류 ${deferred.budget_deferred||0}</div></div>`;
+        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 border-l-4 border-l-amber-500"><div class="text-xs text-slate-500">유예매도</div><div class="text-2xl font-semibold tabular">${deferred.total||0}</div><div class="text-xs text-slate-500">실행 ${deferred.executed||0} · 긴급 ${deferred.escalated_sell||0} · 반등취소 ${deferred.invalidated_rebound||0} · 한도보류 ${deferred.budget_deferred||0}</div></div>`;
       const lines=d.summary_lines||[]; document.getElementById('reviewSummary').textContent=lines.length?lines.join('\n'):'요약 라인 없음';
       const rq=(document.getElementById('reviewSearch')?.value||reviewNameQ||'').trim().toLowerCase();
       reviewNameQ=rq;
@@ -1969,9 +1984,9 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       if(meta) meta.textContent=`기준 ${data.as_of||'-'} · 가격 ${priceSourceKo(data)}`+((data.warning_labels&&data.warning_labels.length)?(' · '+data.warning_labels.join(', ')):(data.warnings&&data.warnings.length?' · '+data.warnings.join(', '):''));
       const badge=document.getElementById('extPriceBadge');
       if(badge){
-        const fallback=data.price_source==='avg_price_fallback';
+        const fallback=data.price_source==='avg_price_fallback'||data.price_source==='mixed_fallback';
         badge.classList.toggle('hidden', !fallback);
-        badge.textContent=fallback?'실시간 시세 미연동 · 평단가 기준':'';
+        badge.textContent=fallback?(data.price_source==='mixed_fallback'?'일부 종목 실시간 시세 미연동 · 평단가 기준':'실시간 시세 미연동 · 평단가 기준'):'';
       }
       const s=data.summary||{};
       const kpis=[
