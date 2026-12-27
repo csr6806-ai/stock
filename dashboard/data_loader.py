@@ -139,6 +139,64 @@ def _external_mark(holding: dict, account: str, code: str, avg: float) -> tuple[
     return int(round(price)), _pct(price - avg, avg)
 
 
+def _ledger_holding_count(acct: object) -> int:
+    if not isinstance(acct, dict):
+        return 0
+    count = 0
+    for holding in acct.get("holdings") or []:
+        if not isinstance(holding, dict):
+            continue
+        try:
+            if int(float(holding.get("qty") or 0)) > 0 and float(holding.get("avg_price") or 0) > 0:
+                count += 1
+        except (TypeError, ValueError):
+            continue
+    return count
+
+
+def _snapshot_holdings_for_empty_ledger(accounts_map: dict) -> list[dict]:
+    """장부에 보유가 없는 계좌만 최근 점검 기록으로 외부 보유를 복원한다."""
+    snaps, _warn = _read_jsonl_rows(_EXTERNAL_SNAPSHOTS)
+    latest = _latest_snapshots(snaps)
+    ledger_accounts = accounts_map if isinstance(accounts_map, dict) else {}
+    recovered: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for (account, code), snap in latest.items():
+        acct = ledger_accounts.get(account)
+        if _ledger_holding_count(acct) > 0:
+            continue
+        try:
+            qty = int(float(snap.get("qty") or 0))
+            avg = float(snap.get("avg") or snap.get("avg_price") or 0)
+            price = float(snap.get("price") or 0)
+        except (TypeError, ValueError):
+            continue
+        if qty <= 0 or avg <= 0:
+            continue
+        key = (str(account), str(code))
+        if key in seen:
+            continue
+        seen.add(key)
+        recovered.append(
+            {
+                "account": str(account),
+                "code": str(code),
+                "name": str(snap.get("name") or code),
+                "qty": qty,
+                "avg_price": avg,
+                "current_price": price if price > 0 else avg,
+                "opened_at": str(snap.get("ts") or "")[:32],
+                "sector": "",
+                "score": snap.get("score"),
+                "action_kind": str(snap.get("action_kind") or ""),
+                "rebound_target_price": snap.get("rebound"),
+                "final_floor_price": snap.get("floor"),
+                "from_snapshot": True,
+            }
+        )
+    return recovered
+
+
 def load_positions() -> dict:
     warnings: list[str] = []
     positions: list[dict] = []
@@ -243,40 +301,48 @@ def load_positions() -> dict:
     if w:
         warnings.append(w)
     accounts = external.get("accounts", {}) if isinstance(external, dict) else {}
+    external_rows: list[tuple[str, dict]] = []
     if isinstance(accounts, dict):
         for acct_name, acct in accounts.items():
             if not isinstance(acct, dict):
                 continue
             for h in acct.get("holdings") or []:
-                if not isinstance(h, dict):
-                    continue
-                try:
-                    avg = float(h.get("avg_price") or 0)
-                    code = str(h.get("code") or "").strip()
-                    last, pnl = _external_mark(h, str(acct_name), code, avg)
-                    positions.append(
-                        {
-                            "source": f"external:{acct_name}",
-                            "name": _resolve_display_name(h.get("code"), h.get("name"), name_map),
-                            "qty": int(h.get("qty") or 0),
-                            "status": "external",
-                            "entry_price": int(avg) if avg else 0,
-                            "last_price": last,
-                            "pnl_pct": pnl,
-                            "hard_stop": 0,
-                            "stop_price": 0,
-                            "tp1": 0,
-                            "tp2": 0,
-                            "trail_floor": 0,
-                            "atr_pct": 0.0,
-                            "stage": 0,
-                            "holding_days": _holding_days(str(h.get("opened_at") or "")),
-                            "registered_at": str(h.get("opened_at") or "")[:32],
-                            "account_label": str(acct_name),
-                        }
-                    )
-                except (TypeError, ValueError):
-                    continue
+                if isinstance(h, dict):
+                    external_rows.append((str(acct_name), h))
+    recovered_rows = _snapshot_holdings_for_empty_ledger(accounts if isinstance(accounts, dict) else {})
+    if recovered_rows:
+        warnings = [item for item in warnings if item != "missing:external_accounts.json"]
+        warnings.append("external_snapshot:ledger_empty")
+        for h in recovered_rows:
+            external_rows.append((str(h.get("account") or ""), h))
+    for acct_name, h in external_rows:
+        try:
+            avg = float(h.get("avg_price") or 0)
+            code = str(h.get("code") or "").strip()
+            last, pnl = _external_mark(h, str(acct_name), code, avg)
+            positions.append(
+                {
+                    "source": f"external:{acct_name}",
+                    "name": _resolve_display_name(h.get("code"), h.get("name"), name_map),
+                    "qty": int(h.get("qty") or 0),
+                    "status": "external",
+                    "entry_price": int(avg) if avg else 0,
+                    "last_price": last,
+                    "pnl_pct": pnl,
+                    "hard_stop": 0,
+                    "stop_price": 0,
+                    "tp1": 0,
+                    "tp2": 0,
+                    "trail_floor": 0,
+                    "atr_pct": 0.0,
+                    "stage": 0,
+                    "holding_days": _holding_days(str(h.get("opened_at") or "")),
+                    "registered_at": str(h.get("opened_at") or "")[:32],
+                    "account_label": str(acct_name),
+                }
+            )
+        except (TypeError, ValueError):
+            continue
 
     for code, quote in quotes.items():
         if code in seen_codes:
@@ -602,6 +668,9 @@ PRICE_SOURCE_LABELS: dict[str, str] = {
     "snapshot": "최신 스냅샷",
     "holding_field": "보유장부 기록가",
     "avg_price_fallback": "평단가 대체(시세 없음)",
+    "mixed_snapshot_holding": "최신 스냅샷과 보유장부 기록가",
+    "mixed_fallback": "일부 평단가 대체(시세 없음)",
+    "mixed": "혼합 가격 기준",
 }
 CAT_LABELS: dict[str, str] = {
     "BUY": "매수",
@@ -675,6 +744,8 @@ def format_warning_ko(code: object) -> str:
             parts.append("손실 복구 계산 오류")
         elif item.startswith("empty:"):
             parts.append(f"파일 비어 있음: {item.split(':', 1)[1]}")
+        elif item == "external_snapshot:ledger_empty":
+            parts.append("보유 장부가 비어 최근 점검 기록으로 외부 보유를 표시합니다")
         else:
             parts.append(item)
     return "; ".join(parts)
@@ -1424,7 +1495,6 @@ def _advice_rows(account: str, warnings: list[str]) -> list[dict]:
         return []
     path = history_path()
     if not path.is_file():
-        warnings.append(f"missing:{path.name}")
         return []
     try:
         raw = path.read_text(encoding="utf-8")
@@ -1537,7 +1607,24 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
     as_of_candidates: list[str] = []
     fee = _fee_tax_pct()
     sector_by_code = _local_sector_by_code()
-    for acct_name, acct in accounts_map.items():
+    recovered_rows = _snapshot_holdings_for_empty_ledger(accounts_map)
+    recovered_by_account: dict[str, list[dict]] = {}
+    for row in recovered_rows:
+        recovered_by_account.setdefault(str(row.get("account") or ""), []).append(row)
+    if recovered_rows:
+        warnings.append("external_snapshot:ledger_empty")
+        if "missing:external_accounts.json" in warnings:
+            warnings = [item for item in warnings if item != "missing:external_accounts.json"]
+    analysis_accounts = dict(accounts_map)
+    for acct_name, rows in recovered_by_account.items():
+        if acct_name and acct_name not in analysis_accounts:
+            analysis_accounts[acct_name] = {"holdings": rows}
+        elif acct_name and _ledger_holding_count(analysis_accounts.get(acct_name)) == 0:
+            prev = analysis_accounts.get(acct_name) if isinstance(analysis_accounts.get(acct_name), dict) else {}
+            merged = dict(prev)
+            merged["holdings"] = rows
+            analysis_accounts[acct_name] = merged
+    for acct_name, acct in analysis_accounts.items():
         if selected != "all" and str(acct_name) != selected:
             continue
         if not isinstance(acct, dict):
@@ -1653,7 +1740,7 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
     ]
 
     all_lots: dict[str, list[dict]] = {}
-    for acct_name, acct in accounts_map.items():
+    for acct_name, acct in analysis_accounts.items():
         if not isinstance(acct, dict):
             continue
         for h in acct.get("holdings") or []:
@@ -1708,14 +1795,16 @@ def load_external_accounts_analysis(account: str = "all") -> dict:
     # missing history warning is the same file; keep one copy
     warnings = list(dict.fromkeys(warnings))
 
-    if "avg_price_fallback" in sources:
+    if not sources:
         price_source = "avg_price_fallback"
-    elif "holding_field" in sources:
-        price_source = "holding_field"
-    elif "snapshot" in sources:
-        price_source = "snapshot"
+    elif len(sources) == 1:
+        price_source = next(iter(sources))
+    elif "avg_price_fallback" in sources:
+        price_source = "mixed_fallback"
+    elif sources == {"snapshot", "holding_field"}:
+        price_source = "mixed_snapshot_holding"
     else:
-        price_source = "avg_price_fallback"
+        price_source = "mixed"
 
     rebound_cut = 0
     for ladder in bundle.get("rebound_ladders") or []:

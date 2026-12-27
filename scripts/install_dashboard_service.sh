@@ -67,6 +67,21 @@ if ! command -v nginx >/dev/null 2>&1; then
   sudo dnf install -y nginx || sudo yum install -y nginx
 fi
 
+sudo mkdir -p /usr/share/nginx/html
+sudo tee /usr/share/nginx/html/dashboard-restart.html >/dev/null <<'HTML'
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>대시보드 재시작 중</title>
+</head>
+<body>
+  <p>대시보드를 다시 시작하는 중입니다. 잠시 후 다시 시도해 주세요.</p>
+</body>
+</html>
+HTML
+
 sudo tee "$NGINX_CONF" >/dev/null <<'EOF'
 server {
     listen 80 default_server;
@@ -74,6 +89,12 @@ server {
     server_name _;
 
     client_max_body_size 1m;
+
+    error_page 502 503 504 /dashboard-restart.html;
+    location = /dashboard-restart.html {
+        root /usr/share/nginx/html;
+        internal;
+    }
 
     location / {
         proxy_pass http://127.0.0.1:8000;
