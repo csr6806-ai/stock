@@ -212,7 +212,7 @@ class BuyCandidate:
             return ""
         if len(reasons) == 1 and self.market_pct < 100 and self.sector_pct == 100:
             return (
-                f"시황 악화({self.market.state_name} {self.market.state})로 인해 {self.name}의 매수 비중을 "
+                f"시황 악화({self.market.kr_name} {self.market.state})로 인해 {self.name}의 매수 비중을 "
                 f"{100 - self.budget_pct}% 축소 집행합니다."
             )
         if self.budget_pct > 100:
@@ -1393,7 +1393,7 @@ def apply_filters(cands: list[BuyCandidate], portfolio: Portfolio) -> None:
                 if held
                 else ""
             )
-            or (_panic_skip(m.state_name, review_panic) if m is not None and m.panic else "")
+            or (_panic_skip(m.kr_name, review_panic) if m is not None and m.panic else "")
             or trade_block_reason(c.code)
             or buy_block_reason(c.code)
             or ("이미 매수 주문 접수됨 (체결 대기 중)" if c.code in pending else "")
