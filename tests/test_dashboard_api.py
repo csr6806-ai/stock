@@ -73,7 +73,7 @@ class DashboardAuthApiTest(unittest.TestCase):
         self.assertEqual(health.status_code, 200)
         body = health.json()
         self.assertEqual(body.get("status"), "ok")
-        self.assertEqual(body.get("ui_version"), "5.55")
+        self.assertEqual(body.get("ui_version"), "5.56")
 
     def test_login_success_and_rate_limit(self) -> None:
         ok = self.client.post(
@@ -788,6 +788,16 @@ class DashboardEventsClassifyTest(unittest.TestCase):
         self.assertEqual(classify_category("자동 매수 체결"), "BUY")
         self.assertEqual(classify_category("손절 발동"), "STOP")
         self.assertEqual(classify_category("KIS auto buy 오류(가드 Fail-safe)"), "ERROR")
+        self.assertEqual(
+            classify_category("[변경이력] 배포·재기동 후 적용된 변경\n분할 매도 청산 카드에 수량 표시"),
+            "DEPLOY",
+        )
+        from utils.dashboard_events import display_category
+
+        self.assertEqual(
+            display_category("SELL", "[변경이력] 배포·재기동 후 적용된 변경\n매도 실패를 고쳤습니다"),
+            "DEPLOY",
+        )
         self.assertIn("005930", extract_tickers("종목 005930 매수"))
 
     def test_scrub_codes_and_names_filter(self) -> None:

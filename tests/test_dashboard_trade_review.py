@@ -799,6 +799,28 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertIn("삼성전자".encode("utf-8"), blob)
 
 
+class AnalyticsChangelogGuardTest(unittest.TestCase):
+    def test_changelog_notice_is_not_a_guard(self) -> None:
+        from dashboard import data_loader as loader
+
+        events = [
+            {
+                "ts": "2026-12-31T18:02:23",
+                "category": "SELL",
+                "title": "[변경이력] 배포·재기동 후 적용된 변경",
+                "body": "매도 차단 문제를 고쳤습니다",
+            }
+        ]
+        with mock.patch(
+            "trading.trade_review.review_trades", return_value=type("R", (), {"trips": []})()
+        ), mock.patch(
+            "utils.dashboard_events.load_dashboard_events", return_value=events
+        ), mock.patch.object(loader, "_load_hold_sources", return_value=({}, [])):
+            snap = loader.load_analytics(days=7)
+        reasons = [row.get("reason") for row in snap.get("guard_skips") or []]
+        self.assertFalse(any("변경이력" in str(reason) for reason in reasons))
+
+
 class AnalyticsReasonKoreanTest(unittest.TestCase):
     def test_liquidation_reasons_are_korean(self) -> None:
         from datetime import datetime

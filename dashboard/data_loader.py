@@ -2021,6 +2021,8 @@ def load_analytics(*, days: int = 30) -> dict:
         for ev in load_dashboard_events(limit=300):
             body = str(ev.get("body") or "")
             title = str(ev.get("title") or "")
+            if "변경이력" in title or "변경이력" in body:
+                continue
             blob = f"{title}\n{body}"
             if "스킵" in blob or "차단" in blob or "HALT" in blob or "보류" in blob or "가드" in blob:
                 key = title[:80] or "스킵/차단"

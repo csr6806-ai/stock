@@ -144,8 +144,14 @@ def looks_like_error(text: str) -> bool:
     return any(marker in blob for marker in _ERROR_MARKERS)
 
 
+def _is_changelog_notice(text: str) -> bool:
+    return "변경이력" in str(text or "")
+
+
 def display_category(stored: str, text: str) -> str:
     """이미 저장된 매수·매도·손절 표시가 실제로는 오류 문구면 오류로 바로잡는다."""
+    if _is_changelog_notice(text):
+        return "DEPLOY"
     cat = str(stored or "INFO").upper() or "INFO"
     if cat in _TRADE_CATEGORIES and looks_like_error(text):
         return "ERROR"
@@ -153,6 +159,8 @@ def display_category(stored: str, text: str) -> str:
 
 
 def classify_category(text: str, *, hint: str = "") -> str:
+    if _is_changelog_notice(f"{hint}\n{text}"):
+        return "DEPLOY"
     blob = f"{hint}\n{text}".lower()
     for cat, keys in _CATEGORY_RULES:
         if any(k.lower() in blob for k in keys):
