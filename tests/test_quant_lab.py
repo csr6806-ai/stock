@@ -260,6 +260,10 @@ class QuantLabTest(unittest.TestCase):
             ok, _msg = ql.rollback_last_promotion(root)
             self.assertTrue(ok)
             self.assertEqual((data / "settings.json").read_text(encoding="utf-8"), original)
+            saved = json.loads((data / "quant_lab_candidates.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["candidates"][0]["status"], "SHADOW")
+            ok, msg = ql.promote_candidate("ql_1", root)
+            self.assertTrue(ok, msg)
 
     def test_missing_and_corrupt_jsonl_are_skipped(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
