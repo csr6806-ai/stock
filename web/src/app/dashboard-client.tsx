@@ -378,14 +378,21 @@ export function DashboardClient() {
       const pulse = pulseRes.ok ? ((await pulseRes.json()) as Record<string, string>) : {};
       const unchanged = (key: string, url: string) =>
         Boolean(eventsBootstrapped && pulse[key] && etagRef.current[url] === `"${pulse[key]}"`);
-      const [oRes, pRes, eRes, aRes, rRes] = await Promise.all([
+      const pullControl = () => {
+        const headers: Record<string, string> = {};
+        const tag = etagRef.current["/api/control"];
+        if (tag) headers["If-None-Match"] = tag;
+        return fetch("/api/control", { headers });
+      };
+      const [oRes, pRes, eRes, aRes, rRes, cRes] = await Promise.all([
         unchanged("overview", overviewUrl) ? Promise.resolve(null) : pull(overviewUrl),
         unchanged("positions", positionsUrl) ? Promise.resolve(null) : pull(positionsUrl),
         unchanged("events", eventsUrl) ? Promise.resolve(null) : pull(eventsUrl),
         unchanged("analytics", analyticsUrl) ? Promise.resolve(null) : pull(analyticsUrl),
         unchanged("review", reviewUrl) ? Promise.resolve(null) : pull(reviewUrl),
+        tab === "control" ? pullControl() : Promise.resolve(null),
       ]);
-      if ([oRes, pRes, eRes, aRes, rRes].some((r) => r?.status === 401)) {
+      if ([oRes, pRes, eRes, aRes, rRes, cRes].some((r) => r?.status === 401)) {
         router.replace("/login");
         return;
       }
@@ -468,15 +475,7 @@ export function DashboardClient() {
           setQuantWarn(body.data_warning || "");
         }
       }
-      if (tab === "control") {
-        const headers: Record<string, string> = {};
-        const tag = etagRef.current["/api/control"];
-        if (tag) headers["If-None-Match"] = tag;
-        const cRes = await fetch("/api/control", { headers });
-        if (cRes.status === 401) {
-          router.replace("/login");
-          return;
-        }
+      if (cRes) {
         const cTag = cRes.headers.get("ETag");
         if (cTag) etagRef.current["/api/control"] = cTag;
         if (cRes.status !== 304 && cRes.ok) {
