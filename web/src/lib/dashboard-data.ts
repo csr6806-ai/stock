@@ -377,6 +377,35 @@ export async function fetchReview(days = 7): Promise<Json> {
   if (!sb) {
     return { ...emptyReview(safeDays), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
   }
+  const windowPath = `payload->windows->${safeDays}`;
+  const pathSelect =
+    `data_warning, as_of, updated_at, buy:${windowPath}->buy, sell:${windowPath}->sell, ` +
+    `deferred:${windowPath}->deferred, summary_lines:${windowPath}->summary_lines, ` +
+    `window_days:${windowPath}->days, window_warning:${windowPath}->data_warning, window_as_of:${windowPath}->as_of`;
+  const pathed = await sb
+    .from("dashboard_snapshots")
+    .select(pathSelect)
+    .eq("key", "review")
+    .maybeSingle();
+  const pathRow = pathed.data as Json | null;
+  if (
+    !pathed.error &&
+    pathRow &&
+    (asRecord(pathRow.buy).records || asRecord(pathRow.sell).records || Array.isArray(pathRow.summary_lines))
+  ) {
+    return projectReview(
+      {
+        days: pathRow.window_days ?? safeDays,
+        buy: pathRow.buy,
+        sell: pathRow.sell,
+        deferred: pathRow.deferred,
+        summary_lines: pathRow.summary_lines,
+        data_warning: String(pathRow.data_warning || pathRow.window_warning || ""),
+        as_of: pathRow.as_of || pathRow.window_as_of || "",
+      },
+      safeDays,
+    );
+  }
   const windowSelect = `data_warning, as_of, updated_at, review_window:payload->windows->${safeDays}`;
   const windowed = await sb
     .from("dashboard_snapshots")
@@ -410,7 +439,11 @@ export async function fetchReview(days = 7): Promise<Json> {
   if (error || !data?.payload) {
     return {
       ...emptyReview(safeDays),
-      data_warning: error?.message || windowed.error?.message || "review 스냅샷 없음 — 워커 sync 필요",
+      data_warning:
+        error?.message ||
+        windowed.error?.message ||
+        pathed.error?.message ||
+        "review 스냅샷 없음 — 워커 sync 필요",
     };
   }
   const payload = data.payload as Json;
