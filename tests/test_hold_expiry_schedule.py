@@ -261,3 +261,39 @@ class HoldExpiryScheduleTest(unittest.TestCase):
         self.assertEqual(already["follow_near_qty"], 10)
         self.assertEqual(already["follow_near_events"][0]["at"], "2026-12-30 15:15:03")
         self.assertIn("실패 이후 잔량이 없었습니다", already["follow_summary"])
+
+    def test_hold_sell_skips_when_auto_stop_already_selling(self) -> None:
+        from trading import hold_expiry_schedule, sell_claim
+
+        sell_claim.reset_sell_claims()
+        self.assertTrue(sell_claim.claim_sell("111111"))
+        with mock.patch.object(hold_expiry_schedule, "_held_qty", return_value=4), mock.patch.object(
+            hold_expiry_schedule, "_pending_sell", return_value=False
+        ), mock.patch("trading.auto_stop._sell") as sell:
+            ok, detail = hold_expiry_schedule._sell_one("host", "111111", "실패종목", 4, 1200, "만기")
+        sell_claim.reset_sell_claims()
+        self.assertTrue(ok)
+        self.assertEqual(detail, "")
+        sell.assert_not_called()
+
+    def test_hold_sell_treats_shortage_as_done_when_qty_dropped(self) -> None:
+        from trading import hold_expiry_schedule, sell_claim
+        from trading.auto_stop import StopEntry
+
+        sell_claim.reset_sell_claims()
+        entry = StopEntry("111111", "실패종목", 4, 1200, 1300, "-", "", hard_floor=1100, tp1=1400, tp2=1500)
+
+        def _fail(*_args, detail_out=None, **_kwargs):
+            if detail_out is not None:
+                detail_out.append("[2000](800033:모의투자 매도가능수량이 부족합니다.)")
+            return False
+
+        with mock.patch.object(hold_expiry_schedule, "_held_qty", side_effect=[4, 0]), mock.patch.object(
+            hold_expiry_schedule, "_pending_sell", return_value=False
+        ), mock.patch("trading.auto_stop.list_stops", return_value=[entry]), mock.patch(
+            "trading.auto_stop._sell", side_effect=_fail
+        ), mock.patch("trading.auto_stop.remove_stop"):
+            ok, detail = hold_expiry_schedule._sell_one("host", "111111", "실패종목", 4, 1200, "만기")
+        sell_claim.reset_sell_claims()
+        self.assertTrue(ok)
+        self.assertEqual(detail, "")

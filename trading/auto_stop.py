@@ -503,6 +503,14 @@ def _sell(
     )
     if entry.pre_tp1_armed:
         meta += " · PreTP1"
+    from trading.sell_claim import claim_sell, release_sell
+
+    if not claim_sell(entry.stk_cd):
+        msg = "이미 같은 종목 매도 주문이 진행 중입니다."
+        if detail_out is not None:
+            detail_out.append(msg)
+        print(f"[auto_stop] {entry.label} 매도 생략: {msg}", flush=True)
+        return False
     try:
         with strategy_scope(STRATEGY_TAG):
             register_order(
@@ -521,11 +529,13 @@ def _sell(
             )
             result = fn_kt10001(host, entry.stk_cd, qty, fill_priority=True)
     except Exception as exc:
+        release_sell(entry.stk_cd)
         if detail_out is not None:
             detail_out.append(str(exc))
         _notify(f"[ERR] 자동 청산 {entry.label} 매도 주문 오류: {exc} ({SELL_RETRY_SEC}초 후 재시도)")
         return False
     if result.get("return_code") not in (0, "0", None):
+        release_sell(entry.stk_cd)
         fail_msg = str(result.get("return_msg") or "알 수 없는 오류")
         if detail_out is not None:
             detail_out.append(fail_msg)
