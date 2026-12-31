@@ -484,11 +484,9 @@ _JOURNAL_GRACE_SEC = 90
 
 def _strategy_label(tag: str) -> str:
     try:
-        from trading.trade_journal import strategy_label
-
-        return strategy_label(tag)
+        return review_strategy_label(tag) or "전략 기록 없음"
     except Exception:
-        return tag or "미상"
+        return tag or "전략 기록 없음"
 
 
 def _fill_is_stop(strategy: str) -> bool:
