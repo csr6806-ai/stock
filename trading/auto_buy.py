@@ -1476,6 +1476,7 @@ def _send_buy(host: str, c: BuyCandidate, strategy: str = STRATEGY_TAG) -> None:
                 "max_hold_cdays": profile.max_hold_cdays,
                 "overnight_force_exit": False,
             },
+            new_entry=not c.adding,
         )
     except Exception as exc:
         print(f"[auto buy] 전략 메타 저장 생략: {exc}", flush=True)

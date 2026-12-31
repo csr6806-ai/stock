@@ -99,6 +99,33 @@ class MetaAndFailSafeTest(unittest.TestCase):
             self.assertEqual(kept["strategy_key"], "단타")
             self.assertEqual(kept["max_hold_bdays"], 1)
 
+    def test_rebuy_resets_bought_date(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "meta.json"
+            save_position_strategy_meta(
+                "000250",
+                {
+                    "strategy_key": "단타",
+                    "bought_date": "2026-12-21",
+                    "max_hold_bdays": 1,
+                },
+                path=path,
+            )
+            fresh = save_position_strategy_meta(
+                "000250",
+                {
+                    "strategy_key": "단타",
+                    "bought_date": "2026-12-28",
+                    "max_hold_bdays": 1,
+                },
+                path=path,
+                new_entry=True,
+            )
+            self.assertEqual(fresh["bought_date"], "2026-12-28")
+            should, reason, _force = evaluate_hold_expiry(fresh, date(2026, 12, 28), "10:38")
+            self.assertFalse(should)
+            self.assertEqual(reason, "")
+
     def test_missing_names_and_failed_seq_do_not_crash(self) -> None:
         missing = Path("/tmp/condition_names_missing_for_test.json")
         if missing.exists():
