@@ -26,14 +26,24 @@ export async function POST(request: Request) {
   if (!(await isAdminAuthenticated())) {
     return NextResponse.json({ detail: "unauthorized" }, { status: 401 });
   }
-  let body: { command_type?: unknown } = {};
+  let body: { command_type?: unknown; payload?: unknown } = {};
   try {
-    body = (await request.json()) as { command_type?: unknown };
+    body = (await request.json()) as { command_type?: unknown; payload?: unknown };
   } catch {
     return NextResponse.json({ detail: "invalid json" }, { status: 400 });
   }
   if (!isControlCommand(body.command_type)) {
     return NextResponse.json({ detail: "command not allowed" }, { status: 400 });
+  }
+  const payload =
+    body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)
+      ? (body.payload as Record<string, unknown>)
+      : {};
+  if (body.command_type === "PROMOTE_WEIGHT_CANDIDATE") {
+    const candidateId = String(payload.candidate_id || "").trim();
+    if (!candidateId || candidateId.length > 64) {
+      return NextResponse.json({ detail: "candidate_id 필요" }, { status: 400 });
+    }
   }
   const sb = getSupabaseAdmin();
   if (!sb) {
@@ -55,7 +65,10 @@ export async function POST(request: Request) {
     .from("control_commands")
     .insert({
       command_type: body.command_type,
-      payload: {},
+      payload:
+        body.command_type === "PROMOTE_WEIGHT_CANDIDATE"
+          ? { candidate_id: String(payload.candidate_id || "").trim() }
+          : {},
       status: "PENDING",
       requested_by: "web_admin",
       expires_at: expires,

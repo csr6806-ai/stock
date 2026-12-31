@@ -68,6 +68,8 @@ _RANK_DEFAULTS = {
     "us_morning_ok_relax_pts": 3,
     "us_morning_ok_min_us_pct": 1.0,
     "us_align_bonus_pts": 2.0,
+    "lag_bonus_pts": 0.0,
+    "tailwind_bonus_high": 0.0,
 }
 _HISTORY_PATH = Path(__file__).resolve().parent.parent / "logs" / "nextday_pick" / "pick_history.jsonl"
 _HISTORY_LOCK = threading.Lock()
@@ -196,7 +198,33 @@ def _compute_rank_score(
         bonus = max(0.0, float(us_meta.get("align_bonus") or 0.0))
     except (TypeError, ValueError):
         bonus = 0.0
-    return blended + bonus
+    return blended + bonus + _quant_extra_bonus(us_meta, cfg)
+
+
+def _quant_extra_bonus(us_meta: dict, cfg: dict) -> float:
+    """승인된 퀀트 랩 보너스. 기본값 0이면 기존 점수와 같다."""
+    extra = 0.0
+    try:
+        lag_pts = max(0.0, float(cfg.get("lag_bonus_pts", 0.0) or 0.0))
+    except (TypeError, ValueError):
+        lag_pts = 0.0
+    try:
+        tail_pts = max(0.0, float(cfg.get("tailwind_bonus_high", 0.0) or 0.0))
+    except (TypeError, ValueError):
+        tail_pts = 0.0
+    us_ret = us_meta.get("us_return_pct")
+    lead = us_meta.get("lead_return_pct")
+    try:
+        if lag_pts and us_ret is not None and lead is not None and float(us_ret) > 0 and float(lead) < float(us_ret):
+            extra += lag_pts
+    except (TypeError, ValueError):
+        pass
+    try:
+        if tail_pts and us_ret is not None and float(us_ret) >= 0.8 and not us_meta.get("headwind"):
+            extra += tail_pts
+    except (TypeError, ValueError):
+        pass
+    return extra
 
 
 def _rank_key(

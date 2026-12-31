@@ -144,7 +144,9 @@
     "us_lead_blend_weight": 0.30,
     "us_morning_ok_relax_pts": 3,
     "us_morning_ok_min_us_pct": 1.0,
-    "us_align_bonus_pts": 2.0
+    "us_align_bonus_pts": 2.0,
+    "lag_bonus_pts": 0.0,
+    "tailwind_bonus_high": 0.0
   },
   "us_open_bias": {
     "enabled": true,
@@ -152,6 +154,7 @@
     "tailwind_min_us_pct": 0.8,
     "tailwind_max_gap_pct": 7.0,
     "tailwind_gap_slack_pct": 3.0,
+    "max_gap_excess_pct": 3.0,
     "lead_confirm_enabled": true,
     "lead_ticker_floor_pct": -0.5,
     "headwind_us_pct": -1.5,
@@ -915,6 +918,18 @@
     "sync_trailing_review": false,
     "trailing_review_limit": 200,
     "snapshot_push_interval_sec": 60
+  },
+  "quant_lab": {
+    "enabled": true,
+    "min_sample_size": 15,
+    "train_ratio": 0.70,
+    "max_oos_degradation_pct": 35.0,
+    "max_mdd_ratio": 1.15,
+    "drift_window_days": 14,
+    "drift_warn_ev_pct": -0.5,
+    "drift_warn_win_rate": 38.0,
+    "auto_schedule_time": "16:30",
+    "require_manual_approval": true
   },
   "control_tower": {
     "enabled": true,

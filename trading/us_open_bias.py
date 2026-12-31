@@ -16,6 +16,7 @@ _DEFAULTS = {
     "tailwind_min_us_pct": 0.8,
     "tailwind_max_gap_pct": 7.0,
     "tailwind_gap_slack_pct": 3.0,
+    "max_gap_excess_pct": 3.0,
     "lead_confirm_enabled": False,
     "lead_ticker_floor_pct": -0.5,
     "headwind_us_pct": -1.5,
@@ -170,7 +171,7 @@ def tailwind_gap_allows(
         us_ret = float(us_return_pct)
         min_us = float(cfg.get("tailwind_min_us_pct", 0.8))
         max_gap = float(cfg.get("tailwind_max_gap_pct", 7.0))
-        slack = float(cfg.get("tailwind_gap_slack_pct", 3.0))
+        slack = float(cfg.get("max_gap_excess_pct", cfg.get("tailwind_gap_slack_pct", 3.0)))
     except (TypeError, ValueError):
         return False
     if us_ret < min_us or gap >= max_gap or gap > us_ret + slack:
