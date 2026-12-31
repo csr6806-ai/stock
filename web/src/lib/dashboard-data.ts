@@ -116,6 +116,39 @@ export function snapshotEtag(updatedAt: string): string {
   return `"${updatedAt}"`;
 }
 
+const PULSE_KEYS = ["overview", "positions", "analytics", "review"] as const;
+
+/** 스냅샷 updated_at 을 한 번에 읽어 폴링 요청 수를 줄인다. */
+export async function fetchPulse(opts: { category?: string; q?: string }): Promise<Record<string, string>> {
+  const sb = getSupabaseAdmin();
+  const out: Record<string, string> = {
+    overview: "",
+    positions: "",
+    analytics: "",
+    review: "",
+    events: "",
+  };
+  if (!sb) return out;
+  const { data, error } = await sb
+    .from("dashboard_snapshots")
+    .select("key, updated_at")
+    .in("key", [...PULSE_KEYS]);
+  if (!error && Array.isArray(data)) {
+    for (const row of data) {
+      const key = String(row.key || "");
+      if (key in out && row.updated_at) out[key] = String(row.updated_at);
+    }
+  }
+  out.events = await fetchEventsCursor(opts);
+  return out;
+}
+
+export function pulseToken(pulse: Record<string, string>): string {
+  return ["overview", "positions", "analytics", "review", "events"]
+    .map((key) => `${key}:${pulse[key] || ""}`)
+    .join("|");
+}
+
 /** 본문 없이 updated_at 만 읽어 폴링 Egress 를 줄인다. */
 export async function fetchSnapshotUpdatedAt(key: string): Promise<string> {
   const sb = getSupabaseAdmin();
