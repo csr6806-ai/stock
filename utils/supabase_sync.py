@@ -685,10 +685,25 @@ def _lean_analytics(payload: dict) -> dict:
     return out
 
 
+def _cap_review_window(window: dict, limit: int = 80) -> dict:
+    out = dict(window)
+    for side in ("buy", "sell", "deferred"):
+        block = out.get(side)
+        if not isinstance(block, dict):
+            continue
+        records = block.get("records")
+        if not isinstance(records, list) or len(records) <= limit:
+            continue
+        slim = dict(block)
+        slim["records"] = records[:limit]
+        out[side] = slim
+    return out
+
+
 def _review_snapshot(loader: Any) -> dict:
     windows: dict[str, Any] = {}
     for days in (1, 3, 7):
-        windows[str(days)] = loader.load_trade_review(days=days)
+        windows[str(days)] = _cap_review_window(loader.load_trade_review(days=days))
     base = windows.get("7") or {}
     return {
         "default_window": "7",

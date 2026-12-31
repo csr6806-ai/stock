@@ -205,6 +205,20 @@ class SupabaseSyncLeanTest(unittest.TestCase):
         self.assertEqual(forced[0], 1)
         self.assertEqual(len(client.posts), 2)
 
+    def test_review_snapshot_caps_records_but_keeps_total(self) -> None:
+        from utils import supabase_sync as ss
+
+        window = {
+            "buy": {"total": 120, "records": [{"name": str(i)} for i in range(120)]},
+            "sell": {"total": 2, "records": [{"name": "a"}, {"name": "b"}]},
+            "deferred": {"total": 0, "records": []},
+        }
+        capped = ss._cap_review_window(window, limit=80)
+        self.assertEqual(capped["buy"]["total"], 120)
+        self.assertEqual(len(capped["buy"]["records"]), 80)
+        self.assertEqual(capped["buy"]["records"][0]["name"], "0")
+        self.assertEqual(len(capped["sell"]["records"]), 2)
+
     def test_prune_runs_once_per_day(self) -> None:
         from utils import supabase_sync as ss
 
