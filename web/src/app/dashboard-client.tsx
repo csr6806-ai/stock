@@ -285,10 +285,11 @@ export function DashboardClient() {
       const positionsUrl = "/api/positions";
       const analyticsUrl = `/api/analytics?days=${analyticsDays}`;
       const reviewUrl = `/api/review?days=${reviewDays}`;
+      const eventsUrl = `/api/events?limit=80&category=${encodeURIComponent(category)}&q=${encodeURIComponent(qDebounced)}`;
       const [oRes, pRes, eRes, aRes, rRes] = await Promise.all([
         pull(overviewUrl),
         pull(positionsUrl),
-        fetch(`/api/events?limit=80&category=${encodeURIComponent(category)}&q=${encodeURIComponent(qDebounced)}`),
+        pull(eventsUrl),
         pull(analyticsUrl),
         pull(reviewUrl),
       ]);
@@ -302,32 +303,38 @@ export function DashboardClient() {
       };
       remember(overviewUrl, oRes);
       remember(positionsUrl, pRes);
+      remember(eventsUrl, eRes);
       remember(analyticsUrl, aRes);
       remember(reviewUrl, rRes);
-      const e = (await eRes.json()) as { events?: EventRow[]; data_warning?: string };
       if (oRes.status !== 304) setOverview((await oRes.json()) as Overview);
       if (pRes.status !== 304) {
         const p = (await pRes.json()) as { positions?: Position[]; data_warning?: string };
         setPositions(Array.isArray(p.positions) ? p.positions : []);
         setPosWarn(p.data_warning || "");
       }
-      const nextEvents = Array.isArray(e.events) ? e.events : [];
-      if (eventsBootstrapped && seenEventKeyRef.current) {
-        const newest = nextEvents[0];
-        const newestKey = newest ? `${newest.ts}|${newest.category}|${newest.title}` : "";
-        if (newestKey && newestKey !== seenEventKeyRef.current) {
-          const cat = String(newest?.category || "").toUpperCase();
-          if (cat === "BUY" || cat === "SELL" || cat === "STOP") {
-            const msg = `${cat} · ${(newest?.title || "새 이벤트").slice(0, 48)}`;
-            setToast({ id: Date.now(), text: msg, category: cat === "STOP" ? "SELL" : cat });
+      let nextEvents: EventRow[] | null = null;
+      if (eRes.status !== 304) {
+        const e = (await eRes.json()) as { events?: EventRow[]; data_warning?: string };
+        nextEvents = Array.isArray(e.events) ? e.events : [];
+        setEventsWarn(e.data_warning && e.data_warning !== "empty" ? e.data_warning : "");
+      }
+      if (nextEvents) {
+        if (eventsBootstrapped && seenEventKeyRef.current) {
+          const newest = nextEvents[0];
+          const newestKey = newest ? `${newest.ts}|${newest.category}|${newest.title}` : "";
+          if (newestKey && newestKey !== seenEventKeyRef.current) {
+            const cat = String(newest?.category || "").toUpperCase();
+            if (cat === "BUY" || cat === "SELL" || cat === "STOP") {
+              const msg = `${cat} · ${(newest?.title || "새 이벤트").slice(0, 48)}`;
+              setToast({ id: Date.now(), text: msg, category: cat === "STOP" ? "SELL" : cat });
+            }
           }
         }
+        if (nextEvents[0]) {
+          seenEventKeyRef.current = `${nextEvents[0].ts}|${nextEvents[0].category}|${nextEvents[0].title}`;
+        }
+        setEvents(nextEvents);
       }
-      if (nextEvents[0]) {
-        seenEventKeyRef.current = `${nextEvents[0].ts}|${nextEvents[0].category}|${nextEvents[0].title}`;
-      }
-      setEvents(nextEvents);
-      setEventsWarn(e.data_warning && e.data_warning !== "empty" ? e.data_warning : "");
       if (aRes.status !== 304) setAnalytics((await aRes.json()) as Analytics);
       if (rRes.status !== 304) setReview((await rRes.json()) as Review);
       setError("");

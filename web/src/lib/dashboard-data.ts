@@ -240,6 +240,30 @@ export async function fetchReview(days = 7): Promise<Json> {
   };
 }
 
+/** 목록 본문 없이 최신 이벤트 id·시각만 읽어 폴링 Egress 를 줄인다. */
+export async function fetchEventsCursor(opts: {
+  category?: string;
+  q?: string;
+}): Promise<string> {
+  const sb = getSupabaseAdmin();
+  if (!sb) return "";
+  let query = sb
+    .from("dashboard_events")
+    .select("id, ts")
+    .order("ts", { ascending: false })
+    .limit(1);
+  if (opts.category) {
+    query = query.eq("category", opts.category);
+  }
+  if (opts.q) {
+    query = query.or(`title.ilike.%${opts.q}%,body.ilike.%${opts.q}%`);
+  }
+  const { data, error } = await query;
+  const row = !error && Array.isArray(data) ? data[0] : null;
+  if (!row?.id || !row?.ts) return "";
+  return `${row.id}|${row.ts}`;
+}
+
 export async function fetchEvents(opts: {
   category?: string;
   q?: string;
