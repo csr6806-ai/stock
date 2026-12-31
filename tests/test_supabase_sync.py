@@ -247,6 +247,35 @@ class SupabaseSyncLeanTest(unittest.TestCase):
         self.assertEqual(row["reason_detail"], "나" * 20)
         self.assertEqual(clipped["buy"]["total"], 1)
 
+    def test_review_snapshot_keeps_table_record_fields(self) -> None:
+        from utils import supabase_sync as ss
+
+        window = {
+            "buy": {
+                "total": 1,
+                "records": [
+                    {
+                        "name": "삼성전자",
+                        "detail": "추격",
+                        "chase_pct": 1.2,
+                        "action": "buy",
+                        "plan_ref_price": 70000,
+                        "close_price": 71000,
+                    }
+                ],
+            },
+            "sell": {"total": 0, "records": []},
+            "deferred": {"total": 0, "records": []},
+        }
+        slim = ss._slim_review_records(window)
+        row = slim["buy"]["records"][0]
+        self.assertEqual(row["name"], "삼성전자")
+        self.assertEqual(row["chase_pct"], 1.2)
+        self.assertNotIn("action", row)
+        self.assertNotIn("plan_ref_price", row)
+        self.assertNotIn("close_price", row)
+        self.assertEqual(slim["buy"]["total"], 1)
+
     def test_review_snapshot_caps_records_but_keeps_total(self) -> None:
         from utils import supabase_sync as ss
 
