@@ -332,7 +332,7 @@ export async function fetchEvents(opts: {
   const limit = clampEventLimit(opts.limit);
   let query = sb
     .from("dashboard_events")
-    .select("id, ts, category, title, body, meta")
+    .select("id, ts, category, title, body")
     .order("ts", { ascending: false })
     .limit(limit);
   if (opts.category) {
@@ -350,8 +350,7 @@ export async function fetchEvents(opts: {
     ts: row.ts,
     category: row.category,
     title: row.title,
-    body: row.body,
-    ...(typeof row.meta === "object" && row.meta ? row.meta : {}),
+    body: String(row.body || "").slice(0, 800),
   }));
   return { events, data_warning: events.length ? "" : "empty" };
 }
