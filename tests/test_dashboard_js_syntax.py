@@ -511,6 +511,7 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         ):
             self.assertIn(needle, html, needle)
         self.assertNotIn("exits.slice(0,15)", html)
+        self.assertNotIn("${escapeHtml(h.name)} (${escapeHtml(h.code)})", html)
 
     def test_maemae_review_and_analytics_visibility(self) -> None:
         html = INDEX.read_text(encoding="utf-8")
