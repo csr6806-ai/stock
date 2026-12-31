@@ -178,6 +178,39 @@ class FallbackTest(unittest.TestCase):
         self.assertEqual(missed["effective_us_score"], 50.0)
 
 
+class LeadBlendTest(unittest.TestCase):
+    def test_lead_ticker_blends_into_sector_return(self) -> None:
+        match = SectorMatch("IT_AI_GPU", "AI 반도체·GPU", ["SMH"], ["NVDA"], "상", ["000660"])
+        ctx = UsSectorContext(
+            enabled=True,
+            map_ok=True,
+            weight=0.55,
+            matches_by_kr={"000660": [match]},
+            quotes={"IT_AI_GPU": SectorQuote("IT_AI_GPU", return_pct=2.0, ok=True)},
+            lead_returns={"IT_AI_GPU": 4.0},
+            cfg={**_CFG, "us_lead_blend_enabled": True, "us_lead_blend_weight": 0.30},
+        )
+        meta = score_stock("000660", ctx)
+        self.assertAlmostEqual(meta["us_return_pct"], 2.6)
+        self.assertAlmostEqual(meta["sector_return_pct"], 2.0)
+        self.assertAlmostEqual(meta["lead_return_pct"], 4.0)
+        self.assertAlmostEqual(meta["effective_us_score"], 76.0)
+
+    def test_missing_lead_keeps_sector_return(self) -> None:
+        match = SectorMatch("IT_AI_GPU", "AI 반도체·GPU", ["SMH"], ["NVDA"], "상", ["000660"])
+        ctx = UsSectorContext(
+            enabled=True,
+            map_ok=True,
+            weight=0.55,
+            matches_by_kr={"000660": [match]},
+            quotes={"IT_AI_GPU": SectorQuote("IT_AI_GPU", return_pct=2.0, ok=True)},
+            cfg={**_CFG, "us_lead_blend_enabled": True, "us_lead_blend_weight": 0.30},
+        )
+        meta = score_stock("000660", ctx)
+        self.assertAlmostEqual(meta["us_return_pct"], 2.0)
+        self.assertIsNone(meta["lead_return_pct"])
+
+
 class ReportFormatTest(unittest.TestCase):
     def test_telegram_report_has_no_emoji(self) -> None:
         text = format_us_sector_report(
