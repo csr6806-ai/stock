@@ -296,13 +296,12 @@ def match_realized_return(
     *,
     pick_mode: str,
 ) -> float | None:
-    """오전 추천은 당일 체결, 익일 추천은 당일이 없으면 다음 거래일 체결을 쓴다."""
-    hit = realized.get((code, day))
-    if hit is not None:
-        return hit
+    """오전 추천은 당일 체결, 익일 추천은 다음 거래일 체결을 먼저 쓴다."""
     if pick_mode == "pick":
-        return realized.get((code, next_session_day(day)))
-    return None
+        nxt = realized.get((code, next_session_day(day)))
+        if nxt is not None:
+            return nxt
+    return realized.get((code, day))
 
 
 def _trade_returns(root: Path) -> dict[tuple[str, str], float]:
