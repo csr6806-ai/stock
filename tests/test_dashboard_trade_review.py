@@ -799,5 +799,31 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertIn("삼성전자".encode("utf-8"), blob)
 
 
+class OverviewHolidayFillTest(unittest.TestCase):
+    def test_overview_fills_skip_christmas_file(self) -> None:
+        import csv
+        import tempfile
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from dashboard import data_loader as loader
+        from utils import trade_log_paths
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            trade_log_paths, "_LOG_DIR", Path(tmp)
+        ), mock.patch.object(
+            loader,
+            "_dashboard_now",
+            return_value=datetime(2026, 12, 31, 18, 0, tzinfo=ZoneInfo("Asia/Seoul")),
+        ), mock.patch.object(loader, "_load_sell_journal", return_value=[]):
+            path = Path(tmp) / "20261225_paper.csv"
+            with path.open("w", encoding="utf-8-sig", newline="") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(["체결시간", "종목명", "매수매도", "가격", "수량", "전략", "남은주식수량", "종목코드"])
+                writer.writerow(["2026-12-25 09:13:51", "한화오션", "매수", "53603", "61", "체결보정", "61", "042660"])
+            fills = loader.load_recent_trade_fills(days=10)
+        self.assertFalse(any(str(row.get("time") or "").startswith("2026-12-25") for row in fills))
+
+
 if __name__ == "__main__":
     unittest.main()
