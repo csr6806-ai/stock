@@ -127,6 +127,18 @@ class ControlWorkerTest(unittest.TestCase):
         self.assertFalse(cw._has_emoji(notes[0]))
         self.assertEqual(store.rows["4"]["status"], "DONE")
 
+    def test_remote_pick_failure_is_not_marked_done(self) -> None:
+        with mock.patch(
+            "telegram.commands.pick_cmd.execute_pick",
+            return_value=(False, "로그인이 필요합니다"),
+        ), mock.patch(
+            "utils.control_worker.control_settings",
+            return_value={"allow_remote_pick": True},
+        ):
+            ok, msg = cw.execute_command("RUN_PICK", flags_file=self.flags)
+        self.assertFalse(ok)
+        self.assertIn("로그인", msg)
+
 
 if __name__ == "__main__":
     unittest.main()
