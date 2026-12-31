@@ -33,6 +33,7 @@ _KST = ZoneInfo("Asia/Seoul")
 _ROOT = Path(__file__).resolve().parent.parent
 _TRAILING_OUTCOME_PATH = _ROOT / "logs" / "trailing_stop" / "exit_outcomes.jsonl"
 _HASH_PATH = _ROOT / "config" / "data" / "supabase_sync_hashes.json"
+_SIGNAL_TAG_CACHE_PATH = _ROOT / "config" / "data" / "signal_tags_cache.json"
 _EVENT_KEY_PATH = _ROOT / "config" / "data" / "supabase_synced_event_keys.json"
 _EVENT_KEY_CACHE_MAX = 400
 _VOLATILE_KEYS = frozenset({"as_of", "updated_at", "last_heartbeat", "memory"})
@@ -192,6 +193,63 @@ def _request(
 def _hash_path() -> Path:
     override = (os.environ.get("SUPABASE_SYNC_HASH_PATH") or "").strip()
     return Path(override) if override else _HASH_PATH
+
+
+def _signal_tag_cache_path() -> Path:
+    override = (os.environ.get("SIGNAL_TAG_CACHE_PATH") or "").strip()
+    return Path(override) if override else _SIGNAL_TAG_CACHE_PATH
+
+
+def signal_tag_source_stamp(days: int = 30) -> str:
+    """체결 CSV·주문 저널 수정 시각과 조회 창을 한 지문으로 묶는다."""
+    from datetime import date, timedelta
+
+    from trading.trade_journal import JOURNAL_PATH
+    from trading.trade_review import ENTRY_LOOKBACK_DAYS
+    from utils.trade_log_paths import legacy_log_csv_path, log_csv_path, mode_file_tag
+
+    mode = mode_file_tag()
+    end = date.today()
+    start = end - timedelta(days=max(1, int(days)) - 1) - timedelta(days=ENTRY_LOOKBACK_DAYS)
+    parts = [end.isoformat(), str(int(days)), mode]
+    paths = [JOURNAL_PATH]
+    day = start
+    while day <= end:
+        key = f"{day:%Y%m%d}"
+        paths.append(log_csv_path(key, mode))
+        paths.append(legacy_log_csv_path(key))
+        day += timedelta(days=1)
+    for path in paths:
+        try:
+            st = path.stat()
+            parts.append(f"{path.name}:{st.st_mtime_ns}:{st.st_size}")
+        except OSError:
+            parts.append(f"{path.name}:missing")
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+
+
+def signal_tags_snapshot(*, days: int = 30, force: bool = False) -> dict[str, Any]:
+    """원본 파일 지문이 같으면 이전 신호 태그 요약을 재사용한다. 체결 원본은 저장하지 않는다."""
+    stamp = signal_tag_source_stamp(days)
+    path = _signal_tag_cache_path()
+    if not force:
+        try:
+            cached = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            cached = None
+        if isinstance(cached, dict) and cached.get("stamp") == stamp and isinstance(cached.get("payload"), dict):
+            return dict(cached["payload"])
+    from trading.trade_review import signal_tag_metrics
+
+    payload = signal_tag_metrics(days=days)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"stamp": stamp, "payload": payload}, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+    return payload
 
 
 def _load_sync_hashes() -> dict[str, str]:
@@ -1017,9 +1075,7 @@ def push_all(*, events_limit: int = 200, batch_size: int | None = None, force: b
         except Exception as exc:
             out["us_sectors"] = _redact(f"skip: {type(exc).__name__}")
         try:
-            from trading.trade_review import signal_tag_metrics
-
-            _safe_upsert(out, "signal_tags", signal_tag_metrics(days=30), client, force=force)
+            _safe_upsert(out, "signal_tags", signal_tags_snapshot(days=30, force=force), client, force=force)
         except Exception as exc:
             out["signal_tags"] = _redact(f"skip: {type(exc).__name__}")
         try:

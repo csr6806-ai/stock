@@ -71,6 +71,7 @@ class SupabaseSyncLeanTest(unittest.TestCase):
             "SUPABASE_SERVICE_ROLE_KEY": "eyJservice_role_secret_value",
             "SUPABASE_SYNC_HASH_PATH": str(self.hash_path),
             "SUPABASE_SYNC_EVENT_KEYS_PATH": str(self.event_key_path),
+            "SIGNAL_TAG_CACHE_PATH": str(Path(self.tmp.name) / "signal_tags_cache.json"),
         }
 
     def tearDown(self) -> None:
@@ -507,6 +508,54 @@ class SupabaseSyncLeanTest(unittest.TestCase):
         keys = [((post.get("json") or {}).get("key")) for post in client.posts]
         self.assertIn("us_sectors", keys)
         self.assertIn("signal_tags", keys)
+
+    def test_signal_tags_reuse_cache_until_force(self) -> None:
+        from utils import supabase_sync as ss
+
+        calls = {"n": 0}
+        tags = {
+            "as_of": "2026-12-31 09:30:00",
+            "days": 30,
+            "tags": [{"tag": "RISK_OFF", "type": "DEFENSE", "count": 0}],
+            "data_warning": "",
+        }
+
+        def _metrics(days: int = 30, **_kwargs):
+            calls["n"] += 1
+            return dict(tags)
+
+        client = _FakeClient()
+        with mock.patch.dict(os.environ, self.env, clear=False), mock.patch.object(
+            ss, "is_configured", return_value=True
+        ), mock.patch.object(ss, "_client", return_value=client), mock.patch(
+            "dashboard.data_loader.load_overview", return_value={"data_warning": ""}
+        ), mock.patch(
+            "dashboard.data_loader.load_positions", return_value={"positions": [], "data_warning": ""}
+        ), mock.patch(
+            "dashboard.data_loader.load_analytics", return_value={"days": 30, "data_warning": ""}
+        ), mock.patch(
+            "dashboard.data_loader.load_trade_review",
+            return_value={"days": 7, "data_warning": "", "buy": {"records": []}},
+        ), mock.patch(
+            "dashboard.data_loader.load_external_accounts_analysis",
+            side_effect=RuntimeError("skip"),
+        ), mock.patch(
+            "utils.dashboard_events.load_dashboard_events", return_value=[]
+        ), mock.patch.object(
+            ss, "_trailing_snapshot", return_value=None
+        ), mock.patch(
+            "overseas.sector_map.heatmap_snapshot",
+            return_value={"as_of": "2026-12-31", "count": 0, "sectors": [], "data_warning": ""},
+        ), mock.patch(
+            "utils.supabase_sync.signal_tag_source_stamp", return_value="same-stamp"
+        ), mock.patch(
+            "trading.trade_review.signal_tag_metrics", side_effect=_metrics
+        ):
+            ss.push_all(events_limit=5)
+            ss.push_all(events_limit=5)
+            self.assertEqual(calls["n"], 1)
+            ss.push_all(events_limit=5, force=True)
+            self.assertEqual(calls["n"], 2)
 
 
 if __name__ == "__main__":
