@@ -831,7 +831,7 @@ class ReviewStrategyKoreanTest(unittest.TestCase):
         self.assertEqual(row["exit_strategy"], "매도 진단 후속")
         self.assertNotIn("auto buy", blob)
         self.assertNotIn("auto_sell_followup", blob)
-        self.assertEqual(loader.review_strategy_label("미상"), "전략 미확인")
+        self.assertEqual(loader.review_strategy_label("미상"), "전략 기록 없음")
         self.assertEqual(loader.review_strategy_label("telegram_followup"), "수동 주문 후속")
 
 
