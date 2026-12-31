@@ -289,6 +289,38 @@ class SupabaseSyncLeanTest(unittest.TestCase):
             ss._reset_runtime_for_tests()
         self.assertGreaterEqual(len(calls), 1)
 
+    def test_positions_snapshot_keeps_table_fields_only(self) -> None:
+        from utils import supabase_sync as ss
+
+        slim = ss._lean_positions(
+            {
+                "positions": [
+                    {
+                        "name": "삼성전자",
+                        "pnl_pct": 1.2,
+                        "stage": 1,
+                        "status": "held",
+                        "qty": 3,
+                        "entry_price": 70000,
+                        "stop_price": 68000,
+                        "atr_pct": 2.1,
+                    }
+                ],
+                "active_stop_count": 1,
+                "gap_waiting": 0,
+                "warning_labels": ["경고"],
+                "data_warning": "",
+                "as_of": "2026-12-31T12:00:00+09:00",
+            }
+        )
+        self.assertEqual(
+            slim["positions"],
+            [{"name": "삼성전자", "pnl_pct": 1.2, "stage": 1, "status": "held"}],
+        )
+        self.assertEqual(slim["data_warning"], "")
+        self.assertNotIn("active_stop_count", slim)
+        self.assertNotIn("warning_labels", slim)
+
     def test_analytics_snapshot_drops_unused_detail(self) -> None:
         from utils import supabase_sync as ss
 

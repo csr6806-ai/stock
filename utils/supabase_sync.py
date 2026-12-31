@@ -679,6 +679,25 @@ _ANALYTICS_KEEP = (
 )
 
 
+_POSITION_KEEP = ("name", "pnl_pct", "stage", "status")
+
+
+def _lean_positions(payload: dict) -> dict:
+    """웹 포지션 표와 CSV 가 쓰는 필드만 스냅샷에 남긴다."""
+    rows = payload.get("positions")
+    slim_rows = []
+    if isinstance(rows, list):
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            slim_rows.append({key: row.get(key) for key in _POSITION_KEEP})
+    return {
+        "positions": slim_rows,
+        "data_warning": str(payload.get("data_warning") or ""),
+        "as_of": payload.get("as_of") or "",
+    }
+
+
 def _lean_analytics(payload: dict) -> dict:
     """웹 분석 화면이 쓰지 않는 필드를 스냅샷에서 뺀다."""
     out = {key: payload[key] for key in _ANALYTICS_KEEP if key in payload}
@@ -872,7 +891,7 @@ def push_all(*, events_limit: int = 200, batch_size: int | None = None, force: b
         overview = loader.load_overview()
         _safe_upsert(out, "overview", overview, client, force=force)
 
-        positions = loader.load_positions()
+        positions = _lean_positions(loader.load_positions())
         _safe_upsert(out, "positions", positions, client, force=force)
 
         analytics = _lean_analytics(loader.load_analytics(days=30))
