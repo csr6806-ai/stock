@@ -84,6 +84,34 @@ class QuantLabTest(unittest.TestCase):
             self.assertEqual(closed[0]["return_pct"], 1.7)
             self.assertTrue(str(closed[0]["ts"]).startswith("2026-12-30"))
 
+    def test_shared_fill_is_counted_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hist = root / "logs" / "nextday_pick"
+            hist.mkdir(parents=True)
+            (hist / "pick_history.jsonl").write_text(
+                json.dumps({
+                    "run_at": "2026-12-29T21:00:00",
+                    "picks": [{"code": "005930", "rank_score": 70}],
+                }, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            (hist / "morning_history.jsonl").write_text(
+                json.dumps({
+                    "ts": "2026-12-30T09:30:00",
+                    "items": [{"code": "005930", "total": 70}],
+                }, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            realized = {("005930", "2026-12-30"): 1.7}
+            with mock.patch.object(ql, "_trade_returns", return_value=realized):
+                rows = ql.ingest_records(root, lookback_days=400)
+            closed = [row for row in rows if row.get("code") == "005930" and row.get("return_pct") is not None]
+            self.assertEqual(len(closed), 1)
+            self.assertEqual(closed[0]["return_pct"], 1.7)
+            self.assertEqual(closed[0]["pick_mode"], "pick")
+            self.assertTrue(str(closed[0]["ts"]).startswith("2026-12-29"))
+
     def test_metrics_math(self) -> None:
         metrics = ql.compute_metrics([2.0, 2.0, -1.0, -1.0])
         self.assertEqual(metrics["sample_count"], 4)
