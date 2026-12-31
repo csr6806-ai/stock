@@ -37,6 +37,15 @@ def _row(i: int, ret: float, *, kr: float, us: float, mode: str = "pick") -> dic
 
 
 class QuantLabTest(unittest.TestCase):
+    def test_nextday_pick_matches_next_session_fill(self) -> None:
+        realized = {("005930", "2027-01-04"): 1.7}
+        self.assertIsNone(ql.match_realized_return(realized, "005930", "2026-12-30", pick_mode="morning"))
+        self.assertEqual(
+            ql.match_realized_return(realized, "005930", "2026-12-30", pick_mode="pick"),
+            1.7,
+        )
+        self.assertEqual(ql.next_session_day("2026-12-30"), "2027-01-04")
+
     def test_metrics_math(self) -> None:
         metrics = ql.compute_metrics([2.0, 2.0, -1.0, -1.0])
         self.assertEqual(metrics["sample_count"], 4)

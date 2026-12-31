@@ -267,6 +267,42 @@ def chronological_split(records: list[dict], train_ratio: float = 0.70) -> tuple
     return ordered[:cut], ordered[cut:]
 
 
+def next_session_day(day: str) -> str:
+    """추천일 다음 거래일. 달력을 못 읽으면 주말만 건너뛴다."""
+    try:
+        cursor = datetime.strptime(day[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return day
+    cursor = cursor + timedelta(days=1)
+    try:
+        from utils.krx_calendar import is_krx_trading_day
+
+        for _ in range(10):
+            if is_krx_trading_day(cursor):
+                return cursor.isoformat()
+            cursor += timedelta(days=1)
+    except Exception:
+        while cursor.weekday() >= 5:
+            cursor += timedelta(days=1)
+    return cursor.isoformat()
+
+
+def match_realized_return(
+    realized: dict[tuple[str, str], float],
+    code: str,
+    day: str,
+    *,
+    pick_mode: str,
+) -> float | None:
+    """오전 추천은 당일 체결, 익일 추천은 당일이 없으면 다음 거래일 체결을 쓴다."""
+    hit = realized.get((code, day))
+    if hit is not None:
+        return hit
+    if pick_mode == "pick":
+        return realized.get((code, next_session_day(day)))
+    return None
+
+
 def _trade_returns(root: Path) -> dict[tuple[str, str], float]:
     """체결 복기 수익률. 실패하면 빈 dict."""
     out: dict[tuple[str, str], float] = {}
@@ -359,7 +395,7 @@ def ingest_records(root: Path | None = None, *, lookback_days: int = 60) -> list
             rows.append(_record(
                 ts=ts,
                 code=code,
-                return_pct=realized.get((code, day)),
+                return_pct=match_realized_return(realized, code, day, pick_mode="pick"),
                 signal_tag=tag,
                 sector_code=str(meta.get("sector_code") or ""),
                 market_regime=regime,
@@ -392,7 +428,7 @@ def ingest_records(root: Path | None = None, *, lookback_days: int = 60) -> list
             rows.append(_record(
                 ts=ts,
                 code=code,
-                return_pct=realized.get((code, day)),
+                return_pct=match_realized_return(realized, code, day, pick_mode="morning"),
                 signal_tag=tag,
                 sector_code=str(meta.get("sector_code") or ""),
                 market_regime=regime,
