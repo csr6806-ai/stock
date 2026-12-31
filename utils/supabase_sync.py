@@ -527,6 +527,31 @@ def push_event_best_effort(row: dict) -> None:
         pass
 
 
+def prune_old_records_if_due(*, today: str | None = None) -> str:
+    """하루 한 번 prune_old_records RPC 를 호출한다. 함수가 없으면 건너뛴다."""
+    if not is_configured():
+        return "skip: unconfigured"
+    day = today or datetime.now(_KST).strftime("%Y-%m-%d")
+    cached = _load_sync_hashes()
+    if cached.get("prune@day") == day:
+        return "skip: already"
+    ok, msg, status = _request(
+        "POST",
+        "rpc/prune_old_records",
+        json_body={},
+        prefer="return=minimal",
+        timeout=float(sync_settings().get("snapshot_timeout_sec") or 15.0),
+    )
+    cached = _load_sync_hashes()
+    cached["prune@day"] = day
+    _save_sync_hashes(cached)
+    if ok:
+        return "ok"
+    if status in (404, 400) or "prune_old_records" in (msg or "").lower() or "pgrst202" in (msg or "").lower():
+        return "skip: missing"
+    return _redact(msg or "prune failed")
+
+
 def start_snapshot_sync_loop() -> bool:
     """설정된 경우에만 스냅샷을 주기적으로 올린다. 해시가 같으면 push_all 이 업로드를 건너뛴다."""
     global _snapshot_thread
@@ -553,6 +578,10 @@ def _snapshot_sync_loop(interval: float) -> None:
     while not _snapshot_stop.is_set():
         try:
             push_all()
+        except Exception:
+            pass
+        try:
+            prune_old_records_if_due()
         except Exception:
             pass
         if _snapshot_stop.wait(interval):
