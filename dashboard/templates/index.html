@@ -1690,7 +1690,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const dayLabel=document.getElementById('analyticsDaysLabel');
       if(dayLabel) dayLabel.textContent='('+(d.days||analyticsDays)+'일)';
       const analyticsStatus=document.getElementById('analyticsFilterStatus');
-      if(analyticsStatus) analyticsStatus.textContent='적용 기간: '+(d.days||analyticsDays)+'일 · 완료 매매 '+(d.n_trips||0)+'건 · 가드 '+((d.guard_events||[]).length)+'건 · 청산 '+((d.exit_details||[]).length)+'건';
+      if(analyticsStatus) analyticsStatus.textContent='적용 기간: '+(d.days||analyticsDays)+'일 · 완료 매매 '+(d.n_trips||0)+'건 · 가드 '+((d.guard_events||[]).length)+'건 · 최근 청산 상세 '+((d.exit_details||[]).length)+'건';
       const pnlEmpty=document.getElementById('pnlEmpty');
       const pnlWrap=document.getElementById('pnlChartWrap');
       const pnlCanvas=document.getElementById('pnlChart');
@@ -1819,7 +1819,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       if(exitList){
         if(!showLiq || !exits.length){ exitList.innerHTML=(!showLiq || hasGuard)?'':''; }
         else{
-          exitList.innerHTML=`<div class="text-xs text-slate-500 mb-2">최근 청산 상세 · 펼치면 사유 전문</div>`+exits.slice(0,15).map(t=>{
+          exitList.innerHTML=`<div class="text-xs text-slate-500 mb-2">최근 청산 상세 ${exits.length}건 · 펼치면 사유 전문</div>`+exits.map(t=>{
             const pnl=Number(t.pnl_pct||0);
             const tone=t.result==='profit'?'text-teal-600 dark:text-teal-300':(t.result==='loss'?'text-rose-600 dark:text-rose-300':'text-slate-500');
             const pnlTxt=(pnl>=0?'+':'')+pnl.toFixed(2)+'%';
