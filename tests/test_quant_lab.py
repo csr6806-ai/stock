@@ -6,6 +6,7 @@ import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta
+from unittest import mock
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -45,6 +46,26 @@ class QuantLabTest(unittest.TestCase):
             1.7,
         )
         self.assertEqual(ql.next_session_day("2026-12-30"), "2027-01-04")
+
+    def test_nextday_fill_is_not_counted_twice(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hist = root / "logs" / "nextday_pick"
+            hist.mkdir(parents=True)
+            (hist / "pick_history.jsonl").write_text(
+                json.dumps({
+                    "run_at": "2026-12-30T21:00:00",
+                    "picks": [{"code": "005930", "rank_score": 70}],
+                }, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            realized = {("005930", "2027-01-04"): 1.7}
+            with mock.patch.object(ql, "_trade_returns", return_value=realized):
+                rows = ql.ingest_records(root, lookback_days=400)
+            closed = [row for row in rows if row.get("return_pct") is not None]
+            self.assertEqual(len(closed), 1)
+            self.assertEqual(closed[0]["return_pct"], 1.7)
+            self.assertTrue(str(closed[0]["ts"]).startswith("2026-12-30"))
 
     def test_metrics_math(self) -> None:
         metrics = ql.compute_metrics([2.0, 2.0, -1.0, -1.0])
