@@ -506,11 +506,11 @@
         <div class="flex flex-wrap gap-2 items-start justify-between mb-2">
           <div>
             <h2 class="text-sm font-semibold mb-1">보유기간 매도 점검</h2>
-            <p class="text-xs text-slate-500">단타(단기)는 당일 15:15, 역매공파는 5영업일, 스윙은 10영업일 안에 팔렸는지 봅니다. 당일 매도가 안 되면 다음 거래일 10:00에 사유를 알리고 매도합니다. 매도가 실패하면 종목별 증권사 거절 사유가 아래에 나옵니다. 영업일은 매수일 다음 거래일부터 셉니다.</p>
+            <p class="text-xs text-slate-500">단타(단기)는 당일 15:15, 역매공파는 5영업일, 스윙은 10영업일 안에 팔렸는지 봅니다. 당일 매도가 안 되면 다음 거래일 10:00에 사유를 알리고 매도합니다. 매도가 실패하면 종목별 증권사 거절 사유와, 그 뒤 체결·재시도·남은 수량이 아래에 나옵니다. 영업일은 매수일 다음 거래일부터 셉니다.</p>
           </div>
         </div>
         <p id="reviewHoldRules" class="text-xs text-slate-500 mb-2"></p>
-        <p id="reviewHoldSummary" class="text-xs text-slate-600 dark:text-slate-300 mb-2">기한 안 0 · 만기일 0 · 만기 청산 0 · 기한 초과 0 · 전략 미확인 0 · 기한 지난 보유 0 · 매도 실패 0</p>
+        <p id="reviewHoldSummary" class="text-xs text-slate-600 dark:text-slate-300 mb-2">기한 안 0 · 만기일 0 · 만기 청산 0 · 기한 초과 0 · 전략 미확인 0 · 기한 지난 보유 0 · 매도 실패 0 · 실패 뒤 전량 매도 0 · 일부 매도 0 · 아직 보유 0</p>
         <div id="holdFailRows" class="space-y-2 text-sm mb-2"></div>
         <div id="holdCheckRows" class="space-y-2 text-sm"></div>
       </div>
@@ -1281,17 +1281,26 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       if(!list.length) return;
       const title=document.createElement('p');
       title.className='text-xs font-medium text-rose-700 dark:text-rose-300';
-      title.textContent='보유기간 매도 실패 '+list.length+'건 · 카드를 열면 증권사 응답과 다음 확인이 보입니다.';
+      title.textContent='보유기간 매도 실패 '+list.length+'건 · 카드를 열면 증권사 응답과 실패 이후 처리 내역이 보입니다.';
       el.appendChild(title);
       list.forEach(t=>{
         const card=document.createElement('details');
-        card.className='review-item rounded-lg border border-slate-200 dark:border-slate-800 p-2 review-card-rail tone-bad';
+        const follow=t.follow_status||'unknown';
+        const tone=follow==='cleared'?'tone-ok':(follow==='partial'?'tone-info':'tone-bad');
+        card.className='review-item rounded-lg border border-slate-200 dark:border-slate-800 p-2 review-card-rail '+tone;
         card.open=true;
-        card.innerHTML=`<summary class="cursor-pointer flex justify-between gap-2 list-none"><strong>${escapeHtml(t.name||'-')}</strong><span class="status-chip tone-bad">매도 실패</span></summary>
-          <div class="text-xs text-slate-500 tabular mt-1">${escapeHtml(t.at||'-')} · ${escapeHtml(t.phase_label||'보유기간 매도')}${t.qty?` · ${escapeHtml(String(t.qty))}주`:''}</div>
+        const events=(t.follow_events||[]).map(ev=>`${ev.at||'-'} · ${ev.qty||0}주${ev.price?` @ ${Number(ev.price).toLocaleString('ko-KR')}원`:''}${ev.strategy?` · ${ev.strategy}`:''}`);
+        const near=(t.follow_near_events||[]).map(ev=>`${ev.at||'-'} · ${ev.qty||0}주${ev.price?` @ ${Number(ev.price).toLocaleString('ko-KR')}원`:''}${ev.strategy?` · ${ev.strategy}`:''}`);
+        const retries=(t.follow_retries||[]).map(ev=>`${ev.at||'-'} · ${ev.phase_label||'보유기간 매도'} · ${ev.ok?'재시도 성공':'재시도 실패'}${ev.fail_message?` · ${ev.fail_message}`:''}`);
+        card.innerHTML=`<summary class="cursor-pointer flex justify-between gap-2 list-none"><strong>${escapeHtml(t.name||'-')}</strong><span class="status-chip ${tone}">${escapeHtml(t.follow_label||'매도 실패')}</span></summary>
+          <div class="text-xs text-slate-500 tabular mt-1">${escapeHtml(t.at||'-')} · ${escapeHtml(t.phase_label||'보유기간 매도')}${t.qty?` · ${escapeHtml(String(t.qty))}주`:''} · 매도 실패</div>
           ${t.hold_reason?`<div class="text-xs mt-1">매도하려던 사유: ${escapeHtml(t.hold_reason)}</div>`:''}
           <div class="text-xs mt-1">${escapeHtml(t.fail_explain||'매도 주문이 실패했습니다.')}</div>
           <pre class="mono-feed mt-1 text-slate-700 dark:text-slate-200">${escapeHtml(t.fail_message||'증권사 응답이 비어 있습니다.')}</pre>
+          <div class="text-xs mt-1.5 font-medium">실패 이후: ${escapeHtml(t.follow_summary||'이후 처리 기록을 확인하지 못했습니다.')}</div>
+          ${near.length?`<div class="text-xs text-slate-600 dark:text-slate-300 mt-1">실패 직전 매도 체결</div>`+near.map(line=>`<div class="text-xs text-slate-500 tabular">${escapeHtml(line)}</div>`).join(''):''}
+          ${events.length?`<div class="text-xs text-slate-600 dark:text-slate-300 mt-1">이후 매도 체결</div>`+events.map(line=>`<div class="text-xs text-slate-500 tabular">${escapeHtml(line)}</div>`).join(''):'<div class="text-xs text-slate-500 mt-1">이후 매도 체결 없음</div>'}
+          ${retries.length?`<div class="text-xs text-slate-600 dark:text-slate-300 mt-1">이후 보유기간 재시도</div>`+retries.map(line=>`<div class="text-xs text-slate-500">${escapeHtml(line)}</div>`).join(''):''}
           <div class="text-xs mt-1.5 text-sky-700 dark:text-sky-300">→ ${escapeHtml(t.next_action||'미체결 주문과 팔 수 있는 수량을 확인하세요.')}</div>`;
         el.appendChild(card);
       });
@@ -1524,7 +1533,11 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const holdRules=document.getElementById('reviewHoldRules');
       if(holdRules) holdRules.textContent=(hold.rules||[]).join(' · ');
       const holdSummary=document.getElementById('reviewHoldSummary');
-      if(holdSummary) holdSummary.textContent=`기한 안 ${hold.within||0} · 만기일 ${hold.deadline||0} · 만기 청산 ${hold.expiry||0} · 기한 초과 ${hold.overdue||0} · 전략 미확인 ${hold.unknown||0} · 기한 지난 보유 ${hold.open_overdue||0} · 매도 실패 ${holdFails.length}`;
+      const followCleared=holdFails.filter(r=>r.follow_status==='cleared').length;
+      const followPartial=holdFails.filter(r=>r.follow_status==='partial').length;
+      const followHeld=holdFails.filter(r=>r.follow_status==='still_held').length;
+      const holdCount=key=>holdRows.filter(r=>r.hold_verdict===key).length;
+      if(holdSummary) holdSummary.textContent=`기한 안 ${holdCount('within')} · 만기일 ${holdCount('deadline')} · 만기 청산 ${holdCount('expiry')} · 기한 초과 ${holdCount('overdue')} · 전략 미확인 ${holdCount('unknown')} · 기한 지난 보유 ${holdCount('open_overdue')} · 매도 실패 ${holdFails.length} · 실패 뒤 전량 매도 ${followCleared} · 일부 매도 ${followPartial} · 아직 보유 ${followHeld}`;
       renderHoldFailures(document.getElementById('holdFailRows'), holdFails);
       renderHoldChecks(document.getElementById('holdCheckRows'), holdRows, holdFails.length);
       renderStatusChips(document.getElementById('buyStatusChips'), uniqueStatuses(buy.records,BUY_STATUS), buySel, BUY_STATUS, n=>{ buySel=n; loadReview(); });

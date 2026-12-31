@@ -2216,11 +2216,48 @@ def load_trade_review(*, days: int = 7) -> dict:
         hold_meta, _hold_journal = _load_hold_sources()
         open_rows = _open_hold_checks(hold_meta)
         hold_review = _hold_review_summary(closed_trades, open_rows)
-        from trading.hold_expiry_log import load_hold_sells, public_failure_rows
+        from trading.hold_expiry_log import attach_followups, load_hold_sells, public_failure_rows
 
-        failures = public_failure_rows(load_hold_sells(), days=days, now=_dashboard_now())
+        sell_rows = load_hold_sells()
+        failures = public_failure_rows(sell_rows, days=days, now=_dashboard_now())
+        fills = []
+        try:
+            fills = load_recent_trade_fills(days=max(days, 7))
+        except Exception:
+            fills = []
+        holdings = []
+        auto, _warn = _safe_json(_DATA / "auto_stops.json", {"items": []})
+        items = auto.get("items", []) if isinstance(auto, dict) else []
+        try:
+            from utils.dashboard_events import local_code_name_map
+
+            name_map = local_code_name_map()
+        except Exception:
+            name_map = {}
+        for raw in items if isinstance(items, list) else []:
+            if not isinstance(raw, dict):
+                continue
+            try:
+                qty = int(raw.get("qty") or 0)
+            except (TypeError, ValueError):
+                qty = 0
+            status = str(raw.get("status") or "")
+            if qty <= 0 or status in ("sold", "closed"):
+                continue
+            code = str(raw.get("stk_cd") or "").strip()
+            holdings.append(
+                {
+                    "code": code,
+                    "name": _resolve_display_name(code, raw.get("stk_nm"), name_map),
+                    "qty": qty,
+                }
+            )
+        failures = attach_followups(failures, fills=fills, holdings=holdings, attempts=sell_rows)
         hold_review["failures"] = failures
         hold_review["sell_failed"] = len(failures)
+        hold_review["follow_cleared"] = sum(1 for row in failures if row.get("follow_status") == "cleared")
+        hold_review["follow_partial"] = sum(1 for row in failures if row.get("follow_status") == "partial")
+        hold_review["follow_held"] = sum(1 for row in failures if row.get("follow_status") == "still_held")
     except Exception as exc:
         warnings.append(f"trade_review:hold:{type(exc).__name__}")
     if int(hold_review.get("overdue") or 0) > 0:
@@ -2234,14 +2271,14 @@ def load_trade_review(*, days: int = 7) -> dict:
     if int(hold_review.get("sell_failed") or 0) > 0:
         lessons.insert(
             0,
-            f"보유기간 매도 실패 {hold_review.get('sell_failed')}건 — 종목별 증권사 거절 사유를 보유기간 점검에서 확인하세요.",
+            f"보유기간 매도 실패 {hold_review.get('sell_failed')}건 — 실패 뒤 전량 매도 {hold_review.get('follow_cleared') or 0} · 일부 매도 {hold_review.get('follow_partial') or 0} · 아직 보유 {hold_review.get('follow_held') or 0}. 종목 카드에서 이후 체결을 확인하세요.",
         )
     if not lessons:
         lessons.append("아직 복기할 청산·추격 기록이 적습니다. 기간을 늘리거나 sync 후 다시 보세요.")
 
     guide = (
         "매매복기는 ‘끝난 매매의 손익’과 ‘추격·재주문·유예가 잘 됐는지’를 보는 화면입니다. "
-        "보유기간 점검에서는 단타(단기)·역매공파·스윙 기준에 맞춰 팔렸는지, 매도가 실패했으면 그 사유를 봅니다. "
+        "보유기간 점검에서는 단타(단기)·역매공파·스윙 기준에 맞춰 팔렸는지, 매도가 실패했으면 그 사유와 이후 처리 내역을 봅니다. "
         "수익이면 같은 패턴을 유지하고, 손실·가드취소면 아래 다음 행동 안내를 따라 조정하세요."
     )
 

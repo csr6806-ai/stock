@@ -143,10 +143,187 @@ def public_failure_rows(
                 "fail_explain": str(row.get("fail_explain") or explain),
                 "next_action": str(row.get("next_action") or next_action),
                 "kind": "sell_fail",
+                "_code": str(row.get("code") or ""),
             }
         )
     out.sort(key=lambda item: str(item.get("at") or ""), reverse=True)
     return out
+
+
+_FOLLOW_LABEL = {
+    "cleared": "이후 전량 매도",
+    "partial": "이후 일부 매도",
+    "still_held": "아직 보유",
+    "unknown": "이후 기록 없음",
+}
+
+
+def _event_time(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        stamp = value
+    else:
+        text = str(value or "").replace("T", " ")[:19]
+        try:
+            stamp = datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return None
+    if stamp.tzinfo is None:
+        return stamp.replace(tzinfo=_KST)
+    return stamp.astimezone(_KST)
+
+
+def _same_stock(name: str, code: str, other_name: str, other_code: str) -> bool:
+    if code and other_code:
+        return code == other_code
+    return bool(name) and name == other_name
+
+
+def attach_followups(
+    failures: list[dict[str, Any]],
+    *,
+    fills: list[dict[str, Any]],
+    holdings: list[dict[str, Any]],
+    attempts: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """실패 이후 같은 종목이 어떻게 처리됐는지 붙인다. 종목코드는 결과에 남기지 않는다."""
+    ordered = sorted(failures, key=lambda row: str(row.get("at") or ""))
+    for index, row in enumerate(ordered):
+        failed_at = _event_time(row.get("at"))
+        name = str(row.get("name") or "")
+        code = str(row.pop("_code", "") or "")
+        next_buy = None
+        later_fills: list[dict[str, Any]] = []
+        near_fills: list[dict[str, Any]] = []
+        near_start = failed_at - timedelta(seconds=180) if failed_at is not None else None
+        if failed_at is not None:
+            for fill in fills:
+                if not _same_stock(name, code, str(fill.get("name") or ""), str(fill.get("code") or "")):
+                    continue
+                when = _event_time(fill.get("time"))
+                if when is None or when < failed_at:
+                    continue
+                side = str(fill.get("side") or "")
+                if side == "매수" and (next_buy is None or when < next_buy):
+                    next_buy = when
+            for fill in fills:
+                if str(fill.get("side") or "") != "매도":
+                    continue
+                if not _same_stock(name, code, str(fill.get("name") or ""), str(fill.get("code") or "")):
+                    continue
+                when = _event_time(fill.get("time"))
+                if when is None:
+                    continue
+                if next_buy is not None and when >= next_buy:
+                    continue
+                if when >= failed_at:
+                    later_fills.append(fill)
+                elif near_start is not None and when >= near_start:
+                    near_fills.append(fill)
+        later_fills.sort(key=lambda fill: _event_time(fill.get("time")) or datetime.min.replace(tzinfo=_KST))
+        near_fills.sort(key=lambda fill: _event_time(fill.get("time")) or datetime.min.replace(tzinfo=_KST))
+        sold = 0
+        near_sold = 0
+        events = []
+        near_events = []
+        for fill, bucket, counter_name in (
+            *((fill, events, "sold") for fill in later_fills),
+            *((fill, near_events, "near") for fill in near_fills),
+        ):
+            try:
+                qty = int(fill.get("qty") or 0)
+            except (TypeError, ValueError):
+                qty = 0
+            try:
+                price = int(fill.get("price") or 0)
+            except (TypeError, ValueError):
+                price = 0
+            if counter_name == "sold":
+                sold += max(0, qty)
+            else:
+                near_sold += max(0, qty)
+            when = _event_time(fill.get("time"))
+            bucket.append(
+                {
+                    "at": when.strftime("%Y-%m-%d %H:%M:%S") if when else "",
+                    "qty": qty,
+                    "price": price,
+                    "strategy": str(fill.get("strategy_label") or fill.get("strategy") or ""),
+                }
+            )
+        held = 0
+        for item in holdings:
+            if _same_stock(name, code, str(item.get("name") or ""), str(item.get("code") or "")):
+                try:
+                    held += int(item.get("qty") or 0)
+                except (TypeError, ValueError):
+                    pass
+        retries = []
+        for attempt in attempts or []:
+            if not _same_stock(name, code, str(attempt.get("name") or ""), str(attempt.get("code") or "")):
+                continue
+            when = _event_time(attempt.get("at"))
+            if failed_at is None or when is None or when <= failed_at:
+                continue
+            retries.append(
+                {
+                    "at": when.strftime("%Y-%m-%d %H:%M:%S"),
+                    "ok": bool(attempt.get("ok")),
+                    "phase_label": _PHASE_LABEL.get(str(attempt.get("phase") or ""), "보유기간 매도"),
+                    "fail_message": "" if attempt.get("ok") else str(attempt.get("fail_message") or ""),
+                }
+            )
+        try:
+            need = int(row.get("qty") or 0)
+        except (TypeError, ValueError):
+            need = 0
+        handled = sold + near_sold
+        covered = handled > 0 and (need <= 0 or handled >= need)
+        rebought = next_buy is not None
+        if covered and (held <= 0 or rebought):
+            outcome = "cleared"
+            if near_sold and sold:
+                summary = f"실패 직전 {near_sold}주, 실패 뒤 {sold}주가 매도되어 잔량이 없습니다."
+            elif near_sold and not sold:
+                summary = f"실패 기록 직전 {near_sold}주가 이미 매도되어, 실패 이후 잔량이 없었습니다."
+            else:
+                summary = f"실패 뒤 {sold}주가 매도되어 잔량이 없습니다."
+            if rebought and held > 0:
+                summary += " 이후 다시 매수한 보유가 있습니다."
+                action = "당시 실패 건은 매도로 정리됐습니다. 지금 보유는 그 뒤 매수분인지 확인하세요."
+            else:
+                action = "추가 매도는 필요 없습니다. 아래 체결이 실패 전후 처리 내역입니다."
+        elif handled > 0 and held > 0:
+            outcome = "partial"
+            summary = f"실패 전후 {handled}주가 매도됐고, 아직 {held}주가 남아 있습니다."
+            action = "남은 수량과 미체결 매도 주문을 확인하세요."
+        elif handled > 0:
+            outcome = "partial" if need and handled < need else "cleared"
+            summary = f"실패 전후 {handled}주 매도 체결이 있습니다. 현재 보유 기록은 없습니다."
+            action = "잔량이 없는지 보유 목록에서 한 번 더 확인하세요."
+        elif held > 0:
+            outcome = "still_held"
+            summary = f"실패 뒤 매도 체결이 없고, 아직 {held}주를 보유 중입니다."
+            action = "미체결 매도 주문과 팔 수 있는 수량을 확인하세요."
+        else:
+            outcome = "unknown"
+            summary = "실패 뒤 매도 체결과 현재 보유 기록을 찾지 못했습니다."
+            action = "보유 목록과 체결 기록을 확인하세요."
+        if events:
+            summary += f" 실패 이후 마지막 체결 {events[-1]['at']}."
+        elif near_events:
+            summary += f" 실패 직전 마지막 체결 {near_events[-1]['at']}."
+        row["follow_status"] = outcome
+        row["follow_label"] = _FOLLOW_LABEL[outcome]
+        row["follow_summary"] = summary
+        row["follow_sold_qty"] = sold
+        row["follow_near_qty"] = near_sold
+        row["follow_held_qty"] = held
+        row["follow_events"] = events[:12]
+        row["follow_near_events"] = near_events[:12]
+        row["follow_retries"] = retries[:6]
+        row["next_action"] = action
+        row.pop("_code", None)
+    return failures
 
 
 def _row_date(at: str):
