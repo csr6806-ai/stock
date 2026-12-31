@@ -60,7 +60,7 @@ export function ControlTowerPanel({
   }
 
   return (
-    <section className="card" id="dash-panel-control" role="tabpanel">
+    <section className="card" id="control-tower-panel">
       <h2>제어</h2>
       {warning ? <p className="muted">{warning}</p> : null}
       <div className="control-actions">
