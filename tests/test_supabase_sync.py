@@ -289,6 +289,38 @@ class SupabaseSyncLeanTest(unittest.TestCase):
             ss._reset_runtime_for_tests()
         self.assertGreaterEqual(len(calls), 1)
 
+    def test_overview_snapshot_keeps_screen_fields_only(self) -> None:
+        from utils import supabase_sync as ss
+
+        slim = ss._lean_overview(
+            {
+                "bot": {"active": "active", "uptime_sec": 12, "detail": "ok"},
+                "dashboard_service": {"active": "active"},
+                "memory": {
+                    "mem_available_mb": 100,
+                    "mem_total_mb": 200,
+                    "swap_total_mb": 10,
+                },
+                "active_stop_count": 2,
+                "gap_waiting": 1,
+                "last_heartbeat": "2026-12-31T12:00:00+09:00",
+                "buys_today": 1,
+                "sells_today": 2,
+                "guard_blocks_today": 3,
+                "latest_briefing": "브리핑",
+                "warning_labels": ["경고"],
+                "as_of": "2026-12-31T12:00:00+09:00",
+                "data_warning": "",
+            }
+        )
+        self.assertEqual(slim["bot"], {"active": "active"})
+        self.assertEqual(slim["memory"], {"mem_available_mb": 100, "mem_total_mb": 200})
+        self.assertEqual(slim["latest_briefing"], "브리핑")
+        self.assertNotIn("dashboard_service", slim)
+        self.assertNotIn("gap_waiting", slim)
+        self.assertNotIn("last_heartbeat", slim)
+        self.assertNotIn("warning_labels", slim)
+
     def test_positions_snapshot_keeps_table_fields_only(self) -> None:
         from utils import supabase_sync as ss
 

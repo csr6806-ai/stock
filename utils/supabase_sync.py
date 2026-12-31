@@ -679,6 +679,26 @@ _ANALYTICS_KEEP = (
 )
 
 
+def _lean_overview(payload: dict) -> dict:
+    """웹 개요 화면이 그리는 필드만 스냅샷에 남긴다."""
+    bot = payload.get("bot") if isinstance(payload.get("bot"), dict) else {}
+    memory = payload.get("memory") if isinstance(payload.get("memory"), dict) else {}
+    return {
+        "bot": {"active": bot.get("active") or "unknown"},
+        "memory": {
+            "mem_available_mb": memory.get("mem_available_mb"),
+            "mem_total_mb": memory.get("mem_total_mb"),
+        },
+        "active_stop_count": payload.get("active_stop_count", 0),
+        "buys_today": payload.get("buys_today", 0),
+        "sells_today": payload.get("sells_today", 0),
+        "guard_blocks_today": payload.get("guard_blocks_today", 0),
+        "latest_briefing": str(payload.get("latest_briefing") or ""),
+        "as_of": payload.get("as_of") or "",
+        "data_warning": str(payload.get("data_warning") or ""),
+    }
+
+
 _POSITION_KEEP = ("name", "pnl_pct", "stage", "status")
 
 
@@ -888,7 +908,7 @@ def push_all(*, events_limit: int = 200, batch_size: int | None = None, force: b
     timeout = float(cfg.get("snapshot_timeout_sec") or 15.0)
     size = int(batch_size or cfg.get("bulk_batch_size") or 50)
     with _client(timeout) as client:
-        overview = loader.load_overview()
+        overview = _lean_overview(loader.load_overview())
         _safe_upsert(out, "overview", overview, client, force=force)
 
         positions = _lean_positions(loader.load_positions())
