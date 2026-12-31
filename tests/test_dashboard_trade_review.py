@@ -574,7 +574,7 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         payload = review_calls[0][1]
         self.assertEqual(payload.get("default_window"), "7")
         self.assertIn("windows", payload)
-        self.assertEqual(set(payload["windows"].keys()), {"1", "3", "7", "30", "60"})
+        self.assertEqual(set(payload["windows"].keys()), {"1", "3", "7"})
         self.assertEqual(payload["windows"]["1"]["days"], 1)
         self.assertEqual(payload["windows"]["3"]["buy"]["total"], 3)
         self.assertNotIn("days", payload)
