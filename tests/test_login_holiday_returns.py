@@ -217,6 +217,45 @@ class QuoteSaveTest(unittest.TestCase):
         self.assertEqual(quotes["005930"]["pl_rt"], 2.0)
         self.assertEqual(quotes["005930"]["cur_prc"], 71400)
 
+    def test_concurrent_saves_keep_readable_quotes(self) -> None:
+        import threading
+
+        from utils.account_quotes import load_account_quotes, save_account_quotes
+
+        payload = {
+            "stk_acnt_evlt_prst": [
+                {
+                    "stk_cd": "005930",
+                    "stk_nm": "삼성전자",
+                    "rmnd_qty": "2",
+                    "avg_prc": "70000",
+                    "cur_prc": "71400",
+                    "pl_rt": "2.00",
+                }
+            ]
+        }
+        errors: list[BaseException] = []
+
+        def _save(path: Path) -> None:
+            try:
+                for _ in range(20):
+                    save_account_quotes(payload, path=path)
+            except BaseException as exc:  # noqa: BLE001 - 동시 저장 실패를 테스트에 남긴다
+                errors.append(exc)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "account_quotes.json"
+            workers = [threading.Thread(target=_save, args=(path,)) for _ in range(4)]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join()
+            quotes = load_account_quotes(path)
+            leftovers = list(Path(tmp).glob("*.tmp"))
+        self.assertEqual(errors, [])
+        self.assertEqual(quotes["005930"]["cur_prc"], 71400)
+        self.assertEqual(leftovers, [])
+
 
 if __name__ == "__main__":
     unittest.main()
