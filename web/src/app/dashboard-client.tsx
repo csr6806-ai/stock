@@ -286,14 +286,30 @@ export function DashboardClient() {
       const analyticsUrl = `/api/analytics?days=${analyticsDays}`;
       const reviewUrl = `/api/review?days=${reviewDays}`;
       const eventsUrl = `/api/events?limit=80&category=${encodeURIComponent(category)}&q=${encodeURIComponent(qDebounced)}`;
+      const pulseUrl = `/api/pulse?category=${encodeURIComponent(category)}&q=${encodeURIComponent(qDebounced)}`;
+      const pulseRes = await pull(pulseUrl);
+      if (pulseRes.status === 401) {
+        router.replace("/login");
+        return;
+      }
+      const pulseTag = pulseRes.headers.get("ETag");
+      if (pulseTag) etagRef.current[pulseUrl] = pulseTag;
+      if (pulseRes.status === 304 && eventsBootstrapped) {
+        setError("");
+        setLastFetchMs(Date.now());
+        return;
+      }
+      const pulse = pulseRes.ok ? ((await pulseRes.json()) as Record<string, string>) : {};
+      const unchanged = (key: string, url: string) =>
+        Boolean(eventsBootstrapped && pulse[key] && etagRef.current[url] === `"${pulse[key]}"`);
       const [oRes, pRes, eRes, aRes, rRes] = await Promise.all([
-        pull(overviewUrl),
-        pull(positionsUrl),
-        pull(eventsUrl),
-        pull(analyticsUrl),
-        pull(reviewUrl),
+        unchanged("overview", overviewUrl) ? Promise.resolve(null) : pull(overviewUrl),
+        unchanged("positions", positionsUrl) ? Promise.resolve(null) : pull(positionsUrl),
+        unchanged("events", eventsUrl) ? Promise.resolve(null) : pull(eventsUrl),
+        unchanged("analytics", analyticsUrl) ? Promise.resolve(null) : pull(analyticsUrl),
+        unchanged("review", reviewUrl) ? Promise.resolve(null) : pull(reviewUrl),
       ]);
-      if ([oRes, pRes, eRes, aRes, rRes].some((r) => r.status === 401)) {
+      if ([oRes, pRes, eRes, aRes, rRes].some((r) => r?.status === 401)) {
         router.replace("/login");
         return;
       }
@@ -301,19 +317,19 @@ export function DashboardClient() {
         const tag = res.headers.get("ETag");
         if (tag) etagRef.current[url] = tag;
       };
-      remember(overviewUrl, oRes);
-      remember(positionsUrl, pRes);
-      remember(eventsUrl, eRes);
-      remember(analyticsUrl, aRes);
-      remember(reviewUrl, rRes);
-      if (oRes.status !== 304) setOverview((await oRes.json()) as Overview);
-      if (pRes.status !== 304) {
+      if (oRes) remember(overviewUrl, oRes);
+      if (pRes) remember(positionsUrl, pRes);
+      if (eRes) remember(eventsUrl, eRes);
+      if (aRes) remember(analyticsUrl, aRes);
+      if (rRes) remember(reviewUrl, rRes);
+      if (oRes && oRes.status !== 304) setOverview((await oRes.json()) as Overview);
+      if (pRes && pRes.status !== 304) {
         const p = (await pRes.json()) as { positions?: Position[]; data_warning?: string };
         setPositions(Array.isArray(p.positions) ? p.positions : []);
         setPosWarn(p.data_warning || "");
       }
       let nextEvents: EventRow[] | null = null;
-      if (eRes.status !== 304) {
+      if (eRes && eRes.status !== 304) {
         const e = (await eRes.json()) as { events?: EventRow[]; data_warning?: string };
         nextEvents = Array.isArray(e.events) ? e.events : [];
         setEventsWarn(e.data_warning && e.data_warning !== "empty" ? e.data_warning : "");
@@ -335,8 +351,8 @@ export function DashboardClient() {
         }
         setEvents(nextEvents);
       }
-      if (aRes.status !== 304) setAnalytics((await aRes.json()) as Analytics);
-      if (rRes.status !== 304) setReview((await rRes.json()) as Review);
+      if (aRes && aRes.status !== 304) setAnalytics((await aRes.json()) as Analytics);
+      if (rRes && rRes.status !== 304) setReview((await rRes.json()) as Review);
       setError("");
       setEventsBootstrapped(true);
       setLastFetchMs(Date.now());
