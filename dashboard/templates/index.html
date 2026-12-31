@@ -1341,7 +1341,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         const mm=[t.mfe_pct!=null?`최대수익 ${Number(t.mfe_pct)>=0?'+':''}${Number(t.mfe_pct).toFixed(2)}%`:'',t.mae_pct!=null?`최대손실 ${Number(t.mae_pct)>=0?'+':''}${Number(t.mae_pct).toFixed(2)}%`:''].filter(Boolean).join(' · ');
         const px=[t.entry_price!=null?`진입가 ${Number(t.entry_price).toLocaleString('ko-KR')}`:'',t.exit_price!=null?`청산가 ${Number(t.exit_price).toLocaleString('ko-KR')}`:'',t.pnl_won!=null?`손익 ${Number(t.pnl_won).toLocaleString('ko-KR')}원`:''].filter(Boolean).join(' · ');
         card.innerHTML=`<summary class="cursor-pointer flex justify-between gap-2 list-none"><strong>${escapeHtml(t.name||'-')}</strong><span class="status-chip ${tone} tabular">${escapeHtml(pnlTxt)}</span></summary>
-          <div class="text-xs text-slate-500 tabular mt-1">${escapeHtml(t.entry_at||'-')} → ${escapeHtml(t.exit_at||'-')} · 보유 ${escapeHtml(String(t.hold_days??'-'))}일${t.hold_bdays!=null?` · 영업일 ${escapeHtml(String(t.hold_bdays))}`:''}</div>
+          <div class="text-xs text-slate-500 tabular mt-1">${escapeHtml(t.entry_at||'-')} → ${escapeHtml(t.exit_at||'-')} · 보유 ${escapeHtml(String(t.hold_days??'-'))}일${t.hold_bdays!=null?` · 영업일 ${escapeHtml(String(t.hold_bdays))}`:''}${t.qty?` · 수량 ${escapeHtml(String(t.qty))}주`:''}</div>
           ${t.hold_verdict_label?`<div class="text-xs mt-1 ${t.hold_verdict==='overdue'||t.hold_verdict==='open_overdue'?'text-rose-600 dark:text-rose-300':(t.hold_verdict==='unknown'?'text-slate-500':'text-teal-700 dark:text-teal-300')}">보유기간: ${escapeHtml(t.hold_strategy||'미지정')} · ${escapeHtml(t.hold_verdict_label)}${t.hold_rule?` · ${escapeHtml(t.hold_rule)}`:''}</div>`:''}
           <div class="text-xs text-slate-600 dark:text-slate-300 mt-1"><span class="font-medium">${escapeHtml(t.exit_category||'청산')}</span></div>
           <pre class="mono-feed mt-1 text-slate-700 dark:text-slate-200">${escapeHtml(reasonFull)}</pre>
@@ -1829,7 +1829,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
             const px=[t.entry_price!=null?`진입 ${Number(t.entry_price).toLocaleString('ko-KR')}`:'',t.exit_price!=null?`청산 ${Number(t.exit_price).toLocaleString('ko-KR')}`:'',t.pnl_won!=null?`${Number(t.pnl_won).toLocaleString('ko-KR')}원`:''].filter(Boolean).join(' · ');
             return `<details class="rounded-lg border border-slate-200 dark:border-slate-800 p-2">
               <summary class="cursor-pointer flex justify-between gap-2 list-none"><strong>${escapeHtml(t.name||'-')}</strong><span class="tabular ${tone}">${escapeHtml(pnlTxt)}</span></summary>
-              <div class="text-xs text-slate-500 tabular mt-1">${escapeHtml(t.entry_at||'-')} → ${escapeHtml(t.exit_at||'-')} · 보유 ${escapeHtml(String(t.hold_days??'-'))}일${t.hold_bdays!=null?` · 영업일 ${escapeHtml(String(t.hold_bdays))}`:''}</div>
+              <div class="text-xs text-slate-500 tabular mt-1">${escapeHtml(t.entry_at||'-')} → ${escapeHtml(t.exit_at||'-')} · 보유 ${escapeHtml(String(t.hold_days??'-'))}일${t.hold_bdays!=null?` · 영업일 ${escapeHtml(String(t.hold_bdays))}`:''}${t.qty?` · 수량 ${escapeHtml(String(t.qty))}주`:''}</div>
               ${t.hold_verdict_label?`<div class="text-xs mt-1">보유기간: ${escapeHtml(t.hold_strategy||'미지정')} · ${escapeHtml(t.hold_verdict_label)}</div>`:''}
               <div class="text-xs font-medium mt-1">${escapeHtml(t.exit_category||'청산')}</div>
               <pre class="mono-feed mt-1">${escapeHtml(reasonFull)}</pre>
