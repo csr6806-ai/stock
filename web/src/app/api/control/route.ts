@@ -1,15 +1,41 @@
+import { createHash } from "crypto";
 import { NextResponse } from "next/server";
 import { isAdminAuthenticated } from "@/lib/admin-session";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { CONTROL_COLUMNS, isControlCommand } from "@/lib/control-tower";
 
-export async function GET() {
+function controlEtag(commands: unknown, warning: string): string {
+  const digest = createHash("sha256")
+    .update(JSON.stringify({ commands, warning }))
+    .digest("hex")
+    .slice(0, 16);
+  return `"${digest}"`;
+}
+
+function controlHeaders(etag: string): Headers {
+  const headers = new Headers({ "Cache-Control": "private, no-cache", ETag: etag });
+  return headers;
+}
+
+function controlNotModified(request: Request, etag: string): boolean {
+  const header = request.headers.get("if-none-match") || "";
+  return header
+    .split(",")
+    .map((part) => part.trim())
+    .some((part) => part === etag);
+}
+
+export async function GET(request: Request) {
   if (!(await isAdminAuthenticated())) {
     return NextResponse.json({ detail: "unauthorized" }, { status: 401 });
   }
   const sb = getSupabaseAdmin();
   if (!sb) {
-    return NextResponse.json({ commands: [], data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" });
+    const warning = "SUPABASE_SERVICE_ROLE_KEY 미설정";
+    const etag = controlEtag([], warning);
+    const headers = controlHeaders(etag);
+    if (controlNotModified(request, etag)) return new NextResponse(null, { status: 304, headers });
+    return NextResponse.json({ commands: [], data_warning: warning }, { headers });
   }
   const { data, error } = await sb
     .from("control_commands")
@@ -19,7 +45,11 @@ export async function GET() {
   if (error) {
     return NextResponse.json({ commands: [], data_warning: "control_commands 조회 실패" }, { status: 503 });
   }
-  return NextResponse.json({ commands: data || [] });
+  const commands = data || [];
+  const etag = controlEtag(commands, "");
+  const headers = controlHeaders(etag);
+  if (controlNotModified(request, etag)) return new NextResponse(null, { status: 304, headers });
+  return NextResponse.json({ commands }, { headers });
 }
 
 export async function POST(request: Request) {
