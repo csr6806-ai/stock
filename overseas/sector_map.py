@@ -15,6 +15,7 @@ from typing import Any, Callable
 _ROOT = Path(__file__).resolve().parent.parent
 _CORR_RANK = {"상": 3, "중": 2, "하": 1}
 _PROXY_TICKERS = (("ND", "QQQ"), ("NY", "SPY"))
+_MAPPING_CACHE: dict[str, tuple[tuple[int, int], dict[str, "SectorMatch"], dict[str, list["SectorMatch"]]]] = {}
 
 QuoteFn = Callable[[str, str, str], Any]
 DailyFn = Callable[..., Any]
@@ -130,6 +131,16 @@ def load_sector_mapping(path: str | Path | None = None) -> tuple[dict[str, Secto
     target = Path(path) if path else _ROOT / "config" / "data" / "us_kr_sector_mapping.xlsx"
     if not target.is_absolute():
         target = _ROOT / target
+    stamp: tuple[int, int] | None = None
+    try:
+        st = target.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        stamp = None
+    cached = _MAPPING_CACHE.get(str(target))
+    if stamp is not None and cached is not None and cached[0] == stamp:
+        by_sector, by_kr = cached[1], cached[2]
+        return dict(by_sector), {code: list(rows) for code, rows in by_kr.items()}
     wb = openpyxl.load_workbook(target, read_only=True, data_only=True)
     try:
         ws = wb["US_KR_Sector_Mapping"]
@@ -170,6 +181,8 @@ def load_sector_mapping(path: str | Path | None = None) -> tuple[dict[str, Secto
         by_sector[sector_code] = match
         for code in match.kr_codes:
             by_kr.setdefault(code, []).append(match)
+    if stamp is not None:
+        _MAPPING_CACHE[str(target)] = (stamp, by_sector, by_kr)
     return by_sector, by_kr
 
 
