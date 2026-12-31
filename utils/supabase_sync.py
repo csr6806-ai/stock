@@ -731,7 +731,45 @@ def _lean_review_window(window: dict) -> dict:
     return {k: v for k, v in window.items() if k not in _REVIEW_DROP_KEYS}
 
 
+_REVIEW_RECORD_KEEP = (
+    "at",
+    "date",
+    "name",
+    "status",
+    "status_label",
+    "detail",
+    "reason",
+    "reason_detail",
+    "next_action",
+    "priority",
+    "budget_blocked_krw",
+    "chase_pct",
+    "effective_rr",
+    "qty",
+    "steps",
+    "close_vs_plan_pct",
+    "blocked_notional",
+)
 _REVIEW_DETAIL_MAX = 400
+
+
+def _slim_review_records(window: dict) -> dict:
+    """복기 표와보내기가 쓰는 기록 필드만 남긴다."""
+    out = dict(window)
+    for side in ("buy", "sell", "deferred"):
+        block = out.get(side)
+        if not isinstance(block, dict):
+            continue
+        records = block.get("records")
+        if not isinstance(records, list):
+            continue
+        slim_block = dict(block)
+        slim_block["records"] = [
+            {key: row[key] for key in _REVIEW_RECORD_KEEP if key in row} if isinstance(row, dict) else row
+            for row in records
+        ]
+        out[side] = slim_block
+    return out
 
 
 def _clip_review_records(window: dict, limit: int = _REVIEW_DETAIL_MAX) -> dict:
@@ -783,7 +821,9 @@ def _review_snapshot(loader: Any) -> dict:
     windows: dict[str, Any] = {}
     for days in (1, 3, 7):
         windows[str(days)] = _clip_review_records(
-            _lean_review_window(_cap_review_window(loader.load_trade_review(days=days)))
+            _slim_review_records(
+                _lean_review_window(_cap_review_window(loader.load_trade_review(days=days)))
+            )
         )
     base = windows.get("7") or {}
     return {
