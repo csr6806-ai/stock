@@ -41,9 +41,39 @@ export type QuantLabPayload = {
   data_warning?: string;
 };
 
+const TAG_LABELS: Record<string, string> = {
+  EVENT_TAILWIND_BUY: "이벤트 순풍 매수",
+  US_LAG_CATCHUP: "미국 지연 추격",
+  KR_LEADER_DECOUPLING: "국내 주도주 이탈",
+  SUPER_RISK_ON: "강한 위험선호",
+  US_GAP_OVEREXTENDED: "미국 갭 과열",
+  PRE_EVENT: "이벤트 직전",
+  "PRE_EVENT_*": "이벤트 직전",
+  RISK_OFF: "위험회피",
+  NONE: "신호 없음",
+};
+
+const PARAM_LABELS: Record<string, string> = {
+  us_sector_weight_morning: "오전 미국 섹터 비중",
+  us_sector_weight_pick: "익일 미국 섹터 비중",
+  max_gap_excess_pct: "최대 갭 초과",
+  lag_bonus_pts: "지연 가점",
+  tailwind_bonus_high: "순풍 가점",
+};
+
 function fmt(value: number | null | undefined, digits = 2): string {
   if (value == null || Number.isNaN(Number(value))) return "-";
   return Number(value).toFixed(digits);
+}
+
+function tagLabel(tag: string | undefined): string {
+  if (!tag) return "-";
+  if (tag.startsWith("PRE_EVENT")) return TAG_LABELS.PRE_EVENT;
+  return TAG_LABELS[tag] || "기타 신호";
+}
+
+function paramLabel(key: string): string {
+  return PARAM_LABELS[key] || "기타 설정";
 }
 
 export function QuantLabPanel({
@@ -95,7 +125,7 @@ export function QuantLabPanel({
       {warning ? <p className="muted">{warning}</p> : null}
       {drift.length ? (
         <p className="warn">
-          드리프트 경고: {drift.map((row) => `${row.tag || "-"} EV ${fmt(row.ev_pct)}% · 승률 ${fmt(row.win_rate_pct)}%`).join(" / ")}
+          드리프트 경고: {drift.map((row) => `${tagLabel(row.tag)} EV ${fmt(row.ev_pct)}% · 승률 ${fmt(row.win_rate_pct)}%`).join(" / ")}
         </p>
       ) : (
         <p className="muted">드리프트 경고 없음</p>
@@ -158,7 +188,7 @@ export function QuantLabPanel({
             <strong>{row.candidate_id}</strong>
             <div className="muted">
               {Object.entries(row.params || {})
-                .map(([key, value]) => `${key} ${value}`)
+                .map(([key, value]) => `${paramLabel(key)} ${value}`)
                 .join(" · ") || "변경 키 없음"}
               {` · OOS EV ${fmt(row.baseline_oos_ev)} → ${fmt(row.candidate_oos_ev)}`}
             </div>
