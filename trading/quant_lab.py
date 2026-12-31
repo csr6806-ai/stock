@@ -12,7 +12,6 @@ CLI:
 
 from __future__ import annotations
 
-import csv
 import json
 import sys
 from datetime import datetime, timedelta
@@ -77,7 +76,6 @@ def lab_paths(root: Path | None = None) -> dict[str, Path]:
         "pick_history": base / "logs" / "nextday_pick" / "pick_history.jsonl",
         "morning_history": base / "logs" / "nextday_pick" / "morning_history.jsonl",
         "skip_audit": base / "logs" / "buy_skip_audit.jsonl",
-        "recm_log": base / "logs" / "recm" / "recm_log.csv",
     }
 
 
@@ -463,33 +461,6 @@ def ingest_records(root: Path | None = None, *, lookback_days: int = 60) -> list
             gap_excess_pct=_float(raw.get("gap_excess_pct") or raw.get("gap_pct")),
             skip_return_pct=skip_ret,
         ))
-
-    recm = paths["recm_log"]
-    if recm.is_file():
-        try:
-            with recm.open(encoding="utf-8-sig", newline="") as handle:
-                reader = csv.DictReader(handle)
-                for raw in reader:
-                    if not isinstance(raw, dict):
-                        continue
-                    ts = _parse_ts(raw.get("run_date"))
-                    if not keep(ts):
-                        continue
-                    ret = _float(raw.get("ret5"))
-                    mode = "morning" if "morning" in str(raw.get("mode") or "").lower() else "pick"
-                    rows.append(_record(
-                        ts=ts,
-                        code=_norm_code(raw.get("code")),
-                        return_pct=ret,
-                        signal_tag=_tag_from_text(str(raw.get("strategy") or "")),
-                        sector_code="",
-                        market_regime=_regime_from_text(str(raw.get("regime") or "")),
-                        pick_mode=mode,
-                        group=str(raw.get("run_id") or raw.get("run_date") or ""),
-                        kr_rank_score=_float(raw.get("total")),
-                    ))
-        except (OSError, csv.Error):
-            pass
 
     # 추천 로그에 수익률이 없고 체결만 있는 경우를 보완한다.
     # 익일 추천은 다음 거래일 체결을 쓰므로, 그 체결일을 이미 쓴 것으로 본다.
