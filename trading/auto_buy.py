@@ -2080,6 +2080,10 @@ async def cascade_orders(
 def run_auto_buy(
     host: str, budget: int, cond_seq: str, progress: Callable[[str], None] | None = None, *, news: bool = False
 ) -> AutoBuyResult:
+    from utils.control_worker import auto_buy_paused
+
+    if auto_buy_paused():
+        raise AutoBuyError("원격 제어로 자동매수 신규 진입이 일시정지되어 실행을 취소합니다.")
     cfg = get_auto_buy_settings()
     result = AutoBuyResult(budget, cond_seq, cfg["min_score"], news=news, panic_mode=cfg["panic_mode"])
 

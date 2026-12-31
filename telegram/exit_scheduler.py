@@ -107,6 +107,14 @@ def _run_auto_buy(hhmm: str) -> None:
     if not host or not is_trading_session():
         print(f"[exit_scheduler] {hhmm} 정기 auto buy 건너뜀 (로그인·장 시간·휴장)", flush=True)
         return "skipped"
+    try:
+        from utils.control_worker import auto_buy_paused
+
+        if auto_buy_paused():
+            print(f"[exit_scheduler] {hhmm} 정기 auto buy 건너뜀 (원격 일시정지)", flush=True)
+            return "skipped"
+    except Exception as exc:
+        print(f"[exit_scheduler] 원격 일시정지 확인 실패: {exc}", flush=True)
     _wait_until_entry_start(hhmm)
     if _stop_event.is_set():
         return "skipped"

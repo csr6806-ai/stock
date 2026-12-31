@@ -459,6 +459,56 @@ class SupabaseSyncLeanTest(unittest.TestCase):
         self.assertNotIn(secret, redacted)
         self.assertIn("***", redacted)
 
+    def test_us_sectors_and_signal_tags_hash_skip(self) -> None:
+        from utils import supabase_sync as ss
+
+        sectors = {
+            "as_of": "2026-12-31 09:30:00",
+            "count": 1,
+            "sectors": [{"sector_code": "IT_AI_GPU", "us_return_pct": 1.2}],
+            "data_warning": "",
+        }
+        tags = {
+            "as_of": "2026-12-31 09:30:00",
+            "days": 30,
+            "tags": [{"tag": "RISK_OFF", "type": "DEFENSE", "count": 0}],
+            "data_warning": "",
+        }
+        client = _FakeClient()
+        with mock.patch.dict(os.environ, self.env, clear=False), mock.patch.object(
+            ss, "is_configured", return_value=True
+        ), mock.patch.object(ss, "_client", return_value=client), mock.patch(
+            "dashboard.data_loader.load_overview", return_value={"data_warning": ""}
+        ), mock.patch(
+            "dashboard.data_loader.load_positions", return_value={"positions": [], "data_warning": ""}
+        ), mock.patch(
+            "dashboard.data_loader.load_analytics", return_value={"days": 30, "data_warning": ""}
+        ), mock.patch(
+            "dashboard.data_loader.load_trade_review",
+            return_value={"days": 7, "data_warning": "", "buy": {"records": []}},
+        ), mock.patch(
+            "dashboard.data_loader.load_external_accounts_analysis",
+            side_effect=RuntimeError("skip"),
+        ), mock.patch(
+            "utils.dashboard_events.load_dashboard_events", return_value=[]
+        ), mock.patch.object(
+            ss, "_trailing_snapshot", return_value=None
+        ), mock.patch(
+            "overseas.sector_map.heatmap_snapshot", return_value=sectors
+        ), mock.patch(
+            "trading.trade_review.signal_tag_metrics", return_value=tags
+        ):
+            first = ss.push_all(events_limit=5)
+            second = ss.push_all(events_limit=5)
+        self.assertEqual(first.get("us_sectors"), "ok")
+        self.assertEqual(first.get("signal_tags"), "ok")
+        self.assertEqual(second.get("us_sectors"), "skip: unchanged")
+        self.assertEqual(second.get("signal_tags"), "skip: unchanged")
+        keys = [((post.get("json") or {}).get("key")) for post in client.posts]
+        self.assertIn("us_sectors", keys)
+        self.assertIn("signal_tags", keys)
+
 
 if __name__ == "__main__":
     unittest.main()
+
