@@ -205,6 +205,34 @@ class SupabaseSyncLeanTest(unittest.TestCase):
         self.assertEqual(forced[0], 1)
         self.assertEqual(len(client.posts), 2)
 
+    def test_snapshot_loop_stays_off_when_unconfigured(self) -> None:
+        from utils import supabase_sync as ss
+
+        ss._reset_runtime_for_tests()
+        with mock.patch.object(ss, "is_configured", return_value=False):
+            self.assertFalse(ss.start_snapshot_sync_loop())
+        self.assertIsNone(ss._snapshot_thread)
+
+    def test_snapshot_loop_pushes_when_configured(self) -> None:
+        from utils import supabase_sync as ss
+
+        ss._reset_runtime_for_tests()
+        calls: list[int] = []
+
+        def fake_push(**_kwargs):
+            calls.append(1)
+            return {"overview": "skip: unchanged"}
+
+        with mock.patch.object(ss, "is_configured", return_value=True), mock.patch.object(
+            ss, "sync_settings", return_value={"enabled": True, "snapshot_push_interval_sec": 5}
+        ), mock.patch.object(ss, "push_all", side_effect=fake_push):
+            self.assertTrue(ss.start_snapshot_sync_loop())
+            deadline = __import__("time").time() + 2
+            while not calls and __import__("time").time() < deadline:
+                __import__("time").sleep(0.05)
+            ss._reset_runtime_for_tests()
+        self.assertGreaterEqual(len(calls), 1)
+
     def test_analytics_snapshot_drops_unused_detail(self) -> None:
         from utils import supabase_sync as ss
 

@@ -116,6 +116,13 @@ def listen_and_process() -> None:
 
     start_dev_autoreload()
 
+    try:
+        from utils.supabase_sync import start_snapshot_sync_loop
+
+        start_snapshot_sync_loop()
+    except Exception:
+        pass
+
     url = f"https://api.telegram.org/bot{telegram_token}/getUpdates"
     offset = get_initial_offset(telegram_token)
 

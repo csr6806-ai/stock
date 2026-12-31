@@ -50,7 +50,7 @@ npm run sync:vercel-env  # .env.local → Vercel env
 ```
 
 `main` 머지 후 **Vercel Production이 자동 배포**합니다. 웹 UI 변경은 텔레그램 `restart` / Oracle 봇 재기동이 필요 없습니다(봇·매매 프로세스와 별개).  
-헤더·로그인에 표시되는 UI 버전은 `web/src/lib/dashboard-version.ts` 의 `DASHBOARD_UI_VERSION`(현재 `v5.63`)이며, 운영 정본은 `utils/app_version.py` 와 맞춥니다. 형식은 `v5.63` 이고, 소스 배포마다 minor 를 올립니다.
+헤더·로그인에 표시되는 UI 버전은 `web/src/lib/dashboard-version.ts` 의 `DASHBOARD_UI_VERSION`(현재 `v5.64`)이며, 운영 정본은 `utils/app_version.py` 와 맞춥니다. 형식은 `v5.64` 이고, 소스 배포마다 minor 를 올립니다.
 
 Production URL 을 `NEXT_PUBLIC_SITE_URL` 에 넣고 다시 `sync:vercel-env` → Redeploy.
 
@@ -72,7 +72,7 @@ python -m utils.supabase_sync push --force
 - `push-events`: 이벤트만 배치 적재. `push-external`: 외부계좌·트레일링 복기만 업서트
 - 텔레그램 이벤트 기록 시 `record_dashboard_event` 가 설정돼 있으면 큐에만 넣고 즉시 반환한다. 백그라운드 워커가 배치로 전송한다.
 
-스케줄 예: 1~5분마다 `push` (cron / systemd timer).
+봇이 시작되고 Supabase 가 설정돼 있으면 기본 60초마다 `push` 한다. 해시가 같으면 업로드를 건너뛴다. 별도 cron 도 가능하다.
 
 ## 필요한 키 (사용자가 준비)
 
