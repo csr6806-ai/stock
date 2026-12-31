@@ -67,6 +67,7 @@ _RANK_DEFAULTS = {
     "us_lead_blend_weight": 0.30,
     "us_morning_ok_relax_pts": 3,
     "us_morning_ok_min_us_pct": 1.0,
+    "us_align_bonus_pts": 2.0,
 }
 _HISTORY_PATH = Path(__file__).resolve().parent.parent / "logs" / "nextday_pick" / "pick_history.jsonl"
 _HISTORY_LOCK = threading.Lock()
@@ -185,12 +186,17 @@ def _compute_rank_score(
     from overseas.sector_map import blend_rank_score
 
     penalty = float(us_meta.get("headwind_penalty") or 0.0) if us_meta.get("headwind") else 0.0
-    return blend_rank_score(
+    blended = blend_rank_score(
         kr_rank_score,
         float(us_meta.get("effective_us_score") or 50.0),
         weight,
         headwind_penalty=penalty,
     )
+    try:
+        bonus = max(0.0, float(us_meta.get("align_bonus") or 0.0))
+    except (TypeError, ValueError):
+        bonus = 0.0
+    return blended + bonus
 
 
 def _rank_key(
@@ -252,10 +258,11 @@ def _prepare_us_sector(host: str, cfg: dict, *, pick_mode: str, markets, bear: b
 
 
 def _us_meta_for(code: str, ctx, cfg: dict) -> dict:
-    from overseas.sector_map import apply_headwind, score_stock
+    from overseas.sector_map import align_bonus_pts, apply_headwind, score_stock
 
-    meta = score_stock(code, ctx)
-    return apply_headwind(meta, cfg, ctx.regime)
+    meta = apply_headwind(score_stock(code, ctx), cfg, ctx.regime)
+    meta["align_bonus"] = align_bonus_pts(meta, cfg)
+    return meta
 
 
 def _pick_filter_cfg() -> dict:
