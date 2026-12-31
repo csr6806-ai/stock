@@ -45,6 +45,7 @@ class MorningItem:
     gap_pct: float = 0.0
     gap_deferred: bool = False
     ok_min_score: int = POSITIVE_MIN
+    ok_relaxed: bool = False
     continuity_tag: str = ""
     hit_seqs: list[str] = field(default_factory=list)
     us_sector: dict = field(default_factory=dict)
@@ -58,9 +59,10 @@ class MorningItem:
         if self.score.downtrend:
             return "[WATCH]", "관망 (하방 주포 추세)"
         if total >= self.ok_min_score:
+            note = " · 미국 강세로 추천 기준 완화" if self.ok_relaxed else ""
             if self.gap_deferred:
-                return "[GAP]", f"갭 대기 (시초가 {self.gap_pct:+.2f}%)"
-            return "[OK]", "매수 추천"
+                return "[GAP]", f"갭 대기 (시초가 {self.gap_pct:+.2f}%){note}"
+            return "[OK]", f"매수 추천{note}"
         return "[WATCH]", "관망"
 
     @property
@@ -208,6 +210,46 @@ def _append_morning_history(result: MorningResult, *, path: Path | None = None, 
         print(f"[morning] 장전 이력 기록 실패: {exc}", flush=True)
 
 
+def morning_us_ok_relax_pts(
+    us_meta: dict | None,
+    cfg: dict | None,
+    *,
+    score_total: int,
+    ok_min: int,
+    downtrend: bool,
+) -> int:
+    """미국 섹터·대표주가 같이 받쳐 줄 때만 오전 추천 기준을 최대 N점 낮춘다."""
+    if downtrend or int(score_total) >= int(ok_min):
+        return 0
+    meta = us_meta or {}
+    cfg = cfg or {}
+    try:
+        relax = max(0, int(cfg.get("us_morning_ok_relax_pts", 3)))
+    except (TypeError, ValueError):
+        relax = 3
+    if relax <= 0 or int(score_total) < int(ok_min) - relax:
+        return 0
+    try:
+        min_us = float(cfg.get("us_morning_ok_min_us_pct", 1.0))
+    except (TypeError, ValueError):
+        min_us = 1.0
+    sector_raw = meta.get("sector_return_pct")
+    if sector_raw is None:
+        sector_raw = meta.get("us_return_pct")
+    lead_raw = meta.get("lead_return_pct")
+    if sector_raw is None or lead_raw is None:
+        return 0
+    try:
+        sector_ret = float(sector_raw)
+        lead_ret = float(lead_raw)
+    except (TypeError, ValueError):
+        return 0
+    corr = str(meta.get("corr_strength") or "").strip()
+    if sector_ret < min_us or lead_ret < 0 or corr not in {"상", "중"}:
+        return 0
+    return relax
+
+
 def gap_from_flow(data: FlowData) -> float:
     """장중 FlowData 가격 시계열로 시초·현재 갭 추정 (prices[0]=당일, [1]=전일 종가)."""
     if len(data.prices) < 2:
@@ -270,19 +312,30 @@ def run_morning(
         us_as_of=str(getattr(pick, "us_as_of", "") or ""),
         us_sector_by_code=dict(getattr(pick, "us_sector_by_code", None) or {}),
     )
-    raw = [
-        MorningItem(
-            d,
-            s,
-            gap_pct=gap_from_flow(d),
-            ok_min_score=ok_min,
-            hit_seqs=list((getattr(pick, "hit_seqs", None) or {}).get(d.stk_cd, [])),
-            us_sector=dict((getattr(pick, "us_sector_by_code", None) or {}).get(_norm_code(d.stk_cd)) or {}),
+    rank_cfg = _morning_cfg()
+    raw = []
+    for d, s in pick.ranked:
+        us_meta = dict((getattr(pick, "us_sector_by_code", None) or {}).get(_norm_code(d.stk_cd)) or {})
+        relax = morning_us_ok_relax_pts(
+            us_meta,
+            rank_cfg,
+            score_total=s.total,
+            ok_min=ok_min,
+            downtrend=bool(s.downtrend),
         )
-        for d, s in pick.ranked
-    ]
-    # [OK] 후보만 갭 분류 — 과열은 대기 큐 (약세장 시 ok_min 상향 반영)
-    ok_items = [i for i in raw if i.score.total >= ok_min and not i.score.downtrend]
+        raw.append(
+            MorningItem(
+                d,
+                s,
+                gap_pct=gap_from_flow(d),
+                ok_min_score=ok_min - relax,
+                ok_relaxed=relax > 0,
+                hit_seqs=list((getattr(pick, "hit_seqs", None) or {}).get(d.stk_cd, [])),
+                us_sector=us_meta,
+            )
+        )
+    # [OK] 후보만 갭 분류 — 과열은 대기 큐 (약세장 시 ok_min 상향·미국 강세 완화 반영)
+    ok_items = [i for i in raw if i.score.total >= i.ok_min_score and not i.score.downtrend]
     split = classify_by_gap(ok_items, gap_of=lambda i: i.gap_pct)
     kept_deferred = []
     for item, gap in split.deferred:
@@ -412,7 +465,7 @@ def morning_blocks(result: MorningResult) -> list[str]:
     )
     deferred_labels = [(i.data.label, g) for i, g in result.gap_deferred]
     gap_report = format_gap_filter_report(
-        total=len([i for i in result.items if i.score.total >= result.ok_min_score and not i.score.downtrend]),
+        total=len([i for i in result.items if i.score.total >= i.ok_min_score and not i.score.downtrend]),
         immediate_n=len(picks),
         deferred=deferred_labels,
         swaps=result.swap_lines or None,
@@ -429,6 +482,9 @@ def morning_blocks(result: MorningResult) -> list[str]:
             )
             for rank, i in enumerate(picks, 1)
         ]
+        for i in picks:
+            if i.ok_relaxed:
+                blocks.append(esc(f"> {i.data.label}: 미국 강세로 추천 기준을 낮췄습니다."))
     else:
         blocks.append(esc("> 지금 즉시 진입 추천 종목이 없습니다. (관망·갭 대기·제외)"))
 

@@ -141,7 +141,9 @@
     "us_sector_cache_ttl_sec": 1800,
     "us_sector_max_stale_hours": 12,
     "us_lead_blend_enabled": true,
-    "us_lead_blend_weight": 0.30
+    "us_lead_blend_weight": 0.30,
+    "us_morning_ok_relax_pts": 3,
+    "us_morning_ok_min_us_pct": 1.0
   },
   "us_open_bias": {
     "enabled": true,
