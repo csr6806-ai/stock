@@ -11,7 +11,7 @@ from datetime import datetime
 
 from kis.kis_account import inquire_balance_all
 from kis.kis_adapter import to_standard_portfolio
-from kis.kis_session import KisSessionError, is_logged_in
+from kis.kis_session import KisSessionError, get_mode, is_logged_in
 from trading.external_account import Holding, manager
 from utils.stock_blacklist import normalize_stk_cd
 
@@ -58,12 +58,35 @@ def assert_sync_account(account: str) -> str:
 
 def _mode_label() -> str:
     try:
-        from kis.kis_session import get_mode
-
         mode = get_mode() or ""
     except Exception:
         mode = ""
     return {"paper": "모의", "real": "실전"}.get(mode, mode or "?")
+
+
+def is_paper_mode() -> bool:
+    return get_mode() == "paper"
+
+
+def ledger_basis_note(account: str, json_count: int) -> str:
+    """계좌 분석이 등록 잔고만으로 진행됐을 때 리포트에 붙일 한 줄. 대조가 됐으면 빈 문자열.
+
+    실잔고 조회는 대조용일 뿐이므로 실패·0건이어도 분석을 막지 않는다.
+    """
+    head = f"> 기준: 등록 잔고 {json_count}종목"
+    if is_paper_mode():
+        return f"{head} (한투 모의 로그인 — 실잔고 대조 생략)"
+    try:
+        live = fetch_kis_holdings()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[kis-watch-real-anal] 실잔고 대조 생략: {exc}", flush=True)
+        return f"{head} (실잔고 조회 실패 — 대조 생략)"
+    if not live:
+        return f"{head} (로그인 계좌 실잔고 0건 — 계좌번호 확인 필요)"
+    diffs = diff_holdings(manager.holdings(account), live)
+    if diffs:
+        print(f"[kis-watch-real-anal] 드리프트 {len(diffs)}건 — 등록 잔고 기준으로 분석 계속", flush=True)
+    return ""
 
 
 def fetch_kis_holdings() -> list[Holding]:
@@ -153,7 +176,10 @@ def format_diff_report(
     if not applied:
         if only_del and (live_count == 0):
             lines.append("> 주의: 실잔고가 비어 있습니다. 모의 로그인·계좌 불일치 가능 — kis r 확인 후 apply")
-        lines.append("> 반영: kis watch real 한투 sync apply")
+        if is_paper_mode():
+            lines.append("> 모의 로그인 잔고입니다 — 실계좌와 무관하며 apply 할 수 없습니다")
+        else:
+            lines.append("> 반영: kis watch real 한투 sync apply")
     return "\n".join(lines)
 
 
@@ -166,8 +192,14 @@ def apply_sync(
     """실잔고로 JSON replace. (저장된 holdings, 적용 전 diff).
 
     live 가 비어 있고 JSON 에 종목이 있으면 실수 삭제를 막는다 (force=True 로만 허용).
+    모의 잔고는 실계좌와 무관하므로 force 여도 반영하지 않는다.
     """
     account = assert_sync_account(account)
+    if is_paper_mode():
+        raise KisSessionError(
+            f"[{account}] 모의 로그인 상태라 sync apply 를 막았습니다 — "
+            "모의 잔고가 등록된 실계좌 잔고를 덮어씁니다. kis login real 후 다시 실행하세요."
+        )
     live = live if live is not None else fetch_kis_holdings()
     before = manager.holdings(account)
     diffs = diff_holdings(before, live)

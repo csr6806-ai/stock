@@ -169,5 +169,147 @@ class AnalyzeResilienceTest(unittest.TestCase):
         self.assertEqual(seen["mfe"], 4.2)
 
 
+class PaperModeLedgerTest(unittest.TestCase):
+    """모의 로그인 잔고가 실계좌 등록 잔고 분석·저장에 끼어들지 않는다."""
+
+    ROWS = [Holding("005930", "삼성전자", 10, 70000.0)]
+
+    def test_apply_refused_in_paper_even_with_force(self) -> None:
+        from kis import kis_external_sync as sync
+        from kis.kis_session import KisSessionError
+
+        for live in ([], [Holding("000660", "하이닉스", 1, 1.0)]):
+            with mock.patch.object(sync, "get_mode", return_value="paper"), \
+                    mock.patch.object(manager, "find", return_value="한투"), \
+                    mock.patch.object(manager, "holdings", return_value=self.ROWS), \
+                    mock.patch.object(manager, "replace") as replace:
+                with self.assertRaises(KisSessionError):
+                    sync.apply_sync("한투", live=live, force=True)
+                replace.assert_not_called()
+
+    def test_basis_note(self) -> None:
+        from kis import kis_external_sync as sync
+
+        def note(mode, **fetch):
+            with mock.patch.object(sync, "get_mode", return_value=mode), \
+                    mock.patch.object(manager, "holdings", return_value=self.ROWS), \
+                    mock.patch.object(sync, "fetch_kis_holdings", **fetch) as f:
+                return sync.ledger_basis_note("한투", 1), f
+
+        text, fetch = note("paper", return_value=[])
+        self.assertIn("모의 로그인", text)
+        fetch.assert_not_called()
+        self.assertIn("실잔고 0건", note("real", return_value=[])[0])
+        self.assertIn("조회 실패", note("real", side_effect=RuntimeError("x"))[0])
+        self.assertEqual(note("real", return_value=self.ROWS)[0], "")
+
+    def _run_anal(self, mode: str) -> str:
+        from kis import kis_external_sync as sync
+        from telegram.commands import kis_watch_real_cmd as cmd
+
+        pf = ExternalPortfolio("한투", "한국투자증권", [PositionEval(self.ROWS[0], 71000, 1.0, "")])
+        sent: list[str] = []
+        with mock.patch.object(sync, "get_mode", return_value=mode), \
+                mock.patch.object(sync, "fetch_kis_holdings", return_value=[]), \
+                mock.patch.object(cmd, "is_logged_in", return_value=True), \
+                mock.patch.object(cmd.watch_real_cmd, "_account_or_err", return_value="한투"), \
+                mock.patch.object(manager, "holdings", return_value=self.ROWS), \
+                mock.patch.object(cmd, "calculate_external_portfolio_kis", return_value=pf), \
+                mock.patch.object(cmd, "analyze_external_account_kis"), \
+                mock.patch.object(cmd, "diagnose_account"), \
+                mock.patch("trading.watch_real_gemini.enrich_watch_real_anal"), \
+                mock.patch("trading.watch_real_hooks.after_anal"), \
+                mock.patch.object(cmd, "format_external_analysis_report", return_value="리포트 본문"), \
+                mock.patch.object(cmd, "start_locked", side_effect=lambda _n, job: job()), \
+                mock.patch.object(cmd, "send_message_get_id", return_value=1), \
+                mock.patch.object(cmd, "flush_outbound"), \
+                mock.patch.object(cmd, "edit_message", side_effect=lambda _i, t: sent.append(t)):
+            cmd.handle_kis_watch_real("anal 한투")
+        return sent[0]
+
+    def test_anal_continues_when_live_empty(self) -> None:
+        for mode, reason in (("paper", "모의 로그인"), ("real", "실잔고 0건")):
+            text = self._run_anal(mode)
+            self.assertTrue(text.startswith("리포트 본문"))
+            self.assertIn(reason, text)
+            self.assertNotIn("중단", text)
+
+    def test_relabel_not_doubled(self) -> None:
+        from telegram.commands.kis_watch_real_cmd import _relabel
+
+        self.assertEqual(
+            _relabel("watch real anal 한투 / kis watch real 한투 sync"),
+            "kis watch real anal 한투 / kis watch real 한투 sync",
+        )
+
+
+class DailyFramePagingTest(unittest.TestCase):
+    """기간별시세 1회 100건 제한 — MA120 채점에 필요한 일봉을 나눠 받는다."""
+
+    @staticmethod
+    def _api(listed_days: int):
+        import pandas as pd
+        from datetime import date
+
+        days = [d.date() for d in pd.bdate_range(end=date.today(), periods=listed_days)]
+
+        def fake(code, *, start, end, **_):
+            hit = [d for d in days if start <= d <= end][-100:]
+            return {
+                "output2": [
+                    {
+                        "stck_bsop_date": f"{d:%Y%m%d}",
+                        "stck_clpr": str(10000 + d.toordinal() % 97 * 10),
+                        "stck_oprc": "10000",
+                        "stck_hgpr": "11500",
+                        "stck_lwpr": "9500",
+                        "acml_vol": "1000000",
+                        "acml_tr_pbmn": "50000000000",
+                    }
+                    for d in reversed(hit)
+                ]
+            }
+
+        return fake
+
+    def test_collects_130_unique_sorted_days_and_scores(self) -> None:
+        from kis import kis_chart_data
+        from kis.kis_stock_score import evaluate_stock_kis
+
+        with mock.patch.object(kis_chart_data, "inquire_daily_chart", side_effect=self._api(400)) as api:
+            df = kis_chart_data.load_daily_frame_kis("005930")
+            self.assertEqual(api.call_count, 2)
+            self.assertEqual(len(df), 130)
+            self.assertTrue(df["date"].is_unique and df["date"].is_monotonic_increasing)
+            result = evaluate_stock_kis("005930", "삼성전자")
+        self.assertTrue(result.scored, result.error)
+        self.assertGreater(result.metrics.get("ma120", 0), 0)
+
+    def test_short_history_reports_reason(self) -> None:
+        from kis import kis_chart_data
+        from kis.kis_stock_score import evaluate_stock_kis
+
+        with mock.patch.object(kis_chart_data, "inquire_daily_chart", side_effect=self._api(70)):
+            result = evaluate_stock_kis("005930", "신규상장")
+        self.assertFalse(result.scored)
+        self.assertIn("일봉 70일", result.error)
+
+    def test_second_page_failure_keeps_first(self) -> None:
+        from kis import kis_chart_data
+
+        api = self._api(400)
+        calls = []
+
+        def flaky(code, **kw):
+            calls.append(kw)
+            if len(calls) > 1:
+                raise RuntimeError("초당 제한")
+            return api(code, **kw)
+
+        with mock.patch.object(kis_chart_data, "inquire_daily_chart", side_effect=flaky):
+            df = kis_chart_data.load_daily_frame_kis("005930")
+        self.assertGreaterEqual(len(df), 61)
+
+
 if __name__ == "__main__":
     unittest.main()

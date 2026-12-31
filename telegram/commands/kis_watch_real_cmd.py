@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from collections.abc import Callable
 
@@ -31,11 +32,8 @@ def _kis_usage_tail() -> str:
 def _relabel(text: str) -> str:
     if not text:
         return text
-    return (
-        text.replace("watch real anal", "kis watch real anal")
-        .replace("watch real", "kis watch real")
-        .replace("키움 현재가", "한투 API 시세")
-    )
+    text = re.sub(r"(?<!kis )watch real", "kis watch real", text)
+    return text.replace("키움 현재가", "한투 API 시세")
 
 
 def handle_kis_watch_real(rest: str) -> str:
@@ -177,27 +175,11 @@ def _analyze(account_query: str) -> str:
         from trading.watch_real_gemini import enrich_watch_real_anal
         from trading.watch_real_hooks import after_anal
 
-        # 한투: 실잔고 비어 있는데 JSON 만 남은 경우 분석을 막고 sync 안내
+        basis_note = ""
         if account.replace(" ", "") == "한투":
-            try:
-                from kis.kis_external_sync import diff_holdings, fetch_kis_holdings
+            from kis.kis_external_sync import ledger_basis_note
 
-                live = fetch_kis_holdings()
-                before = manager.holdings(account)
-                if before and not live:
-                    return (
-                        f"[오류] [{account}] 계좌 분석 중단 — 한투 실잔고 0건 · JSON {len(before)}종목\n"
-                        "> kis login real / kis r 로 잔고 확인 후\n"
-                        "> kis watch real 한투 sync 또는 sync apply 로 JSON 을 맞춘 뒤 다시 anal"
-                    )
-                diffs = diff_holdings(before, live)
-                if len(diffs) >= max(3, len(before) // 2):
-                    print(
-                        f"[kis-watch-real-anal] 드리프트 {len(diffs)}건 — JSON 기준으로 분석 계속",
-                        flush=True,
-                    )
-            except Exception as exc:  # noqa: BLE001
-                print(f"[kis-watch-real-anal] sync preflight 생략: {exc}", flush=True)
+            basis_note = ledger_basis_note(account, count)
 
         pf = calculate_external_portfolio_kis(account)
         if not pf.evaluated:
@@ -211,7 +193,7 @@ def _analyze(account_query: str) -> str:
         enrich_watch_real_anal(analysis, progress=_progress)
         report = format_external_analysis_report(analysis)
         after_anal(analysis)
-        return report
+        return f"{report}\n{basis_note}" if basis_note else report
 
     job = _placeholder_job(
         account,
