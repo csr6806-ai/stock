@@ -799,6 +799,50 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertIn("삼성전자".encode("utf-8"), blob)
 
 
+class AnalyticsHolidayPnlTest(unittest.TestCase):
+    def test_daily_pnl_skips_christmas_exit(self) -> None:
+        from datetime import datetime
+
+        from dashboard import data_loader as loader
+
+        class _Trip:
+            def __init__(self, exit_time, pnl):
+                self.exit_time = exit_time
+                self.pnl = pnl
+                self.exit_category = "자동 청산"
+                self.exit_reason = "청산"
+                self.qty = 1
+                self.entry_price = 1000
+                self.exit_price = 1000
+                self.name = "점검"
+                self.code = ""
+                self.entry_time = exit_time
+                self.entry_reason = ""
+                self.entry_strategy = ""
+                self.exit_strategy = ""
+                self.pnl_pct = 0
+                self.hold_days = 0
+                self.sector_name = ""
+                self.mfe_pct = None
+                self.mae_pct = None
+
+        class _Review:
+            trips = [
+                _Trip(datetime(2026, 12, 25, 15, 10), -89821),
+                _Trip(datetime(2026, 12, 24, 15, 10), -1000),
+            ]
+
+        with mock.patch(
+            "trading.trade_review.review_trades", return_value=_Review()
+        ), mock.patch(
+            "utils.dashboard_events.load_dashboard_events", return_value=[]
+        ), mock.patch.object(loader, "_load_hold_sources", return_value=({}, [])):
+            snap = loader.load_analytics(days=14)
+        dates = [row["date"] for row in snap.get("daily_pnl") or []]
+        self.assertIn("2026-12-24", dates)
+        self.assertNotIn("2026-12-25", dates)
+
+
 class OverviewHolidayFillTest(unittest.TestCase):
     def test_overview_fills_skip_christmas_file(self) -> None:
         import csv
