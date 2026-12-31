@@ -104,12 +104,46 @@ export function selectReviewWindow(payload: Json, days: number): Json {
   };
 }
 
+const SNAPSHOT_COLUMNS = "payload, data_warning, as_of, updated_at";
+
+export function clampEventLimit(raw: number | undefined): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 50;
+  return Math.min(Math.floor(n), 200);
+}
+
+export function snapshotEtag(updatedAt: string): string {
+  return `"${updatedAt}"`;
+}
+
+/** 본문 없이 updated_at 만 읽어 폴링 Egress 를 줄인다. */
+export async function fetchSnapshotUpdatedAt(key: string): Promise<string> {
+  const sb = getSupabaseAdmin();
+  if (!sb) return "";
+  const { data, error } = await sb
+    .from("dashboard_snapshots")
+    .select("updated_at")
+    .eq("key", key)
+    .maybeSingle();
+  if (error || !data?.updated_at) return "";
+  return String(data.updated_at);
+}
+
+export function ifNoneMatchHits(header: string | null, updatedAt: string): boolean {
+  if (!header || !updatedAt) return false;
+  const want = snapshotEtag(updatedAt);
+  return header
+    .split(",")
+    .map((part) => part.trim())
+    .some((part) => part === want || part === updatedAt);
+}
+
 export async function fetchOverview(): Promise<Json> {
   const sb = getSupabaseAdmin();
   if (!sb) return { ...emptyOverview(), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
   const { data, error } = await sb
     .from("dashboard_snapshots")
-    .select("payload, data_warning, as_of")
+    .select(SNAPSHOT_COLUMNS)
     .eq("key", "overview")
     .maybeSingle();
   if (error || !data?.payload) {
@@ -131,7 +165,7 @@ export async function fetchPositions(): Promise<Json> {
   if (!sb) return { ...emptyPositions(), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
   const { data, error } = await sb
     .from("dashboard_snapshots")
-    .select("payload, data_warning, as_of")
+    .select(SNAPSHOT_COLUMNS)
     .eq("key", "positions")
     .maybeSingle();
   if (error || !data?.payload) {
@@ -160,7 +194,7 @@ export async function fetchAnalytics(days = 30): Promise<Json> {
   if (!sb) return { ...emptyAnalytics(safeDays), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
   const { data, error } = await sb
     .from("dashboard_snapshots")
-    .select("payload, data_warning, as_of")
+    .select(SNAPSHOT_COLUMNS)
     .eq("key", "analytics")
     .maybeSingle();
   if (error || !data?.payload) {
@@ -188,7 +222,7 @@ export async function fetchReview(days = 7): Promise<Json> {
   }
   const { data, error } = await sb
     .from("dashboard_snapshots")
-    .select("payload, data_warning, as_of")
+    .select(SNAPSHOT_COLUMNS)
     .eq("key", "review")
     .maybeSingle();
   if (error || !data?.payload) {
@@ -215,7 +249,7 @@ export async function fetchEvents(opts: {
   if (!sb) {
     return { events: [], data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
   }
-  const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
+  const limit = clampEventLimit(opts.limit);
   let query = sb
     .from("dashboard_events")
     .select("id, ts, category, title, body, meta")

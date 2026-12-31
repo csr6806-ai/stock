@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { isAdminAuthenticated } from "@/lib/admin-session";
 import { fetchReview, normalizeReviewDays } from "@/lib/dashboard-data";
+import { snapshotJsonResponse } from "@/lib/snapshot-response";
 
 export async function GET(request: Request) {
   if (!(await isAdminAuthenticated())) {
@@ -8,5 +9,5 @@ export async function GET(request: Request) {
   }
   const raw = Number(new URL(request.url).searchParams.get("days") || "7");
   const days = normalizeReviewDays(Number.isFinite(raw) ? raw : 7);
-  return NextResponse.json(await fetchReview(days));
+  return snapshotJsonResponse(request, "review", () => fetchReview(days));
 }

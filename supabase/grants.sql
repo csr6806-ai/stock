@@ -15,6 +15,7 @@ revoke all on table public.dashboard_events from anon, authenticated;
 revoke all on table public.market_snapshots from anon, authenticated;
 revoke all on table public.watchlist_items from anon, authenticated;
 revoke all on table public.profiles from anon, authenticated;
+revoke all on table public.trade_daily_summaries from anon, authenticated;
 
 grant all on table public.dashboard_snapshots to service_role;
 grant all on table public.positions to service_role;
@@ -23,6 +24,7 @@ grant all on table public.dashboard_events to service_role;
 grant all on table public.market_snapshots to service_role;
 grant all on table public.watchlist_items to service_role;
 grant select, insert, update on table public.profiles to service_role;
+grant all on table public.trade_daily_summaries to service_role;
 grant usage, select on all sequences in schema public to service_role;
 
 -- profiles: 본인만 (향후 Auth 사용 시)

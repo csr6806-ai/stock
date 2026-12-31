@@ -526,7 +526,7 @@ class TradeReviewSnapshotTest(unittest.TestCase):
 
         calls: list[tuple] = []
 
-        def fake_upsert(key, payload, data_warning="", client=None):
+        def fake_upsert(key, payload, data_warning="", client=None, force=False):
             calls.append((key, payload, data_warning))
             return True, "ok"
 
