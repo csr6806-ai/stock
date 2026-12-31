@@ -46,5 +46,24 @@ export function controlStatusLabel(value: string | undefined): string {
   return value || "-";
 }
 
+export function controlTimeLabel(value: string | undefined): string {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  const stamp = new Date(text);
+  if (Number.isNaN(stamp.getTime())) return text;
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Seoul",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(stamp);
+  const pick = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value || "";
+  return `${pick("year")}-${pick("month")}-${pick("day")} ${pick("hour")}:${pick("minute")}:${pick("second")}`;
+}
+
 export const CONTROL_COLUMNS =
   "id, command_type, status, result_msg, created_at, executed_at";
