@@ -644,6 +644,7 @@ def evaluate_candidate(
         "candidate_is_ev": is_ev,
         "delta_ev": round(oos_ev - base_ev, 4),
         "mdd_ratio": round(ratio, 4),
+        "candidate_oos_mdd_pct": oos_m["mdd_contrib_pct"],
         "oos_win_rate_pct": oos_m["win_rate_pct"],
         "oos_avg_rr": oos_m["avg_rr"],
         "reject_reasons": reasons,
@@ -783,6 +784,7 @@ def snapshot_payload(root: Path | None = None) -> dict[str, Any]:
             "delta_ev": cand.get("delta_ev"),
             "sample_count": cand.get("sample_count"),
             "mdd_ratio": cand.get("mdd_ratio"),
+            "candidate_oos_mdd_pct": cand.get("candidate_oos_mdd_pct"),
             "oos_win_rate_pct": cand.get("oos_win_rate_pct"),
             "oos_avg_rr": cand.get("oos_avg_rr"),
         })
@@ -831,6 +833,7 @@ def run_lab(root: Path | None = None, *, records: list[dict] | None = None, noti
             "delta_ev": item["delta_ev"],
             "sample_count": item["sample_count"],
             "mdd_ratio": item["mdd_ratio"],
+            "candidate_oos_mdd_pct": item["candidate_oos_mdd_pct"],
             "oos_win_rate_pct": item["oos_win_rate_pct"],
             "oos_avg_rr": item["oos_avg_rr"],
             "reject_reasons": [],

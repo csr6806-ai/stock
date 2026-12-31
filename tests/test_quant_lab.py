@@ -208,6 +208,36 @@ class QuantLabTest(unittest.TestCase):
         self.assertGreaterEqual(out["sample_count"], 15)
         self.assertTrue(out["passed"], out["reject_reasons"])
         self.assertGreater(out["candidate_oos_ev"], out["baseline_oos_ev"])
+        self.assertIsNotNone(out["candidate_oos_mdd_pct"])
+        self.assertNotEqual(out["candidate_oos_mdd_pct"], out["mdd_ratio"])
+
+    def test_snapshot_shows_candidate_mdd_percent_apart_from_ratio(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "config" / "data"
+            data.mkdir(parents=True)
+            (data / "quant_lab_report.json").write_text(
+                json.dumps({
+                    "as_of": "2026-12-31T09:00:00",
+                    "sample_count": 20,
+                    "baseline_oos": {"ev_pct": 0.4, "win_rate_pct": 55, "avg_rr": 1.2, "mdd_contrib_pct": 4.5},
+                    "candidates": [{
+                        "candidate_id": "ql_20261231_01",
+                        "status": "SHADOW",
+                        "candidate_oos_ev": 0.8,
+                        "mdd_ratio": 1.1,
+                        "candidate_oos_mdd_pct": 4.95,
+                        "oos_win_rate_pct": 60,
+                        "oos_avg_rr": 1.4,
+                    }],
+                    "segments": {"signal_tag": []},
+                }),
+                encoding="utf-8",
+            )
+            snap = ql.snapshot_payload(root)
+            self.assertEqual(snap["baseline_metrics"]["mdd_contrib_pct"], 4.5)
+            self.assertEqual(snap["shadow"][0]["candidate_oos_mdd_pct"], 4.95)
+            self.assertEqual(snap["shadow"][0]["mdd_ratio"], 1.1)
 
 
 if __name__ == "__main__":

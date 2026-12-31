@@ -19,6 +19,7 @@ export type QuantCandidate = {
   delta_ev?: number | null;
   sample_count?: number;
   mdd_ratio?: number | null;
+  candidate_oos_mdd_pct?: number | null;
   oos_win_rate_pct?: number | null;
   oos_avg_rr?: number | null;
 };
@@ -125,7 +126,8 @@ export function QuantLabPanel({
             <th>EV</th>
             <th>승률</th>
             <th>R:R</th>
-            <th>MDD</th>
+            <th>MDD %</th>
+            <th>MDD 비율</th>
           </tr>
         </thead>
         <tbody>
@@ -135,6 +137,7 @@ export function QuantLabPanel({
             <td>{fmt(base.win_rate_pct)}</td>
             <td>{fmt(base.avg_rr)}</td>
             <td>{fmt(base.mdd_contrib_pct)}</td>
+            <td>{base.mdd_contrib_pct == null ? "-" : "1.00"}</td>
           </tr>
           {shadow.map((row) => (
             <tr key={row.candidate_id}>
@@ -142,6 +145,7 @@ export function QuantLabPanel({
               <td>{fmt(row.candidate_oos_ev)}</td>
               <td>{fmt(row.oos_win_rate_pct)}</td>
               <td>{fmt(row.oos_avg_rr)}</td>
+              <td>{fmt(row.candidate_oos_mdd_pct)}</td>
               <td>{fmt(row.mdd_ratio)}</td>
             </tr>
           ))}
