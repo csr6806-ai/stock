@@ -242,9 +242,27 @@ export function ifNoneMatchHits(header: string | null, updatedAt: string): boole
     .some((part) => part === want || part === updatedAt);
 }
 
+const OVERVIEW_PATHS =
+  "data_warning, as_of, bot:payload->bot, memory:payload->memory, active_stop_count:payload->active_stop_count, buys_today:payload->buys_today, sells_today:payload->sells_today, guard_blocks_today:payload->guard_blocks_today, latest_briefing:payload->latest_briefing, payload_as_of:payload->as_of, payload_warning:payload->data_warning";
+
 export async function fetchOverview(): Promise<Json> {
   const sb = getSupabaseAdmin();
   if (!sb) return { ...emptyOverview(), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
+  const lean = await sb.from("dashboard_snapshots").select(OVERVIEW_PATHS).eq("key", "overview").maybeSingle();
+  const leanRow = lean.data as Json | null;
+  if (!lean.error && leanRow && leanRow.bot) {
+    return projectOverview({
+      bot: leanRow.bot,
+      memory: leanRow.memory,
+      active_stop_count: leanRow.active_stop_count,
+      buys_today: leanRow.buys_today,
+      sells_today: leanRow.sells_today,
+      guard_blocks_today: leanRow.guard_blocks_today,
+      latest_briefing: leanRow.latest_briefing,
+      data_warning: leanRow.data_warning || leanRow.payload_warning || "",
+      as_of: leanRow.as_of || leanRow.payload_as_of || "",
+    });
+  }
   const { data, error } = await sb
     .from("dashboard_snapshots")
     .select(SNAPSHOT_COLUMNS)
@@ -253,7 +271,7 @@ export async function fetchOverview(): Promise<Json> {
   if (error || !data?.payload) {
     return {
       ...emptyOverview(),
-      data_warning: error?.message || "overview 스냅샷 없음",
+      data_warning: error?.message || lean.error?.message || "overview 스냅샷 없음",
     };
   }
   const payload = data.payload as Json;
@@ -267,6 +285,19 @@ export async function fetchOverview(): Promise<Json> {
 export async function fetchPositions(): Promise<Json> {
   const sb = getSupabaseAdmin();
   if (!sb) return { ...emptyPositions(), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
+  const lean = await sb
+    .from("dashboard_snapshots")
+    .select("data_warning, as_of, positions:payload->positions, payload_as_of:payload->as_of, payload_warning:payload->data_warning")
+    .eq("key", "positions")
+    .maybeSingle();
+  const leanRow = lean.data as Json | null;
+  if (!lean.error && leanRow && Array.isArray(leanRow.positions)) {
+    return projectPositions({
+      positions: leanRow.positions,
+      data_warning: leanRow.data_warning || leanRow.payload_warning || "",
+      as_of: leanRow.as_of || leanRow.payload_as_of || "",
+    });
+  }
   const { data, error } = await sb
     .from("dashboard_snapshots")
     .select(SNAPSHOT_COLUMNS)
@@ -275,7 +306,7 @@ export async function fetchPositions(): Promise<Json> {
   if (error || !data?.payload) {
     return {
       ...emptyPositions(),
-      data_warning: error?.message || "positions 스냅샷 없음",
+      data_warning: error?.message || lean.error?.message || "positions 스냅샷 없음",
     };
   }
   const payload = data.payload as Json;
@@ -296,6 +327,28 @@ export async function fetchAnalytics(days = 30): Promise<Json> {
   const safeDays = normalizeAnalyticsDays(Number.isFinite(days) ? days : 30);
   const sb = getSupabaseAdmin();
   if (!sb) return { ...emptyAnalytics(safeDays), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
+  const lean = await sb
+    .from("dashboard_snapshots")
+    .select(
+      "data_warning, as_of, n_trips:payload->n_trips, win_rate:payload->win_rate, total_pnl:payload->total_pnl, daily_pnl:payload->daily_pnl, guard_reasons:payload->guard_reasons, payload_as_of:payload->as_of, payload_warning:payload->data_warning",
+    )
+    .eq("key", "analytics")
+    .maybeSingle();
+  const leanRow = lean.data as Json | null;
+  if (!lean.error && leanRow && (Array.isArray(leanRow.daily_pnl) || leanRow.n_trips != null)) {
+    return projectAnalytics(
+      {
+        n_trips: leanRow.n_trips,
+        win_rate: leanRow.win_rate,
+        total_pnl: leanRow.total_pnl,
+        daily_pnl: leanRow.daily_pnl,
+        guard_reasons: leanRow.guard_reasons,
+        data_warning: leanRow.data_warning || leanRow.payload_warning || "",
+        as_of: leanRow.as_of || leanRow.payload_as_of || "",
+      },
+      safeDays,
+    );
+  }
   const { data, error } = await sb
     .from("dashboard_snapshots")
     .select(SNAPSHOT_COLUMNS)
@@ -304,7 +357,7 @@ export async function fetchAnalytics(days = 30): Promise<Json> {
   if (error || !data?.payload) {
     return {
       ...emptyAnalytics(safeDays),
-      data_warning: error?.message || "analytics 스냅샷 없음",
+      data_warning: error?.message || lean.error?.message || "analytics 스냅샷 없음",
     };
   }
   const payload = data.payload as Json;
