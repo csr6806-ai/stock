@@ -992,7 +992,26 @@ def rollback_last_promotion(root: Path | None = None) -> tuple[bool, str]:
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(settings_path)
     stamp = datetime.now(_KST).isoformat(timespec="seconds")
-    _append_audit(paths["audit"], {"at": stamp, "action": "rollback", "backup": latest.name})
+    rows = _load_candidates(paths["candidates"])
+    restored_ids: list[str] = []
+    for row in rows:
+        if str(row.get("backup") or "") == latest.name and str(row.get("status") or "") == "APPROVED":
+            row["status"] = "SHADOW"
+            restored_ids.append(str(row.get("candidate_id") or ""))
+    if restored_ids:
+        _write_json(paths["candidates"], {"updated_at": stamp, "candidates": rows})
+        report = _read_json(paths["report"], {})
+        if isinstance(report, dict):
+            for cand in report.get("candidates") or []:
+                if isinstance(cand, dict) and str(cand.get("candidate_id") or "") in restored_ids:
+                    cand["status"] = "SHADOW"
+            _write_json(paths["report"], report)
+    _append_audit(paths["audit"], {
+        "at": stamp,
+        "action": "rollback",
+        "backup": latest.name,
+        "candidate_ids": restored_ids,
+    })
     _clear_open_context()
     return True, f"직전 설정 복구 · {latest.name}"
 
