@@ -135,6 +135,43 @@ def _fetch_oso(host: str) -> list[dict] | None:
     return [r for r in rows if isinstance(r, dict)]
 
 
+def _held_sell_qty(host: str, stk_cd: str) -> int:
+    """재주문 실패 뒤 다시 팔 수 있는 보유 수량. 조회 실패면 0."""
+    try:
+        from trading.portfolio_manager import get_portfolio
+
+        pos = get_portfolio(host, refresh=True).get(stk_cd)
+        return max(int(getattr(pos, "qty", 0) or 0), 0) if pos else 0
+    except Exception as exc:
+        print(f"[sell_followup] 잔량 조회 실패: {exc}", flush=True)
+        return 0
+
+
+def _open_sell_qty(host: str, stk_cd: str) -> int | None:
+    """같은 종목의 열린 매도 잔량. 조회 실패면 None."""
+    rows = _fetch_oso(host)
+    if rows is None:
+        return None
+    code = _norm_stk(stk_cd)
+    total = 0
+    for row in rows:
+        if _norm_stk(str(row.get("stk_cd") or "")) != code:
+            continue
+        total += max(_parse_int(row.get("oso_qty", "0")), 0)
+    return total
+
+
+def retry_remaining_sell(host: str, stk_cd: str, strategy: str) -> str | None:
+    """재주문 실패 뒤 보유가 남아 있고 열린 매도가 없으면 한 번 다시 주문한다."""
+    held = _held_sell_qty(host, stk_cd)
+    if held <= 0:
+        return None
+    opened = _open_sell_qty(host, stk_cd)
+    if opened is None or opened > 0:
+        return None
+    return _place_aggressive_sell(host, stk_cd, held, strategy=strategy)
+
+
 def _find_row(rows: list[dict], ord_no: str, stk_cd: str) -> dict | None:
     target_no, target_stk = _norm_ord(ord_no), _norm_stk(stk_cd)
     for row in rows:
@@ -279,6 +316,8 @@ def _run_job(job: SellFollowupJob) -> None:
             continue
         time.sleep(max(0.05, cancel_gap))
         new_no = _place_aggressive_sell(job.host, job.stk_cd, remain, strategy=job.strategy)
+        if not new_no:
+            new_no = retry_remaining_sell(job.host, job.stk_cd, job.strategy)
         if not new_no:
             record_sell_followup_outcome(
                 status="reorder_failed",
