@@ -124,6 +124,19 @@ class ScheduleHealthTest(unittest.TestCase):
         )
         self.assertEqual(holiday["health"], "weekend_wait")
         self.assertNotEqual(holiday["health"], "missed")
+        holiday_fail = self._eval(
+            now=datetime(2026, 12, 31, 10, 0, tzinfo=KST),
+            slots=["15:15"],
+            job={"last_status": "error", "last_error": "매도 실패"},
+            trading_day_only=True,
+            heartbeat_at="2026-12-31T09:59:00+09:00",
+        )
+        self.assertEqual(holiday_fail["health"], "weekend_wait")
+        self.assertIn("마지막 실행은 실패", holiday_fail["health_reason"])
+        from dashboard.data_loader import _schedule_row_is_issue
+
+        self.assertTrue(_schedule_row_is_issue({"health": "weekend_wait", "last_status": "error"}))
+        self.assertFalse(_schedule_row_is_issue({"health": "weekend_wait", "last_status": "ok"}))
         self.assertEqual(self._eval(job={"last_status": "error", "today": "2026-12-24", "today_error_count": 1})["health"], "error")
         self.assertEqual(self._eval(heartbeat_at="2026-12-24T09:50:00+09:00")["health"], "stale")
         self.assertEqual(self._eval(job={"today": "2026-12-24", "slots": {}})["health"], "missed")

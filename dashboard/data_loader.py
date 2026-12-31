@@ -3087,6 +3087,13 @@ def _slot_dt(day: date, hhmm: str) -> datetime | None:
         return None
 
 
+def _schedule_row_is_issue(row: dict[str, Any]) -> bool:
+    """휴장 대기여도 마지막 실행 실패는 지연·오류로 본다."""
+    if str(row.get("health") or "") in ("error", "missed", "stale"):
+        return True
+    return str(row.get("last_status") or "") == "error"
+
+
 def evaluate_schedule_health(
     *,
     enabled: bool,
@@ -3105,25 +3112,31 @@ def evaluate_schedule_health(
     else:
         now = now.astimezone(_KST)
     job = job or {}
+    last_status = str(job.get("last_status") or "")
     if not enabled:
         return {"health": "off", "health_label": _HEALTH_LABELS["off"], "health_reason": "설정에서 꺼져 있습니다."}
     if weekday_only and now.weekday() >= 5:
+        reason = "평일 전용 스케줄이라 주말에는 실행하지 않습니다."
+        if last_status == "error":
+            reason += " 마지막 실행은 실패했습니다."
         return {
             "health": "weekend_wait",
             "health_label": _HEALTH_LABELS["weekend_wait"],
-            "health_reason": "평일 전용 스케줄이라 주말에는 실행하지 않습니다.",
+            "health_reason": reason,
         }
     if trading_day_only:
         from utils.krx_calendar import krx_holiday_name
 
         holiday = krx_holiday_name(now)
         if holiday:
+            reason = f"휴장일({holiday})이라 자동 매매를 실행하지 않습니다."
+            if last_status == "error":
+                reason += " 마지막 실행은 실패했습니다."
             return {
                 "health": "weekend_wait",
                 "health_label": _HEALTH_LABELS["weekend_wait"],
-                "health_reason": f"휴장일({holiday})이라 자동 매매를 실행하지 않습니다.",
+                "health_reason": reason,
             }
-    last_status = str(job.get("last_status") or "")
     today = now.strftime("%Y-%m-%d")
     today_errors = int(job.get("today_error_count") or 0) if job.get("today") == today else 0
     if last_status == "error" or today_errors > 0:
@@ -3623,11 +3636,11 @@ def _load_schedules_status(*, now: datetime | None = None, use_cache: bool = Tru
 
     timeline.sort(key=lambda row: (row["time"], row["job_key"]))
     on_items = [row for row in items_out if row["enabled"]]
-    issue_items = [row for row in items_out if row["health"] in ("error", "missed", "stale")]
+    issue_items = [row for row in items_out if _schedule_row_is_issue(row)]
     upcoming = [row for row in on_items if row["next_run_at"]]
     upcoming.sort(key=lambda row: row["next_run_at"])
     next_job = upcoming[0] if upcoming else None
-    if any(row["health"] == "error" for row in items_out):
+    if any(row["health"] == "error" or row.get("last_status") == "error" for row in items_out):
         overall = "error"
     elif issue_items or (bot_active and stale_count):
         overall = "warn"
@@ -3666,7 +3679,11 @@ def _load_schedules_status(*, now: datetime | None = None, use_cache: bool = Tru
                 "total": len(items_out),
                 "on_count": len(on_items),
                 "off_count": len(items_out) - len(on_items),
-                "ok_count": sum(1 for row in items_out if row["health"] in ("ok", "weekend_wait")),
+                "ok_count": sum(
+                    1
+                    for row in items_out
+                    if row["health"] in ("ok", "weekend_wait") and not _schedule_row_is_issue(row)
+                ),
                 "issue_count": len(issue_items),
                 "running_count": sum(1 for row in items_out if row["health"] == "running"),
                 "next_job_name": next_job["name_ko"] if next_job else "",

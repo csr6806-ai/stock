@@ -187,7 +187,18 @@ class ScheduleClosedDayTest(unittest.TestCase):
         summary = status.get("summary") or {}
         waits = sum(1 for row in status.get("items") or [] if row.get("health") == "weekend_wait")
         oks = sum(1 for row in status.get("items") or [] if row.get("health") == "ok")
-        self.assertEqual(int(summary.get("ok_count") or 0), oks + waits)
+        failed_waits = sum(
+            1
+            for row in status.get("items") or []
+            if row.get("health") == "weekend_wait" and row.get("last_status") == "error"
+        )
+        self.assertEqual(int(summary.get("ok_count") or 0), oks + waits - failed_waits)
+        issues = sum(
+            1
+            for row in status.get("items") or []
+            if row.get("health") in ("error", "missed", "stale") or row.get("last_status") == "error"
+        )
+        self.assertEqual(int(summary.get("issue_count") or 0), issues)
         renewal = next(row for row in status.get("items") or [] if row.get("key") == "renewal")
         self.assertIn("거래일", str(renewal.get("schedule_text") or ""))
 
