@@ -667,21 +667,29 @@ def _remember_synced_event_keys(keys: list[str]) -> None:
         pass
 
 
+_ANALYTICS_KEEP = (
+    "days",
+    "n_trips",
+    "win_rate",
+    "total_pnl",
+    "daily_pnl",
+    "guard_reasons",
+    "data_warning",
+    "as_of",
+)
+
+
 def _lean_analytics(payload: dict) -> dict:
-    """웹 분석 화면이 쓰지 않는 상세 목록을 스냅샷에서 뺀다."""
-    out = dict(payload)
-    out.pop("exit_details", None)
-    out.pop("guard_events", None)
-    for key in ("guard_reasons", "guard_skips", "liquidation_reasons"):
-        rows = out.get(key)
-        if not isinstance(rows, list):
-            continue
+    """웹 분석 화면이 쓰지 않는 필드를 스냅샷에서 뺀다."""
+    out = {key: payload[key] for key in _ANALYTICS_KEEP if key in payload}
+    rows = out.get("guard_reasons")
+    if isinstance(rows, list):
         slim_rows = []
-        for row in rows:
+        for row in rows[:10]:
             if not isinstance(row, dict):
                 continue
             slim_rows.append({k: v for k, v in row.items() if k != "sample_body"})
-        out[key] = slim_rows
+        out["guard_reasons"] = slim_rows
     return out
 
 

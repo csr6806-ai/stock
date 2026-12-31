@@ -295,16 +295,33 @@ class SupabaseSyncLeanTest(unittest.TestCase):
         slim = ss._lean_analytics(
             {
                 "n_trips": 2,
+                "win_rate": 0.5,
+                "total_pnl": 100,
+                "daily_pnl": [{"date": "2026-12-31", "pnl": 100}],
                 "exit_details": [{"name": "삼성전자"}],
                 "guard_events": [{"body": "긴 본문"}],
-                "guard_reasons": [{"reason": "가드", "count": 1, "sample_body": "상세"}],
+                "guard_reasons": [
+                    {"reason": f"가드{i}", "count": 1, "sample_body": "상세"} for i in range(12)
+                ],
+                "payoff": 1.2,
+                "profit_factor": 1.4,
+                "liquidation_reasons": [{"reason": "손절"}],
+                "guard_skips": [{"reason": "스킵"}],
+                "mode_trip_counts": {"paper": 2},
+                "warning_labels": ["경고"],
+                "mode_labels": {"paper": "모의"},
                 "data_warning": "",
             }
         )
         self.assertEqual(slim["n_trips"], 2)
+        self.assertEqual(slim["win_rate"], 0.5)
         self.assertNotIn("exit_details", slim)
         self.assertNotIn("guard_events", slim)
-        self.assertEqual(slim["guard_reasons"], [{"reason": "가드", "count": 1}])
+        self.assertNotIn("payoff", slim)
+        self.assertNotIn("liquidation_reasons", slim)
+        self.assertNotIn("guard_skips", slim)
+        self.assertEqual(len(slim["guard_reasons"]), 10)
+        self.assertEqual(slim["guard_reasons"][0], {"reason": "가드0", "count": 1})
 
     def test_service_role_key_is_redacted(self) -> None:
         from utils import supabase_sync as ss
