@@ -799,6 +799,15 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertIn("삼성전자".encode("utf-8"), blob)
 
 
+class OverviewStrategyKoreanTest(unittest.TestCase):
+    def test_overview_fill_labels_are_korean(self) -> None:
+        from dashboard import data_loader as loader
+
+        self.assertEqual(loader._strategy_label("auto_buy"), "자동 매수")
+        self.assertEqual(loader._strategy_label("auto_sell_followup"), "매도 진단 후속")
+        self.assertEqual(loader._strategy_label("미상"), "전략 기록 없음")
+
+
 class ReviewStrategyKoreanTest(unittest.TestCase):
     def test_exit_card_strategies_are_korean(self) -> None:
         from datetime import datetime
