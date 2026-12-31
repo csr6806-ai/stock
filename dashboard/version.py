@@ -1,8 +1,8 @@
 """FastAPI 대시보드 UI 버전 — 헤더·로그인에 `v{DASHBOARD_UI_VERSION}` 표기.
 
 규칙:
-- `v5.86` 형식 (major.minor, minor 는 두 자리)
-- 의미 있는 소스 배포(팩·핫픽스)마다 minor +1 (5.86 → 5.87)
+- `v5.87` 형식 (major.minor, minor 는 두 자리)
+- 의미 있는 소스 배포(팩·핫픽스)마다 minor +1 (5.87 → 5.88)
 - 정본은 `utils/app_version.py` — 대시보드와 변경이력 알림이 같은 값을 쓴다
 - Oracle FastAPI는 git pull 후 **대시보드 서비스 재기동**이 있어야 반영됨
   (`scripts/cloud_update.sh` 가 `dashboard/` 변경 시 `ai-stock-dashboard` 재시작)

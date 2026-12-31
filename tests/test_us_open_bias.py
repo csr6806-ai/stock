@@ -102,6 +102,30 @@ class LeadTickerConfirmTest(unittest.TestCase):
             self.assertTrue(gap_allows_for_code("host", "000660", 4.5, now=now, us_return_pct=2.0))
 
 
+class HeadwindSizeTest(unittest.TestCase):
+    def tearDown(self) -> None:
+        set_lookup(None)
+
+    def test_weak_sector_cuts_size_without_blocking(self) -> None:
+        from trading.us_open_bias import headwind_size_mult
+
+        cfg = {**_CFG, "headwind_us_pct": -1.5, "headwind_size_mult": 0.85}
+        now = datetime(2026, 12, 31, 9, 20)
+        set_lookup(lambda code: -2.0)
+        with mock.patch("trading.us_open_bias.load_cfg", return_value=cfg):
+            self.assertEqual(headwind_size_mult("host", "000660", now=now), 0.85)
+            self.assertLessEqual(int(1_000_000 * headwind_size_mult("host", "000660", now=now)), 1_000_000)
+        set_lookup(lambda code: 0.4)
+        with mock.patch("trading.us_open_bias.load_cfg", return_value=cfg):
+            self.assertEqual(headwind_size_mult("host", "000660", now=now), 1.0)
+        set_lookup(lambda code: None)
+        with mock.patch("trading.us_open_bias.load_cfg", return_value=cfg):
+            self.assertEqual(headwind_size_mult("host", "000660", now=now), 1.0)
+        set_lookup(lambda code: -3.0)
+        with mock.patch("trading.us_open_bias.load_cfg", return_value=cfg):
+            self.assertEqual(headwind_size_mult("host", "000660", now=now, held=True), 1.0)
+
+
 class OpeningSortTest(unittest.TestCase):
     def tearDown(self) -> None:
         set_lookup(None)

@@ -218,6 +218,23 @@ def sort_opening_candidates(candidates: list, host: str, *, held_codes: set[str]
     return candidates
 
 
+def headwind_size_mult(host: str, code: str, *, now: datetime | None = None, held: bool = False) -> float:
+    cfg = load_cfg()
+    if held or not in_open_window(now, cfg):
+        return 1.0
+    us_ret = sector_return_pct(host, code)
+    if us_ret is None:
+        return 1.0
+    try:
+        floor = float(cfg.get("headwind_us_pct", -1.5))
+        mult = float(cfg.get("headwind_size_mult", 0.85))
+    except (TypeError, ValueError):
+        return 1.0
+    if us_ret > floor:
+        return 1.0
+    return max(0.0, min(1.0, mult))
+
+
 def gap_allows_for_code(
     host: str,
     code: str,

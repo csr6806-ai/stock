@@ -1982,6 +1982,22 @@ async def cascade_orders(
                     f"{labels} 중 가장 강한 배율 {combined_scale:g}",
                 )
                 alloc = scaled
+        if c.step == 0 and int(c.held_qty or 0) <= 0:
+            try:
+                from trading.us_open_bias import headwind_size_mult
+
+                hw = headwind_size_mult(host, c.code)
+            except Exception as exc:
+                print(f"[auto buy] 미국 섹터 비중 확인 생략 {c.code}: {exc}", flush=True)
+                hw = 1.0
+            if hw < 1.0:
+                scaled = max(0, int(alloc * hw))
+                if scaled < alloc:
+                    note = f"미국섹터약세×{hw:g} {alloc:,}→{scaled:,}원"
+                    c.note = f"{c.note} · {note}".strip(" ·") if c.note else note
+                    _note_cap(c, alloc, scaled, "US_SECTOR_HEADWIND")
+                    _size_step(c, "미국 섹터 약세", int(scaled), f"시초 신규 매수 비중 {hw:g}배")
+                    alloc = scaled
         strat_min = min_order
         if resolve_min_order_override_krw is not None:
             override_min = resolve_min_order_override_krw(c.cond_strategy_key, cond_cfg)
