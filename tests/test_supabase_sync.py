@@ -179,7 +179,7 @@ class SupabaseSyncLeanTest(unittest.TestCase):
         payload = ss._event_payload(row, include_key=True)
         self.assertEqual(len(payload["title"]), 200)
         self.assertTrue(payload["title"].endswith("…"))
-        self.assertEqual(len(payload["body"]), 2000)
+        self.assertEqual(len(payload["body"]), 800)
         self.assertTrue(payload["body"].endswith("…"))
         self.assertEqual(payload["meta"], {"code": "005930"})
         self.assertTrue(payload["event_key"])
