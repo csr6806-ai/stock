@@ -503,32 +503,6 @@ def ingest_records(root: Path | None = None, *, lookback_days: int = 60) -> list
             continue
         consumed.add(key)
 
-    # 추천 로그에 수익률이 없고 체결만 있는 경우를 보완한다.
-    # 익일 추천은 다음 거래일 체결을 쓰므로, 그 체결일을 이미 쓴 것으로 본다.
-    seen: set[tuple[str, str]] = set()
-    for row in rows:
-        if row.get("return_pct") is None:
-            continue
-        code = str(row.get("code") or "")
-        day = str(row.get("ts") or "")[:10]
-        seen.add((code, day))
-        if str(row.get("pick_mode") or "") == "pick":
-            seen.add((code, next_session_day(day)))
-    for (code, day), ret in realized.items():
-        if (code, day) in seen:
-            continue
-        ts = _parse_ts(day)
-        if not keep(ts):
-            continue
-        rows.append(_record(
-            ts=ts,
-            code=code,
-            return_pct=ret,
-            signal_tag="NONE",
-            sector_code="",
-            market_regime="SIDEWAYS",
-            pick_mode="pick",
-        ))
     rows.sort(key=lambda row: (str(row.get("ts") or ""), str(row.get("code") or "")))
     return rows
 

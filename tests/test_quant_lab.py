@@ -84,6 +84,14 @@ class QuantLabTest(unittest.TestCase):
             self.assertEqual(closed[0]["return_pct"], 1.7)
             self.assertTrue(str(closed[0]["ts"]).startswith("2026-12-30"))
 
+    def test_unmatched_fill_is_not_a_pick_sample(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            realized = {("005930", "2026-12-30"): 1.7}
+            with mock.patch.object(ql, "_trade_returns", return_value=realized):
+                rows = ql.ingest_records(root, lookback_days=400)
+            self.assertEqual(rows, [])
+
     def test_same_day_trips_keep_earlier_return(self) -> None:
         class _Trip:
             def __init__(self, code: str, day: str, pnl: float) -> None:
