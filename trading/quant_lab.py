@@ -302,6 +302,23 @@ def match_realized_return(
     return realized.get((code, day))
 
 
+def _matched_fill_day(
+    realized: dict[tuple[str, str], float],
+    code: str,
+    day: str,
+    *,
+    pick_mode: str,
+) -> str | None:
+    """match_realized_return 이 고른 체결일. 없으면 None."""
+    if pick_mode == "pick":
+        nxt = next_session_day(day)
+        if (code, nxt) in realized:
+            return nxt
+    if (code, day) in realized:
+        return day
+    return None
+
+
 def _trade_returns(root: Path) -> dict[tuple[str, str], float]:
     """체결 복기 수익률. 실패하면 빈 dict."""
     out: dict[tuple[str, str], float] = {}
@@ -461,6 +478,22 @@ def ingest_records(root: Path | None = None, *, lookback_days: int = 60) -> list
             gap_excess_pct=_float(raw.get("gap_excess_pct") or raw.get("gap_pct")),
             skip_return_pct=skip_ret,
         ))
+
+    # 같은 체결 수익률은 시간순으로 먼저 맞은 추천 표본에만 붙인다.
+    consumed: set[tuple[str, str]] = set()
+    for row in sorted(rows, key=lambda item: (str(item.get("ts") or ""), str(item.get("code") or ""))):
+        if row.get("skipped") or row.get("return_pct") is None:
+            continue
+        code = str(row.get("code") or "")
+        day = str(row.get("ts") or "")[:10]
+        fill_day = _matched_fill_day(realized, code, day, pick_mode=str(row.get("pick_mode") or ""))
+        if not fill_day:
+            continue
+        key = (code, fill_day)
+        if key in consumed:
+            row["return_pct"] = None
+            continue
+        consumed.add(key)
 
     # 추천 로그에 수익률이 없고 체결만 있는 경우를 보완한다.
     # 익일 추천은 다음 거래일 체결을 쓰므로, 그 체결일을 이미 쓴 것으로 본다.
