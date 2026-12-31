@@ -11,7 +11,7 @@ _CLIENT = Path(__file__).resolve().parent.parent / "web" / "src" / "app" / "dash
 class ControlParallelRefreshTest(unittest.TestCase):
     def test_control_fetch_joins_main_refresh(self) -> None:
         source = _CLIENT.read_text(encoding="utf-8")
-        start = source.index("const [oRes, pRes, eRes, aRes, rRes, cRes] = await Promise.all([")
+        start = source.index("const [oRes, pRes, eRes, aRes, rRes, cRes, sRes, gRes, qRes] = await Promise.all([")
         end = source.index("]);", start)
         block = source[start:end]
         self.assertIn('tab === "control" ? pullControl()', block)
