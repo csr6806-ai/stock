@@ -11,6 +11,7 @@ from trading.recm_scoring import (
     volume_zones,
     price_metrics,
     LOW_REWARD_PENALTY,
+    MA_PERIODS,
 )
 from trading.stock_recommender import StockScore
 from utils.stock_lookup import lookup_stock_name
@@ -34,6 +35,10 @@ def evaluate_stock_kis(
         return result
     if daily.empty or len(daily) < 21:
         result.error = "일봉 데이터 부족"
+        return result
+    need = max(MA_PERIODS)
+    if len(daily) < need:
+        result.error = f"일봉 {len(daily)}일 (채점은 {need}일 필요)"
         return result
     result.excluded = exclusion_reason(daily, {}, result.name)
     if result.excluded:

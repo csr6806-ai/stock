@@ -609,7 +609,7 @@ Panic 시장에서 무조건 '매수 금지' 대신, 이 패닉이 반등 기회
 | `watch real {계좌} del {종목}` · `list` · `clear` | 종목 삭제 · 등록 잔고 확인 · 계좌 삭제 |
 
 - **타사 계좌 정기 점검(자동):** 평일 `watch real` / `watch real anal` 을 계좌·모드별로 자동 실행 — 기본 **둘 다 anal** · **삼증 08:15·16:00·18:00** · **한투 08:30·17:00·19:00·20:00** (장중 슬롯 없음 · 조조 1회 후 16시부터 재개). 장 시간 밖도 로그인만 되면 실행. `watch_real_schedule.mode` · `account_modes`. 실잔고 sync dry-run TG 안내는 **하지 않음**(수동 `kis watch real 한투 sync`). anal 후 `external_watch_state.json`에 floor·액션 저장 → eval 시 **리스크 펄스** → `external_pulse.jsonl`. 스냅샷·AI·펄스는 `logs/review/external_*.jsonl`. **EOD 다이제스트** 기본 15:40(`watch_real_log.eod_digest_time`).
-- **한투 실잔고 sync:** `kis watch real 한투 sync` (dry-run) · `… sync apply` (JSON 반영). 실잔고 0건인데 JSON에 종목이 있으면 apply를 막고 `kis r`/실전 로그인 확인을 안내 · 강제 비우기는 `… sync apply force`. 삼증 등 타 계좌 덮어쓰기 금지.
+- **한투 실잔고 sync:** `kis watch real 한투 sync` (dry-run) · `… sync apply` (JSON 반영). 실잔고 0건인데 JSON에 종목이 있으면 apply를 막고 `kis r`/실전 로그인 확인을 안내 · 강제 비우기는 `… sync apply force`. **모의 로그인에서는 apply·force 모두 차단**(모의 잔고가 실계좌 등록 잔고를 덮어쓰지 않게). 삼증 등 타 계좌 덮어쓰기 금지. `anal` 은 실잔고가 0건이거나 모의 로그인이어도 **등록 잔고 기준으로 계속 분석**하고 리포트 끝에 기준을 표시.
 - **장외 `watch sell` 유예:** 장외 진단 → `deferred_sells.json` → 장 개시 방향성 재검증(갭하락 긴급상향·상방반등 무효화·open_guard 유지) 후 y/n
 
 - **영웅문 관심그룹:** `[그룹명]` 을 붙이면 로컬 관심종목 대신 그 그룹을 명령 실행 시점에 키움에서 조회해 대상으로 씀 (예: `watch recm 지수 news`, `watch buy 1000000 지수`). 그룹명은 대소문자·공백 무시 일치 → 그룹코드 → 유일한 부분 일치 순으로 찾음. 업종·지수 코드처럼 6자리 주식 종목코드가 아니거나 종목명이 확인되지 않는 항목은 제외하고 안내. 모의투자 로그인에서는 실계좌 영웅문 관심그룹이 조회되지 않을 수 있음
