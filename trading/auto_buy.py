@@ -2208,6 +2208,13 @@ def _buy_from_total(
     if not passed:
         return
     result.ranked = rank_candidates(passed, result.markets)
+    try:
+        from trading.us_open_bias import sort_opening_candidates
+
+        held_codes = set(getattr(portfolio, "positions", {}) or {})
+        sort_opening_candidates(result.ranked, host, held_codes=held_codes)
+    except Exception as exc:
+        print(f"[{label}] 미국 섹터 시초 정렬 생략: {exc}", flush=True)
     apply_filters(result.ranked, portfolio)
     if result.panic_mode != "block":
         collect_panic(result)
