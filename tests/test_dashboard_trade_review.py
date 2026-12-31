@@ -877,6 +877,9 @@ class OverviewStrategyKoreanTest(unittest.TestCase):
         self.assertEqual(loader._strategy_label("auto_buy"), "자동 매수")
         self.assertEqual(loader._strategy_label("auto_sell_followup"), "매도 진단 후속")
         self.assertEqual(loader._strategy_label("미상"), "전략 기록 없음")
+        self.assertEqual(loader._fill_strategy_line("자동 매수"), "전략 자동 매수")
+        self.assertEqual(loader._fill_strategy_line("전략 기록 없음"), "전략 기록 없음")
+        self.assertNotIn("전략 전략", loader._fill_strategy_line("전략 기록 없음"))
 
 
 class ReviewStrategyKoreanTest(unittest.TestCase):

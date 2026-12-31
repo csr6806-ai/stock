@@ -489,6 +489,13 @@ def _strategy_label(tag: str) -> str:
         return tag or "전략 기록 없음"
 
 
+def _fill_strategy_line(label: str) -> str:
+    text = str(label or "").strip() or "전략 기록 없음"
+    if text.startswith("전략"):
+        return text
+    return f"전략 {text}"
+
+
 def _fill_is_stop(strategy: str) -> bool:
     """매도 체결이 손절·청산·트레일링인지. 익절은 따로 가른다."""
     blob = f"{strategy} {_strategy_label(strategy)}".lower()
@@ -703,7 +710,7 @@ def load_trade_fill_events(
                         f"구분 {row['side_label']}",
                         f"수량 {row['qty']}주",
                         f"가격 {row['price']:,}원",
-                        f"전략 {row['strategy_label']}",
+                        _fill_strategy_line(row["strategy_label"]),
                         *( [f"사유 {_reason_head(row.get('reason') or '')}"] if _reason_head(row.get("reason") or "") else [] ),
                         f"계좌 {row['mode_label']}",
                     ]
