@@ -358,12 +358,14 @@ export function DashboardClient() {
             setQuantWarn(body.data_warning || "");
           }
         } else if (tab === "control") {
-          const cRes = await fetch("/api/control");
+          const cRes = await pullExtra("/api/control");
           if (cRes.status === 401) {
             router.replace("/login");
             return;
           }
-          if (cRes.ok) {
+          const cTag = cRes.headers.get("ETag");
+          if (cTag) etagRef.current["/api/control"] = cTag;
+          if (cRes.status !== 304 && cRes.ok) {
             const body = (await cRes.json()) as { commands?: ControlCommandRow[]; data_warning?: string };
             setCommands(Array.isArray(body.commands) ? body.commands : []);
             setControlWarn(body.data_warning || "");
@@ -467,12 +469,17 @@ export function DashboardClient() {
         }
       }
       if (tab === "control") {
-        const cRes = await fetch("/api/control");
+        const headers: Record<string, string> = {};
+        const tag = etagRef.current["/api/control"];
+        if (tag) headers["If-None-Match"] = tag;
+        const cRes = await fetch("/api/control", { headers });
         if (cRes.status === 401) {
           router.replace("/login");
           return;
         }
-        if (cRes.ok) {
+        const cTag = cRes.headers.get("ETag");
+        if (cTag) etagRef.current["/api/control"] = cTag;
+        if (cRes.status !== 304 && cRes.ok) {
           const body = (await cRes.json()) as { commands?: ControlCommandRow[]; data_warning?: string };
           setCommands(Array.isArray(body.commands) ? body.commands : []);
           setControlWarn(body.data_warning || "");
