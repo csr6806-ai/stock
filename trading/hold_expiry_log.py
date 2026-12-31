@@ -219,18 +219,42 @@ def backfill_from_journal(
         for row in load_hold_sells(path=path)
     }
     added = 0
-    month_day = re.compile(r"^(?P<mon>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})\s+(?P<hms>\d{2}:\d{2}:\d{2})\s+")
+    month_day = re.compile(
+        r"(?P<mon>Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+"
+        r"(?P<day>\d{1,2})\s+(?P<hms>\d{2}:\d{2}:\d{2})"
+    )
     months = {
         "Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
         "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12,
     }
+    pending_name = ""
+    pending_reason = ""
+    pending_qty = 0
+    reasons: dict[str, tuple[str, int]] = {}
     for raw in text.splitlines():
         line = raw.strip()
+        if "]: " in line:
+            line = line.split("]: ", 1)[1].strip()
+        notice = re.search(r"\[보유기간 매도\]\s+(?P<name>.+)$", line)
+        if notice and "매도 실패" not in line:
+            pending_name = notice.group("name").strip()
+            pending_reason = ""
+            pending_qty = 0
+            continue
+        if pending_name and line.startswith("사유:"):
+            pending_reason = line.split(":", 1)[1].strip()
+            continue
+        qty_hit = re.match(r"수량:\s*(\d+)\s*주", line)
+        if pending_name and qty_hit:
+            pending_qty = int(qty_hit.group(1))
+            reasons[pending_name] = (pending_reason, pending_qty)
+            pending_name = ""
+            continue
         matched = _FAIL_LINE.search(line)
         if not matched:
             continue
         stamp = ""
-        head = month_day.match(line)
+        head = month_day.search(raw)
         if head and head.group("mon") in months:
             stamp = (
                 f"{year:04d}-{months[head.group('mon')]:02d}-{int(head.group('day')):02d}"
@@ -238,6 +262,7 @@ def backfill_from_journal(
             )
         name = matched.group("name").strip()
         message = matched.group("msg").strip()
+        hold_reason, qty = reasons.get(name, ("", 0))
         key = (stamp[:16], name, message)
         if key in existing:
             continue
@@ -247,8 +272,8 @@ def backfill_from_journal(
                 "at": stamp or _now_iso(),
                 "phase": phase,
                 "name": name,
-                "qty": 0,
-                "hold_reason": "",
+                "qty": qty,
+                "hold_reason": hold_reason,
                 "ok": False,
                 "fail_message": message,
                 "fail_explain": explain,
