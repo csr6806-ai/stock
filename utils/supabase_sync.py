@@ -751,6 +751,32 @@ _REVIEW_RECORD_KEEP = (
     "blocked_notional",
 )
 _REVIEW_DETAIL_MAX = 400
+_REVIEW_SUMMARY_MAX_LINES = 30
+_REVIEW_SUMMARY_LINE_MAX = 240
+
+
+def _clip_review_summary(
+    window: dict,
+    max_lines: int = _REVIEW_SUMMARY_MAX_LINES,
+    line_limit: int = _REVIEW_SUMMARY_LINE_MAX,
+) -> dict:
+    """복기 요약 줄 수와 줄 길이를 저장 전에 자른다."""
+    lines = window.get("summary_lines")
+    if not isinstance(lines, list):
+        return window
+    clipped: list[Any] = []
+    changed = len(lines) > max_lines
+    for line in lines[:max_lines]:
+        if isinstance(line, str) and len(line) > line_limit:
+            clipped.append(_clip(line, line_limit))
+            changed = True
+        else:
+            clipped.append(line)
+    if not changed:
+        return window
+    out = dict(window)
+    out["summary_lines"] = clipped
+    return out
 
 
 def _slim_review_records(window: dict) -> dict:
@@ -820,9 +846,11 @@ def _cap_review_window(window: dict, limit: int = 80) -> dict:
 def _review_snapshot(loader: Any) -> dict:
     windows: dict[str, Any] = {}
     for days in (1, 3, 7):
-        windows[str(days)] = _clip_review_records(
-            _slim_review_records(
-                _lean_review_window(_cap_review_window(loader.load_trade_review(days=days)))
+        windows[str(days)] = _clip_review_summary(
+            _clip_review_records(
+                _slim_review_records(
+                    _lean_review_window(_cap_review_window(loader.load_trade_review(days=days)))
+                )
             )
         )
     base = windows.get("7") or {}

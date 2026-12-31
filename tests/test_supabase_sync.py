@@ -290,6 +290,22 @@ class SupabaseSyncLeanTest(unittest.TestCase):
         self.assertEqual(capped["buy"]["records"][0]["name"], "0")
         self.assertEqual(len(capped["sell"]["records"]), 2)
 
+    def test_review_snapshot_clips_summary_lines(self) -> None:
+        from utils import supabase_sync as ss
+
+        window = {
+            "summary_lines": ["가" * 300] + [f"줄 {i}" for i in range(40)],
+            "buy": {"total": 1, "records": []},
+        }
+        clipped = ss._clip_review_summary(window, max_lines=30, line_limit=240)
+        self.assertEqual(len(clipped["summary_lines"]), 30)
+        self.assertEqual(len(clipped["summary_lines"][0]), 240)
+        self.assertTrue(clipped["summary_lines"][0].endswith("…"))
+        self.assertEqual(clipped["summary_lines"][1], "줄 0")
+        self.assertEqual(clipped["buy"]["total"], 1)
+        short = ss._clip_review_summary({"summary_lines": ["짧은 요약"]})
+        self.assertEqual(short["summary_lines"], ["짧은 요약"])
+
     def test_prune_runs_once_per_day(self) -> None:
         from utils import supabase_sync as ss
 
