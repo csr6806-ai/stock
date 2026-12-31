@@ -1,0 +1,79 @@
+"""시초 미국 섹터 동조 갭 허용.
+python -m unittest tests.test_us_open_bias
+"""
+
+from __future__ import annotations
+
+import unittest
+from datetime import datetime
+from unittest import mock
+
+import pandas as pd
+
+from trading.entry_guard import check_chase
+from trading.us_open_bias import gap_allows_for_code, set_lookup, tailwind_gap_allows
+
+_CFG = {
+    "enabled": True,
+    "window_until": "10:00",
+    "tailwind_min_us_pct": 0.8,
+    "tailwind_max_gap_pct": 7.0,
+    "tailwind_gap_slack_pct": 3.0,
+    "lead_confirm_enabled": False,
+}
+
+
+def _daily(prev: float, opened: float, close: float) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "date": ["20261230", "20261231"],
+            "open": [prev, opened],
+            "high": [prev, max(opened, close)],
+            "low": [prev, min(opened, close)],
+            "close": [prev, close],
+        }
+    )
+
+
+class TailwindGapTest(unittest.TestCase):
+    def tearDown(self) -> None:
+        set_lookup(None)
+
+    def test_aligned_gap_allows_before_ten(self) -> None:
+        now = datetime(2026, 12, 31, 9, 20)
+        self.assertTrue(tailwind_gap_allows(4.5, 2.0, now=now, cfg=_CFG))
+        self.assertFalse(tailwind_gap_allows(6.2, 2.0, now=now, cfg=_CFG))
+        self.assertFalse(tailwind_gap_allows(7.0, 5.0, now=now, cfg=_CFG))
+        self.assertFalse(tailwind_gap_allows(4.5, None, now=now, cfg=_CFG))
+        self.assertFalse(tailwind_gap_allows(4.5, 2.0, now=datetime(2026, 12, 31, 10, 0), cfg=_CFG))
+
+    def test_missing_us_return_keeps_gap_wait(self) -> None:
+        set_lookup(lambda code: None)
+        now = datetime(2026, 12, 31, 9, 20)
+        with mock.patch("trading.us_open_bias.load_cfg", return_value=_CFG):
+            self.assertFalse(gap_allows_for_code("host", "000660", 4.5, now=now))
+
+    def test_chase_skips_wait_when_sector_aligned(self) -> None:
+        set_lookup(lambda code: 2.2)
+        now = datetime(2026, 12, 31, 9, 20)
+        daily = _daily(10000, 10450, 10480)
+        cfg = {
+            "max_change_pct": 8.0,
+            "gap_pct": 4.0,
+            "gap_wait_until": "10:00",
+            "chase_hard_pct": 25.0,
+        }
+        with mock.patch("trading.us_open_bias.load_cfg", return_value=_CFG):
+            chk = check_chase(daily, None, 10480, now, cfg, host="host", code="000660")
+        self.assertTrue(chk.ok)
+        self.assertIn("미국 섹터 동조", chk.detail)
+
+        set_lookup(lambda code: None)
+        with mock.patch("trading.us_open_bias.load_cfg", return_value=_CFG):
+            blocked = check_chase(daily, None, 10480, now, cfg, host="host", code="000660")
+        self.assertFalse(blocked.ok)
+        self.assertTrue(blocked.severe)
+
+
+if __name__ == "__main__":
+    unittest.main()
