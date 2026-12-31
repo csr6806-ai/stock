@@ -62,12 +62,15 @@ def effective_us_score(raw_score: float, corr_strength: str, corr_mult: dict | N
 def resolve_weight(cfg: dict, *, pick_mode: str, regime: str, regime_known: bool = True) -> float:
     if not bool(cfg.get("us_sector_enabled", True)):
         return 0.0
+    key = "us_sector_weight_morning" if pick_mode == "morning" else "us_sector_weight_pick"
     by_regime = cfg.get("us_sector_weight_by_regime") or {}
     weight = None
-    if regime_known and isinstance(by_regime, dict) and regime in by_regime:
+    # 퀀트 랩에서 모드 가중치를 승인하면 국면 표보다 그 값을 우선한다.
+    if bool(cfg.get("us_sector_weight_use_mode")) and key in cfg:
+        weight = cfg.get(key)
+    elif regime_known and isinstance(by_regime, dict) and regime in by_regime:
         weight = by_regime.get(regime)
     if weight is None:
-        key = "us_sector_weight_morning" if pick_mode == "morning" else "us_sector_weight_pick"
         weight = cfg.get(key, 0.55 if pick_mode == "morning" else 0.50)
     try:
         value = float(weight)
