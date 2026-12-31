@@ -76,6 +76,12 @@ function paramLabel(key: string): string {
   return PARAM_LABELS[key] || "기타 설정";
 }
 
+function candidateLabel(candidateId: string | undefined): string {
+  const match = String(candidateId || "").trim().match(/^ql_\d{8}_(\d+)$/);
+  if (!match) return "후보";
+  return `후보 ${Number(match[1])}`;
+}
+
 export function QuantLabPanel({
   data,
   warning,
@@ -171,7 +177,7 @@ export function QuantLabPanel({
           </tr>
           {shadow.map((row) => (
             <tr key={row.candidate_id}>
-              <td>{row.candidate_id}</td>
+              <td>{candidateLabel(row.candidate_id)}</td>
               <td>{fmt(row.candidate_oos_ev)}</td>
               <td>{fmt(row.oos_win_rate_pct)}</td>
               <td>{fmt(row.oos_avg_rr)}</td>
@@ -185,7 +191,7 @@ export function QuantLabPanel({
       <ul className="control-list">
         {shadow.map((row) => (
           <li key={`act-${row.candidate_id}`}>
-            <strong>{row.candidate_id}</strong>
+            <strong>{candidateLabel(row.candidate_id)}</strong>
             <div className="muted">
               {Object.entries(row.params || {})
                 .map(([key, value]) => `${paramLabel(key)} ${value}`)

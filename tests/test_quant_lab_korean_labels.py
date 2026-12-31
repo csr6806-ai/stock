@@ -19,6 +19,10 @@ class QuantLabKoreanLabelTest(unittest.TestCase):
         self.assertIn('"기타 설정"', source)
         self.assertNotIn("`${row.tag || \"-\"}`", source)
         self.assertNotIn("`${key} ${value}`", source)
+        self.assertIn("candidateLabel(row.candidate_id)", source)
+        self.assertIn("`후보 ${Number(match[1])}`", source)
+        self.assertNotIn("<td>{row.candidate_id}</td>", source)
+        self.assertNotIn("<strong>{row.candidate_id}</strong>", source)
 
 
 if __name__ == "__main__":
