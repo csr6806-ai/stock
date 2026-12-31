@@ -125,11 +125,20 @@ export async function POST(request: Request) {
         .eq("status", "PENDING")
         .gte("created_at", since)
         .limit(1);
+  const running = promote
+    ? { error: null, data: [] }
+    : await sb
+        .from("control_commands")
+        .select("id")
+        .eq("command_type", body.command_type)
+        .eq("status", "RUNNING")
+        .limit(1);
   const pendingRows = (!dup.error && Array.isArray(dup.data) ? dup.data : []) as Array<{
     id?: string;
     payload?: { candidate_id?: unknown } | null;
   }>;
-  if (pendingRows.length > 0) {
+  const runningRows = (!running.error && Array.isArray(running.data) ? running.data : []) as Array<{ id?: string }>;
+  if (pendingRows.length > 0 || runningRows.length > 0) {
     const blocked =
       !promote ||
       pendingRows.some((row) => String(row.payload?.candidate_id || "").trim() === candidateId);
@@ -138,7 +147,7 @@ export async function POST(request: Request) {
         {
           detail: promote
             ? "같은 후보 승인이 이미 대기 중이거나 실행 중입니다."
-            : "같은 명령이 이미 대기 중입니다.",
+            : "같은 명령이 이미 대기 중이거나 실행 중입니다.",
         },
         { status: 409 },
       );

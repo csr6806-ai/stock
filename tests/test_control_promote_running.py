@@ -14,7 +14,9 @@ class ControlPromoteRunningTest(unittest.TestCase):
         self.assertIn('.in("status", ["PENDING", "RUNNING"])', source)
         self.assertIn("같은 후보 승인이 이미 대기 중이거나 실행 중입니다.", source)
         self.assertIn('.eq("status", "PENDING")', source)
+        self.assertIn('.eq("status", "RUNNING")', source)
         self.assertIn(".gte(\"created_at\", since)", source)
+        self.assertIn("같은 명령이 이미 대기 중이거나 실행 중입니다.", source)
 
 
 if __name__ == "__main__":
