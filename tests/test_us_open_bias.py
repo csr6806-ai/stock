@@ -83,6 +83,25 @@ class TailwindGapTest(unittest.TestCase):
         self.assertTrue(blocked.severe)
 
 
+class LeadTickerConfirmTest(unittest.TestCase):
+    def tearDown(self) -> None:
+        set_lookup(None)
+
+    def test_weak_lead_ticker_keeps_gap_wait(self) -> None:
+        set_lookup(lambda code: {"us_return_pct": 2.0, "lead_return_pct": -1.2})
+        cfg = {**_CFG, "lead_confirm_enabled": True, "lead_ticker_floor_pct": -0.5}
+        now = datetime(2026, 12, 31, 9, 20)
+        with mock.patch("trading.us_open_bias.load_cfg", return_value=cfg):
+            self.assertFalse(gap_allows_for_code("host", "000660", 4.5, now=now, us_return_pct=2.0))
+
+    def test_missing_lead_ticker_uses_sector_only(self) -> None:
+        set_lookup(lambda code: {"us_return_pct": 2.0})
+        cfg = {**_CFG, "lead_confirm_enabled": True, "lead_ticker_floor_pct": -0.5}
+        now = datetime(2026, 12, 31, 9, 20)
+        with mock.patch("trading.us_open_bias.load_cfg", return_value=cfg):
+            self.assertTrue(gap_allows_for_code("host", "000660", 4.5, now=now, us_return_pct=2.0))
+
+
 class OpeningSortTest(unittest.TestCase):
     def tearDown(self) -> None:
         set_lookup(None)

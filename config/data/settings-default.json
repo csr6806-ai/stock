@@ -147,7 +147,7 @@
     "tailwind_min_us_pct": 0.8,
     "tailwind_max_gap_pct": 7.0,
     "tailwind_gap_slack_pct": 3.0,
-    "lead_confirm_enabled": false,
+    "lead_confirm_enabled": true,
     "lead_ticker_floor_pct": -0.5,
     "headwind_us_pct": -1.5,
     "headwind_size_mult": 0.85,
