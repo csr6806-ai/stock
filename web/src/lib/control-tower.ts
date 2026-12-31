@@ -16,5 +16,35 @@ export function isControlCommand(value: unknown): value is ControlCommandType {
   return typeof value === "string" && (CONTROL_COMMANDS as readonly string[]).includes(value);
 }
 
+const COMMAND_LABELS: Record<ControlCommandType, string> = {
+  PAUSE_AUTO_BUY: "자동매매 일시정지",
+  RESUME_AUTO_BUY: "자동매매 재개",
+  EMERGENCY_STOP: "긴급 정지",
+  RUN_PICK: "익일 추천 실행",
+  RUN_MORNING: "오전 추천 실행",
+  SYNC_NOW: "즉시 동기화",
+  RUN_QUANT_LAB: "퀀트 랩 검증",
+  PROMOTE_WEIGHT_CANDIDATE: "후보 승인 반영",
+  ROLLBACK_WEIGHTS: "직전 설정 복구",
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  PENDING: "대기",
+  RUNNING: "실행 중",
+  DONE: "완료",
+  FAILED: "실패",
+  EXPIRED: "만료",
+};
+
+export function controlCommandLabel(value: string | undefined): string {
+  if (value && value in COMMAND_LABELS) return COMMAND_LABELS[value as ControlCommandType];
+  return value || "-";
+}
+
+export function controlStatusLabel(value: string | undefined): string {
+  if (value && STATUS_LABELS[value]) return STATUS_LABELS[value];
+  return value || "-";
+}
+
 export const CONTROL_COLUMNS =
   "id, command_type, status, result_msg, created_at, executed_at";
