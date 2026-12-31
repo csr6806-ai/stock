@@ -1921,6 +1921,14 @@ def load_analytics(*, days: int = 30) -> dict:
                     key = str(exit_t)[:10]
                 if len(key) < 8 or key.startswith("None"):
                     continue
+                from utils.krx_calendar import is_krx_trading_day
+
+                try:
+                    exit_day = datetime.strptime(key[:10], "%Y-%m-%d").date()
+                except ValueError:
+                    continue
+                if not is_krx_trading_day(exit_day):
+                    continue
                 try:
                     pnl = float(getattr(t, "pnl", 0) or 0)
                 except Exception:
