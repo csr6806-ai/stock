@@ -253,6 +253,29 @@ export async function fetchReview(days = 7): Promise<Json> {
   if (!sb) {
     return { ...emptyReview(safeDays), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
   }
+  const windowSelect = `data_warning, as_of, updated_at, review_window:payload->windows->${safeDays}`;
+  const windowed = await sb
+    .from("dashboard_snapshots")
+    .select(windowSelect)
+    .eq("key", "review")
+    .maybeSingle();
+  const windowRow = windowed.data as Json | null;
+  const reviewWindow = windowRow?.review_window;
+  if (
+    !windowed.error &&
+    reviewWindow &&
+    typeof reviewWindow === "object" &&
+    !Array.isArray(reviewWindow)
+  ) {
+    const selected = reviewWindow as Json;
+    const { windows: _drop, ...rest } = selected;
+    return {
+      ...rest,
+      days: safeDays,
+      data_warning: String(windowRow?.data_warning || rest.data_warning || ""),
+      as_of: windowRow?.as_of || rest.as_of,
+    };
+  }
   const { data, error } = await sb
     .from("dashboard_snapshots")
     .select(SNAPSHOT_COLUMNS)
@@ -261,7 +284,7 @@ export async function fetchReview(days = 7): Promise<Json> {
   if (error || !data?.payload) {
     return {
       ...emptyReview(safeDays),
-      data_warning: error?.message || "review 스냅샷 없음 — 워커 sync 필요",
+      data_warning: error?.message || windowed.error?.message || "review 스냅샷 없음 — 워커 sync 필요",
     };
   }
   const payload = data.payload as Json;
