@@ -159,19 +159,21 @@ def _parse_ts(raw: Any) -> datetime | None:
     text = str(raw or "").strip()
     if not text:
         return None
+    try:
+        stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        stamp = None
+    if stamp is not None:
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=_KST)
+        return stamp
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y%m%d", "%Y-%m-%d"):
         try:
             stamp = datetime.strptime(text[:19] if fmt.startswith("%Y-%m-%d %H") else text[:10] if fmt == "%Y-%m-%d" else text[:8], fmt)
             return stamp.replace(tzinfo=_KST)
         except ValueError:
             continue
-    try:
-        stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=_KST)
-    return stamp
+    return None
 
 
 def _norm_code(raw: Any) -> str:
