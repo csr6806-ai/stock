@@ -29,5 +29,16 @@ class HolidaySyncTest(unittest.TestCase):
             self.assertEqual(path.read_text(encoding="utf-8").count("\n"), 1)
 
 
+class SplitFillStrategyTest(unittest.TestCase):
+    def test_partial_fills_keep_order_strategy(self) -> None:
+        trade_log._expected.clear()
+        trade_log.register_order("005930", "sell", strategy="auto_sell", qty=73, reason="익절", stk_nm="삼성카드")
+        first = trade_log._resolve_strategy("005930", "매도", 18)
+        second = trade_log._resolve_strategy("005930", "매도", 13)
+        self.assertEqual(first, "auto_sell")
+        self.assertEqual(second, "auto_sell")
+        trade_log._expected.clear()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -103,19 +103,24 @@ def _resolve_strategy(stk_cd: str, side_kr: str, fill_qty: int) -> str:
     code = normalize_stk_cd(stk_cd)
     side_norm = "buy" if side_kr == "매수" else "sell"
     with _lock:
+        fallback = None
         for idx, item in enumerate(_expected):
             if item.stk_cd != code or item.side != side_norm:
                 continue
-            if item.qty is not None and item.qty != fill_qty:
-                continue
-            strategy = item.strategy
-            del _expected[idx]
-            return strategy
-        for idx, item in enumerate(_expected):
-            if item.stk_cd == code and item.side == side_norm:
+            if item.qty is None or item.qty == fill_qty or item.qty > fill_qty:
                 strategy = item.strategy
-                del _expected[idx]
+                if item.qty is None or item.qty <= fill_qty:
+                    del _expected[idx]
+                else:
+                    item.qty -= fill_qty
                 return strategy
+            if fallback is None:
+                fallback = idx
+        if fallback is not None:
+            item = _expected[fallback]
+            strategy = item.strategy
+            del _expected[fallback]
+            return strategy
     return "미상"
 
 
@@ -340,6 +345,15 @@ def sync_day_log(host: str) -> SyncResult | None:
     rows, added = [], 0
     for e, remaining in zip(execs, _remaining_after(execs, held)):
         match = next((i for i, p in enumerate(pool) if p[:3] == (e.stk_nm, e.side, e.qty)), None)
+        if match is None:
+            match = next(
+                (
+                    i
+                    for i, p in enumerate(pool)
+                    if p[:2] == (e.stk_nm, e.side) and p[3] and p[3] != "미상"
+                ),
+                None,
+            )
         if match is None:
             match = next((i for i, p in enumerate(pool) if p[:2] == (e.stk_nm, e.side)), None)
         if match is None:
