@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { controlCommandLabel, controlStatusLabel, type ControlCommandType } from "@/lib/control-tower";
+import { controlCommandLabel, controlStatusLabel, controlTimeLabel, type ControlCommandType } from "@/lib/control-tower";
 
 export type ControlCommandRow = {
   id?: string;
@@ -89,8 +89,8 @@ export function ControlTowerPanel({
           <li key={row.id || `${row.command_type}-${row.created_at}`}>
             <strong>{controlCommandLabel(row.command_type)}</strong> · {controlStatusLabel(row.status)}
             <div className="muted">
-              {row.created_at || "-"}
-              {row.executed_at ? ` → ${row.executed_at}` : ""}
+              {controlTimeLabel(row.created_at) || "-"}
+              {row.executed_at ? ` → ${controlTimeLabel(row.executed_at)}` : ""}
             </div>
             {row.result_msg ? <div>{row.result_msg}</div> : null}
           </li>
