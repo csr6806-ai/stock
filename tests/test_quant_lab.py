@@ -54,6 +54,15 @@ class QuantLabTest(unittest.TestCase):
             1.7,
         )
         self.assertEqual(ql.next_session_day("2026-12-30"), "2027-01-04")
+        both = {("005930", "2026-12-30"): -3.5, ("005930", "2027-01-04"): 2.1}
+        self.assertEqual(
+            ql.match_realized_return(both, "005930", "2026-12-30", pick_mode="pick"),
+            2.1,
+        )
+        self.assertEqual(
+            ql.match_realized_return(both, "005930", "2026-12-30", pick_mode="morning"),
+            -3.5,
+        )
 
     def test_nextday_fill_is_not_counted_twice(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
