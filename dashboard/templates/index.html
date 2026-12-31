@@ -506,11 +506,12 @@
         <div class="flex flex-wrap gap-2 items-start justify-between mb-2">
           <div>
             <h2 class="text-sm font-semibold mb-1">보유기간 매도 점검</h2>
-            <p class="text-xs text-slate-500">단타(단기)는 당일 15:15, 역매공파는 5영업일, 스윙은 10영업일 안에 팔렸는지 봅니다. 당일 매도가 안 되면 다음 거래일 10:00에 사유를 알리고 매도합니다. 영업일은 매수일 다음 거래일부터 셉니다.</p>
+            <p class="text-xs text-slate-500">단타(단기)는 당일 15:15, 역매공파는 5영업일, 스윙은 10영업일 안에 팔렸는지 봅니다. 당일 매도가 안 되면 다음 거래일 10:00에 사유를 알리고 매도합니다. 매도가 실패하면 종목별 증권사 거절 사유가 아래에 나옵니다. 영업일은 매수일 다음 거래일부터 셉니다.</p>
           </div>
         </div>
         <p id="reviewHoldRules" class="text-xs text-slate-500 mb-2"></p>
-        <p id="reviewHoldSummary" class="text-xs text-slate-600 dark:text-slate-300 mb-2">기한 안 0 · 만기일 0 · 만기 청산 0 · 기한 초과 0 · 전략 미확인 0 · 기한 지난 보유 0</p>
+        <p id="reviewHoldSummary" class="text-xs text-slate-600 dark:text-slate-300 mb-2">기한 안 0 · 만기일 0 · 만기 청산 0 · 기한 초과 0 · 전략 미확인 0 · 기한 지난 보유 0 · 매도 실패 0</p>
+        <div id="holdFailRows" class="space-y-2 text-sm mb-2"></div>
         <div id="holdCheckRows" class="space-y-2 text-sm"></div>
       </div>
       <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
@@ -1273,10 +1274,32 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         el.appendChild(card);
       });
     }
-    function renderHoldChecks(el, rows){
+    function renderHoldFailures(el, rows){
+      if(!el) return;
       el.innerHTML='';
       const list=(rows||[]).slice();
-      if(!list.length){ el.innerHTML='<p class="text-slate-500 text-sm">이 기간에 보유기간을 점검할 청산·보유 기록이 없습니다.</p>'; return; }
+      if(!list.length) return;
+      const title=document.createElement('p');
+      title.className='text-xs font-medium text-rose-700 dark:text-rose-300';
+      title.textContent='보유기간 매도 실패 '+list.length+'건 · 카드를 열면 증권사 응답과 다음 확인이 보입니다.';
+      el.appendChild(title);
+      list.forEach(t=>{
+        const card=document.createElement('details');
+        card.className='review-item rounded-lg border border-slate-200 dark:border-slate-800 p-2 review-card-rail tone-bad';
+        card.open=true;
+        card.innerHTML=`<summary class="cursor-pointer flex justify-between gap-2 list-none"><strong>${escapeHtml(t.name||'-')}</strong><span class="status-chip tone-bad">매도 실패</span></summary>
+          <div class="text-xs text-slate-500 tabular mt-1">${escapeHtml(t.at||'-')} · ${escapeHtml(t.phase_label||'보유기간 매도')}${t.qty?` · ${escapeHtml(String(t.qty))}주`:''}</div>
+          ${t.hold_reason?`<div class="text-xs mt-1">매도하려던 사유: ${escapeHtml(t.hold_reason)}</div>`:''}
+          <div class="text-xs mt-1">${escapeHtml(t.fail_explain||'매도 주문이 실패했습니다.')}</div>
+          <pre class="mono-feed mt-1 text-slate-700 dark:text-slate-200">${escapeHtml(t.fail_message||'증권사 응답이 비어 있습니다.')}</pre>
+          <div class="text-xs mt-1.5 text-sky-700 dark:text-sky-300">→ ${escapeHtml(t.next_action||'미체결 주문과 팔 수 있는 수량을 확인하세요.')}</div>`;
+        el.appendChild(card);
+      });
+    }
+    function renderHoldChecks(el, rows, failCount){
+      el.innerHTML='';
+      const list=(rows||[]).slice();
+      if(!list.length){ el.innerHTML=failCount?'':'<p class="text-slate-500 text-sm">이 기간에 보유기간을 점검할 청산·보유 기록이 없습니다.</p>'; return; }
       list.forEach(t=>{
         const bad=t.hold_verdict==='overdue'||t.hold_verdict==='open_overdue';
         const tone=bad?'tone-bad':(t.hold_verdict==='unknown'?'tone-info':'tone-ok');
@@ -1419,7 +1442,8 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     }
     let reviewActiveKey='';
     function reviewRequestKey(){
-      const q=(document.getElementById('reviewSearch')?.value||reviewNameQ||'').trim();
+      const searchEl=document.getElementById('reviewSearch');
+      const q=((searchEl?searchEl.value:reviewNameQ)||'').trim();
       return [reviewDays, q, buySel.join(','), sellSel.join(','), deferSel.join(',')].join('|');
     }
     function finishReviewLoad(){
@@ -1485,12 +1509,14 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 border-l-4 border-l-rose-500"><div class="text-xs text-slate-500">매도 재주문</div><div class="text-2xl font-semibold tabular">${sell.total||0}</div><div class="text-xs text-slate-500">재주문 ${sell.reordered||0} · 실패 ${sell.reorder_failed||0} · 체결 ${sell.filled||0}</div></div>
         <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 border-l-4 border-l-amber-500"><div class="text-xs text-slate-500">유예매도</div><div class="text-2xl font-semibold tabular">${deferred.total||0}</div><div class="text-xs text-slate-500">실행 ${deferred.executed||0} · 긴급 ${deferred.escalated_sell||0} · 반등취소 ${deferred.invalidated_rebound||0} · 한도보류 ${deferred.budget_deferred||0}</div></div>`;
       const lines=d.summary_lines||[]; document.getElementById('reviewSummary').textContent=lines.length?lines.join('\n'):'요약 라인 없음';
-      const rq=(document.getElementById('reviewSearch')?.value||reviewNameQ||'').trim().toLowerCase();
+      const searchBox=document.getElementById('reviewSearch');
+      const rq=((searchBox?searchBox.value:reviewNameQ)||'').trim().toLowerCase();
       reviewNameQ=rq;
       const nameOk=r=>!rq || String(r.name||'').toLowerCase().includes(rq);
       const closedRows=closed.filter(nameOk);
       const hold=d.hold_review||{};
       const holdRows=(hold.rows||[]).filter(nameOk);
+      const holdFails=(hold.failures||[]).filter(nameOk);
       const buyRows=(buy.records||[]).filter(r=>(!buySel.length||buySel.includes(String(r.status||''))) && nameOk(r));
       const sellRows=(sell.records||[]).filter(r=>(!sellSel.length||sellSel.includes(String(r.status||''))) && nameOk(r));
       const deferRows=(deferred.records||[]).filter(r=>(!deferSel.length||deferSel.includes(String(r.status||''))) && nameOk(r));
@@ -1498,13 +1524,14 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       const holdRules=document.getElementById('reviewHoldRules');
       if(holdRules) holdRules.textContent=(hold.rules||[]).join(' · ');
       const holdSummary=document.getElementById('reviewHoldSummary');
-      if(holdSummary) holdSummary.textContent=`기한 안 ${hold.within||0} · 만기일 ${hold.deadline||0} · 만기 청산 ${hold.expiry||0} · 기한 초과 ${hold.overdue||0} · 전략 미확인 ${hold.unknown||0} · 기한 지난 보유 ${hold.open_overdue||0}`;
-      renderHoldChecks(document.getElementById('holdCheckRows'), holdRows);
+      if(holdSummary) holdSummary.textContent=`기한 안 ${hold.within||0} · 만기일 ${hold.deadline||0} · 만기 청산 ${hold.expiry||0} · 기한 초과 ${hold.overdue||0} · 전략 미확인 ${hold.unknown||0} · 기한 지난 보유 ${hold.open_overdue||0} · 매도 실패 ${holdFails.length}`;
+      renderHoldFailures(document.getElementById('holdFailRows'), holdFails);
+      renderHoldChecks(document.getElementById('holdCheckRows'), holdRows, holdFails.length);
       renderStatusChips(document.getElementById('buyStatusChips'), uniqueStatuses(buy.records,BUY_STATUS), buySel, BUY_STATUS, n=>{ buySel=n; loadReview(); });
       renderStatusChips(document.getElementById('sellStatusChips'), uniqueStatuses(sell.records,SELL_STATUS), sellSel, SELL_STATUS, n=>{ sellSel=n; loadReview(); });
       renderStatusChips(document.getElementById('deferStatusChips'), uniqueStatuses(deferred.records,DEFER_STATUS), deferSel, DEFER_STATUS, n=>{ deferSel=n; loadReview(); });
       const reviewStatus=document.getElementById('reviewFilterStatus');
-      if(reviewStatus) reviewStatus.textContent='적용 필터: '+reviewDays+'일 · 검색 '+(rq||'없음')+' · 청산 '+closedRows.length+'건 · 보유점검 '+holdRows.length+'건 · 매수 '+buyRows.length+'건 · 매도 '+sellRows.length+'건 · 유예 '+deferRows.length+'건';
+      if(reviewStatus) reviewStatus.textContent='적용 필터: '+reviewDays+'일 · 검색 '+(rq||'없음')+' · 청산 '+closedRows.length+'건 · 보유점검 '+holdRows.length+'건 · 매도실패 '+holdFails.length+'건 · 매수 '+buyRows.length+'건 · 매도 '+sellRows.length+'건 · 유예 '+deferRows.length+'건';
       const chipStatus=(id, selected, map, shown, total)=>{
         const el=document.getElementById(id); if(!el) return;
         const label=selected.length?selected.map(s=>statusLabel(map,s)).join(', '):'전체';
@@ -1526,7 +1553,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       });
       const hide=hideEmptyReview;
       const closedSec=document.getElementById('reviewClosedSec'); if(closedSec) closedSec.classList.toggle('hidden', hide && closedRows.length===0);
-      const holdSec=document.getElementById('reviewHoldSec'); if(holdSec) holdSec.classList.toggle('hidden', hide && holdRows.length===0);
+      const holdSec=document.getElementById('reviewHoldSec'); if(holdSec) holdSec.classList.toggle('hidden', hide && holdRows.length===0 && holdFails.length===0);
       const buySec=document.getElementById('reviewBuySec'); if(buySec) buySec.classList.toggle('hidden', hide && buyRows.length===0);
       const sellSec=document.getElementById('reviewSellSec'); if(sellSec) sellSec.classList.toggle('hidden', hide && sellRows.length===0);
       const deferSec=document.getElementById('reviewDeferSec'); if(deferSec) deferSec.classList.toggle('hidden', hide && deferRows.length===0);

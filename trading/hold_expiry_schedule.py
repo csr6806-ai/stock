@@ -29,7 +29,7 @@ def _host() -> str | None:
     return host if host and session.is_logged_in() else None
 
 
-def _sell_one(host: str, code: str, name: str, qty: int, price: int, reason: str) -> bool:
+def _sell_one(host: str, code: str, name: str, qty: int, price: int, reason: str) -> tuple[bool, str]:
     from trading.auto_stop import _sell, list_stops, remove_stop
     from utils.formatters import normalize_stk_cd
 
@@ -37,10 +37,12 @@ def _sell_one(host: str, code: str, name: str, qty: int, price: int, reason: str
     for entry in list_stops():
         if normalize_stk_cd(entry.stk_cd) != norm:
             continue
-        ok = _sell(host, entry, min(qty, entry.qty or qty), price, qty, "hold_expiry")
+        detail: list[str] = []
+        ok = _sell(host, entry, min(qty, entry.qty or qty), price, qty, "hold_expiry", detail_out=detail)
         if ok:
             remove_stop(norm)
-        return ok
+            return True, ""
+        return False, (detail[0] if detail else "자동 청산 매도 주문이 실패했습니다.")
     from api.kt10001 import fn_kt10001
     from trading.trade_log import register_order
     from utils.trade_strategy import strategy_scope
@@ -58,11 +60,21 @@ def _sell_one(host: str, code: str, name: str, qty: int, price: int, reason: str
             result = fn_kt10001(host, norm, qty, fill_priority=True)
     except Exception as exc:
         print(f"[hold_expiry] {name} 매도 오류: {exc}", flush=True)
-        return False
+        return False, str(exc)
     if result.get("return_code") not in (0, "0", None):
-        print(f"[hold_expiry] {name} 매도 실패: {result.get('return_msg')}", flush=True)
-        return False
-    return True
+        message = str(result.get("return_msg") or "알 수 없는 오류")
+        print(f"[hold_expiry] {name} 매도 실패: {message}", flush=True)
+        return False, message
+    return True, ""
+
+
+def _sell_result(seller, host: str, code: str, name: str, qty: int, price: int, reason: str) -> tuple[bool, str]:
+    result = seller(host, code, name, qty, price, reason)
+    if isinstance(result, tuple):
+        ok = bool(result[0])
+        detail = str(result[1] or "") if len(result) > 1 else ""
+        return ok, detail
+    return bool(result), ""
 
 
 def run_hold_period_schedule(
@@ -143,24 +155,47 @@ def run_hold_period_schedule(
         _notify("\n".join(lines), notify_fn)
         return "ok"
 
+    from trading.hold_expiry_log import explain_sell_failure, failure_summary, record_hold_sell
+
     seller = sell_fn or _sell_one
     sold = 0
     failed = 0
+    fail_rows: list[dict] = []
     for code, name, qty, price, reason in due_rows:
         lines.append(f"· {name}: {reason} → {qty}주 매도")
         _notify(f"[보유기간 매도] {name}\n사유: {reason}\n수량: {qty}주", notify_fn)
+        detail = ""
         try:
-            ok = bool(seller(use_host or "", code, name, qty, price, reason))
+            ok, detail = _sell_result(seller, use_host or "", code, name, qty, price, reason)
         except Exception as exc:
             ok = False
+            detail = str(exc)
             print(f"[hold_expiry] {name} 매도 예외: {exc}", flush=True)
+        explain, next_action = explain_sell_failure(detail) if not ok else ("", "")
+        record_hold_sell(
+            {
+                "at": stamp.isoformat(timespec="seconds"),
+                "phase": phase,
+                "code": code,
+                "name": name,
+                "qty": qty,
+                "price": price,
+                "hold_reason": reason,
+                "ok": ok,
+                "fail_message": "" if ok else (detail or "매도 주문이 실패했습니다."),
+                "fail_explain": explain,
+                "next_action": next_action,
+            }
+        )
         if ok:
             sold += 1
         else:
             failed += 1
-            lines.append(f"  매도 실패 · {name}")
+            lines.append(f"  매도 실패 · {name} · {detail or '사유 없음'}")
+            fail_rows.append({"name": name, "fail_message": detail or "사유 없음"})
     lines.append(f"매도 성공 {sold} · 실패 {failed} · 기한 안 {kept} · 전략 미확인 {unknown}")
     _notify("\n".join(lines), notify_fn)
     if failed:
-        raise RuntimeError(f"보유기간 매도 실패 {failed}건")
+        summary = failure_summary(fail_rows)
+        raise RuntimeError(f"보유기간 매도 실패 {failed}건" + (f" · {summary}" if summary else ""))
     return "ok"

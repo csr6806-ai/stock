@@ -480,7 +480,15 @@ _REASONS = {
 }
 
 
-def _sell(host: str, entry: StopEntry, qty: int, price: int, held_qty: int, reason: str) -> bool:
+def _sell(
+    host: str,
+    entry: StopEntry,
+    qty: int,
+    price: int,
+    held_qty: int,
+    reason: str,
+    detail_out: list[str] | None = None,
+) -> bool:
     from api.kt10001 import fn_kt10001
     from trading.trade_log import register_order
     from trading.safety_guard import record_trade_result
@@ -513,11 +521,16 @@ def _sell(host: str, entry: StopEntry, qty: int, price: int, held_qty: int, reas
             )
             result = fn_kt10001(host, entry.stk_cd, qty, fill_priority=True)
     except Exception as exc:
+        if detail_out is not None:
+            detail_out.append(str(exc))
         _notify(f"[ERR] 자동 청산 {entry.label} 매도 주문 오류: {exc} ({SELL_RETRY_SEC}초 후 재시도)")
         return False
     if result.get("return_code") not in (0, "0", None):
+        fail_msg = str(result.get("return_msg") or "알 수 없는 오류")
+        if detail_out is not None:
+            detail_out.append(fail_msg)
         _notify(
-            f"[ERR] 자동 청산 {entry.label} 매도 실패: {result.get('return_msg', '알 수 없는 오류')} "
+            f"[ERR] 자동 청산 {entry.label} 매도 실패: {fail_msg} "
             f"({SELL_RETRY_SEC}초 후 재시도)"
         )
         return False
