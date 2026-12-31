@@ -284,6 +284,28 @@ def run_morning(
     # [OK] 후보만 갭 분류 — 과열은 대기 큐 (약세장 시 ok_min 상향 반영)
     ok_items = [i for i in raw if i.score.total >= ok_min and not i.score.downtrend]
     split = classify_by_gap(ok_items, gap_of=lambda i: i.gap_pct)
+    kept_deferred = []
+    for item, gap in split.deferred:
+        us_ret = None
+        try:
+            raw = (item.us_sector or {}).get("us_return_pct")
+            us_ret = None if raw is None else float(raw)
+        except (TypeError, ValueError):
+            us_ret = None
+        allowed = False
+        try:
+            from trading.us_open_bias import gap_allows_for_code
+
+            allowed = gap_allows_for_code(
+                host, item.data.stk_cd, gap, now=result.run_at, us_return_pct=us_ret
+            )
+        except Exception as exc:
+            print(f"[morning] 미국 섹터 갭 확인 실패: {exc}", flush=True)
+        if allowed:
+            split.immediate.append(item)
+        else:
+            kept_deferred.append((item, gap))
+    split.deferred = kept_deferred
     deferred_codes = {i.data.stk_cd for i, _ in split.deferred}
     for item, g in split.deferred:
         item.gap_pct = g

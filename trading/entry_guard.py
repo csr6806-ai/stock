@@ -478,7 +478,16 @@ def check_macd(daily: pd.DataFrame, strategy: str | None) -> GuardCheck:
     return GuardCheck("macd", "MACD", ok, f"히스토그램 {h0:+.1f} → {h1:+.1f} (기준 {need})")
 
 
-def check_chase(daily: pd.DataFrame, minutes: list[dict] | None, price: int, now: datetime, cfg: dict) -> GuardCheck:
+def check_chase(
+    daily: pd.DataFrame,
+    minutes: list[dict] | None,
+    price: int,
+    now: datetime,
+    cfg: dict,
+    *,
+    host: str = "",
+    code: str = "",
+) -> GuardCheck:
     hist, today = _split_today(daily, now)
     if hist is None or hist.empty:
         return GuardCheck("chase", "추격", None, "일봉 부족", hard=True)
@@ -491,10 +500,22 @@ def check_chase(daily: pd.DataFrame, minutes: list[dict] | None, price: int, now
     detail = f"당일 {change:+.1f}% (< +{cap:g}%) · 시가 갭 {gap:+.1f}%"
     gap_hard = False
     if gap >= gap_cut:
-        held = not _before(now, cfg["gap_wait_until"]) and price >= opened
-        ok = ok and held
-        gap_hard = (not held) and _before(now, cfg["gap_wait_until"])
-        detail += f" ≥ +{gap_cut:g}% → {cfg['gap_wait_until']} 이후 시가({opened:,.0f}) 위 {'충족' if held else '미충족'}"
+        tailwind = False
+        if host and code:
+            try:
+                from trading.us_open_bias import gap_allows_for_code
+
+                tailwind = gap_allows_for_code(host, code, gap, now=now)
+            except Exception as exc:
+                print(f"[entry] 미국 섹터 갭 확인 실패: {exc}", flush=True)
+                tailwind = False
+        if tailwind:
+            detail += f" ≥ +{gap_cut:g}% · 미국 섹터 동조로 시초 대기 생략"
+        else:
+            held = not _before(now, cfg["gap_wait_until"]) and price >= opened
+            ok = ok and held
+            gap_hard = (not held) and _before(now, cfg["gap_wait_until"])
+            detail += f" ≥ +{gap_cut:g}% → {cfg['gap_wait_until']} 이후 시가({opened:,.0f}) 위 {'충족' if held else '미충족'}"
     hard_pct = float(cfg.get("chase_hard_pct", 25.0))
     severe = (not ok) and (change >= hard_pct or gap_hard)
     return GuardCheck("chase", "추격", ok, detail, severe=severe)
@@ -1526,6 +1547,7 @@ def check_entry_from_snapshot(
     credit_info: dict | None = None,
     new_entry: bool = True,
     entry_scope: str | None = None,
+    host: str = "",
 ) -> GuardResult:
     """브로커 중립 진입 검증 — 이미 수집한 시세 스냅샷만으로 판정 (키움 TR 미호출).
 
@@ -1585,7 +1607,7 @@ def check_entry_from_snapshot(
         ("vwap", "VWAP", lambda: check_vwap(minutes, price, cfg)),
         ("rsi", "RSI", None if no_daily else lambda: check_rsi(daily, strategy, cfg)),
         ("macd", "MACD", None if no_daily else lambda: check_macd(daily, strategy)),
-        ("chase", "추격", None if no_daily else lambda: check_chase(daily, minutes, price, now, cfg)),
+        ("chase", "추격", None if no_daily else lambda: check_chase(daily, minutes, price, now, cfg, host=host, code=code)),
         ("plan", "계획", _plan_check),
         (
             "early",
@@ -1693,6 +1715,7 @@ def check_entry(
         fundamentals=fundamentals if isinstance(fundamentals, dict) else None,
         credit_info=credit_info if isinstance(credit_info, dict) else None,
         new_entry=bool(new_entry),
+        host=host,
     )
     if source == SOURCE_MANUAL and cfg.get("manual_score_check", True) and not result.disabled:
         try:
@@ -1918,7 +1941,7 @@ def check_preflight(
         if daily is None:
             runners.append(("chase", "추격", None))
         else:
-            runners.append(("chase", "추격", lambda: check_chase(daily, minutes, price, now, cfg)))
+            runners.append(("chase", "추격", lambda: check_chase(daily, minutes, price, now, cfg, host=host, code=code)))
 
     for key, label, fn in runners:
         if fn is None:

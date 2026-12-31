@@ -141,6 +141,19 @@
     "us_sector_cache_ttl_sec": 1800,
     "us_sector_max_stale_hours": 12
   },
+  "us_open_bias": {
+    "enabled": true,
+    "window_until": "10:00",
+    "tailwind_min_us_pct": 0.8,
+    "tailwind_max_gap_pct": 7.0,
+    "tailwind_gap_slack_pct": 3.0,
+    "lead_confirm_enabled": false,
+    "lead_ticker_floor_pct": -0.5,
+    "headwind_us_pct": -1.5,
+    "headwind_size_mult": 0.85,
+    "queue_release_min_strength": 100.0,
+    "open_sort_score_band": 3
+  },
   "pick_filter": {
     "exclude_held_in_pick": true,
     "respect_sector_cap": true,
