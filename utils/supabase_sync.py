@@ -50,8 +50,8 @@ _SYNC_DEFAULTS: dict[str, Any] = {
     "event_timeout_sec": 8.0,
     "snapshot_timeout_sec": 15.0,
     "max_retries": 2,
-    "sync_external_accounts": True,
-    "sync_trailing_review": True,
+    "sync_external_accounts": False,
+    "sync_trailing_review": False,
     "trailing_review_limit": 200,
 }
 
@@ -632,9 +632,16 @@ def _safe_upsert(
         out[key] = _redact(f"{type(exc).__name__}: {exc}")
 
 
-def _push_external(out: dict[str, str], client: httpx.Client, *, force: bool = False) -> None:
+def _push_external(
+    out: dict[str, str],
+    client: httpx.Client,
+    *,
+    force: bool = False,
+    required: bool = False,
+) -> None:
     cfg = sync_settings()
-    if not cfg.get("sync_external_accounts", True):
+    if not required and not cfg.get("sync_external_accounts", False):
+        out["external_accounts"] = "skip: disabled"
         return
     try:
         from dashboard.data_loader import load_external_accounts_analysis
@@ -694,9 +701,16 @@ def _trailing_snapshot(limit: int) -> dict | None:
     }
 
 
-def _push_trailing(out: dict[str, str], client: httpx.Client, *, force: bool = False) -> None:
+def _push_trailing(
+    out: dict[str, str],
+    client: httpx.Client,
+    *,
+    force: bool = False,
+    required: bool = False,
+) -> None:
     cfg = sync_settings()
-    if not cfg.get("sync_trailing_review", True):
+    if not required and not cfg.get("sync_trailing_review", False):
+        out["trailing_mfe_review"] = "skip: disabled"
         return
     try:
         limit = int(cfg.get("trailing_review_limit") or 200)
@@ -715,8 +729,8 @@ def push_external_snapshots(*, force: bool = False) -> dict[str, str]:
         return {"error": "SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY 필요"}
     timeout = float(sync_settings().get("snapshot_timeout_sec") or 15.0)
     with _client(timeout) as client:
-        _push_external(out, client, force=force)
-        _push_trailing(out, client, force=force)
+        _push_external(out, client, force=force, required=True)
+        _push_trailing(out, client, force=force, required=True)
     return out
 
 

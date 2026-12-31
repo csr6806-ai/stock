@@ -215,8 +215,8 @@ class SupabaseSyncSafetyTest(unittest.TestCase):
         self.assertNotIn("days", review)
         self.assertEqual(set(review["windows"]), {"1", "3", "7"})
         self.assertEqual(out.get("review"), "ok")
-        self.assertTrue(str(out.get("external_accounts_all") or "").startswith("skip"))
-        self.assertTrue(str(out.get("trailing_mfe_review") or "").startswith("skip"))
+        self.assertEqual(out.get("external_accounts"), "skip: disabled")
+        self.assertEqual(out.get("trailing_mfe_review"), "skip: disabled")
 
         calls.clear()
         with mock.patch.object(ss, "upsert_snapshot", side_effect=fake_upsert), mock.patch(
