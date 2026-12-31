@@ -782,9 +782,15 @@ def snapshot_payload(root: Path | None = None) -> dict[str, Any]:
         }
     tags = list((report.get("segments") or {}).get("signal_tag") or [])
     ranked = sorted(tags, key=lambda row: float(row.get("ev_pct") or 0.0), reverse=True)
+    live_status = {
+        str(row.get("candidate_id") or ""): str(row.get("status") or "")
+        for row in _load_candidates(paths["candidates"])
+    }
     shadow = []
     for cand in report.get("candidates") or []:
-        if cand.get("status") != "SHADOW":
+        candidate_id = str(cand.get("candidate_id") or "")
+        status = live_status.get(candidate_id) or str(cand.get("status") or "")
+        if status != "SHADOW":
             continue
         shadow.append({
             "candidate_id": cand.get("candidate_id"),
