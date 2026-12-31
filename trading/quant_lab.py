@@ -319,16 +319,24 @@ def _matched_fill_day(
     return None
 
 
+def _combine_trip_returns(values: list[float]) -> float:
+    """같은 날 같은 종목의 매매 수익률을 이어서 반영한다."""
+    factor = 1.0
+    for value in values:
+        factor *= 1.0 + (float(value) / 100.0)
+    return (factor - 1.0) * 100.0
+
+
 def _trade_returns(root: Path) -> dict[tuple[str, str], float]:
     """체결 복기 수익률. 실패하면 빈 dict."""
-    out: dict[tuple[str, str], float] = {}
+    grouped: dict[tuple[str, str], list[float]] = {}
     try:
         from trading.trade_review import review_trades
 
         review = review_trades(90)
         trips = list(getattr(review, "trips", []) or [])
     except Exception:
-        return out
+        return {}
     for trip in trips:
         code = _norm_code(getattr(trip, "code", ""))
         entry = getattr(trip, "entry_time", None)
@@ -336,10 +344,10 @@ def _trade_returns(root: Path) -> dict[tuple[str, str], float]:
             continue
         day = entry.strftime("%Y-%m-%d") if hasattr(entry, "strftime") else str(entry)[:10]
         try:
-            out[(code, day)] = float(trip.pnl_pct)
+            grouped.setdefault((code, day), []).append(float(trip.pnl_pct))
         except Exception:
             continue
-    return out
+    return {key: _combine_trip_returns(values) for key, values in grouped.items() if values}
 
 
 def _record(

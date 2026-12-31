@@ -84,6 +84,20 @@ class QuantLabTest(unittest.TestCase):
             self.assertEqual(closed[0]["return_pct"], 1.7)
             self.assertTrue(str(closed[0]["ts"]).startswith("2026-12-30"))
 
+    def test_same_day_trips_keep_earlier_return(self) -> None:
+        class _Trip:
+            def __init__(self, code: str, day: str, pnl: float) -> None:
+                self.code = code
+                self.entry_time = datetime.strptime(day, "%Y-%m-%d")
+                self.pnl_pct = pnl
+
+        review = type("Review", (), {"trips": [_Trip("005930", "2026-12-30", 10.0), _Trip("005930", "2026-12-30", -10.0)]})()
+        with mock.patch("trading.trade_review.review_trades", return_value=review):
+            realized = ql._trade_returns(Path("."))
+        self.assertIn(("005930", "2026-12-30"), realized)
+        self.assertAlmostEqual(realized[("005930", "2026-12-30")], -1.0)
+        self.assertNotEqual(realized[("005930", "2026-12-30")], -10.0)
+
     def test_shared_fill_is_counted_once(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
