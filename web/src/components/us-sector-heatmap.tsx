@@ -14,6 +14,22 @@ export type SectorTile = {
   fallback_used?: string;
 };
 
+const FALLBACK_KO: Record<string, string> = {
+  MAP_MISSING: "매핑 없음",
+  PROXY_QQQ_SPY: "QQQ·SPY 대체",
+  UNMAPPED: "미매핑",
+  DISABLED: "사용 안 함",
+  DOMESTIC: "국내 기준",
+  TICKER: "개별 종목 시세",
+  CACHE_MISS: "캐시 없음",
+};
+
+function fallbackLabel(code: string | undefined): string {
+  const raw = String(code || "").trim();
+  if (!raw) return "";
+  return FALLBACK_KO[raw] || "기타 폴백";
+}
+
 function heatClass(ret: number | null | undefined): string {
   if (ret == null || Number.isNaN(ret)) return "sector-tile sector-flat";
   if (ret >= 1.5) return "sector-tile sector-up-strong";
@@ -84,7 +100,7 @@ export function UsSectorHeatmap({
               <span>{label}</span>
               <span className="muted">
                 {row.corr_strength || "-"}
-                {row.fallback_used ? ` · ${row.fallback_used}` : ""}
+                {fallbackLabel(row.fallback_used) ? ` · ${fallbackLabel(row.fallback_used)}` : ""}
               </span>
             </button>
           );
@@ -99,7 +115,7 @@ export function UsSectorHeatmap({
           <p>GICS {selected.gics_major || "-"} · 연관성 {selected.corr_strength || "-"}</p>
           <p>미국 ETF {(selected.us_etfs || []).join(", ") || "-"}</p>
           <p>한국 종목 {(selected.kr_codes || []).join(", ") || "-"}</p>
-          {selected.fallback_used ? <p>폴백 {selected.fallback_used}</p> : null}
+          {fallbackLabel(selected.fallback_used) ? <p>폴백 {fallbackLabel(selected.fallback_used)}</p> : null}
         </div>
       ) : null}
     </section>
