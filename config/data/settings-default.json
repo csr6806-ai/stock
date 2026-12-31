@@ -866,8 +866,8 @@
     "event_timeout_sec": 8.0,
     "snapshot_timeout_sec": 15.0,
     "max_retries": 2,
-    "sync_external_accounts": true,
-    "sync_trailing_review": true,
+    "sync_external_accounts": false,
+    "sync_trailing_review": false,
     "trailing_review_limit": 200
   },
   "dashboard_schedule": {

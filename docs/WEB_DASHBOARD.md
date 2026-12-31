@@ -50,7 +50,7 @@ npm run sync:vercel-env  # .env.local → Vercel env
 ```
 
 `main` 머지 후 **Vercel Production이 자동 배포**합니다. 웹 UI 변경은 텔레그램 `restart` / Oracle 봇 재기동이 필요 없습니다(봇·매매 프로세스와 별개).  
-헤더·로그인에 표시되는 UI 버전은 `web/src/lib/dashboard-version.ts` 의 `DASHBOARD_UI_VERSION`(현재 `v5.61`)이며, 운영 정본은 `utils/app_version.py` 와 맞춥니다. 형식은 `v5.61` 이고, 소스 배포마다 minor 를 올립니다.
+헤더·로그인에 표시되는 UI 버전은 `web/src/lib/dashboard-version.ts` 의 `DASHBOARD_UI_VERSION`(현재 `v5.62`)이며, 운영 정본은 `utils/app_version.py` 와 맞춥니다. 형식은 `v5.62` 이고, 소스 배포마다 minor 를 올립니다.
 
 Production URL 을 `NEXT_PUBLIC_SITE_URL` 에 넣고 다시 `sync:vercel-env` → Redeploy.
 
@@ -68,7 +68,7 @@ python -m utils.supabase_sync push
 python -m utils.supabase_sync push --force
 ```
 
-- `push`: overview / positions / analytics / review(1·3·7일) / 외부계좌 / 트레일링 복기 스냅샷 + 최근 이벤트 배치. 내용이 같으면 스냅샷 전송을 건너뛰고 `"skip: unchanged"` 를 남긴다. 이미 올린 이벤트 키는 다시 보내지 않는다. `--force` 는 이 비교를 건너뛴다.
+- `push`: overview / positions / analytics / review(1·3·7일) + 최근 이벤트 배치. 외부계좌·트레일링 복기는 웹이 읽지 않아 기본으로 올리지 않고, `push-external` 로만 올린다. 내용이 같으면 스냅샷 전송을 건너뛰고 `"skip: unchanged"` 를 남긴다. 이미 올린 이벤트 키는 다시 보내지 않는다. `--force` 는 이 비교를 건너뛴다.
 - `push-events`: 이벤트만 배치 적재. `push-external`: 외부계좌·트레일링 복기만 업서트
 - 텔레그램 이벤트 기록 시 `record_dashboard_event` 가 설정돼 있으면 큐에만 넣고 즉시 반환한다. 백그라운드 워커가 배치로 전송한다.
 
