@@ -314,9 +314,12 @@ def sync_day_log(host: str) -> SyncResult | None:
 
     day, tag = _today_key(), mode_file_tag()
     path = log_csv_path(day)
-    if datetime.now().weekday() >= 5:
+    from utils.krx_calendar import krx_closed_reason
+
+    closed = krx_closed_reason(datetime.now())
+    if closed:
         buy, sell = _read_csv_turnover(path)
-        note = "주말(휴장일) — 키움 당일 체결 조회가 직전 거래일 체결을 돌려줘 동기화하지 않음"
+        note = f"{closed} — 키움 당일 체결 조회가 직전 거래일 체결을 돌려줘 동기화하지 않음"
         return SyncResult(path, len(_read_rows(path)), 0, buy, sell, note)
     execs = _fetch_executions(host)
     if execs is None:
