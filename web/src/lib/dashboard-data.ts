@@ -187,7 +187,15 @@ export function snapshotEtag(updatedAt: string): string {
   return `"${updatedAt}"`;
 }
 
-const PULSE_KEYS = ["overview", "positions", "analytics", "review"] as const;
+const PULSE_KEYS = [
+  "overview",
+  "positions",
+  "analytics",
+  "review",
+  "us_sectors",
+  "signal_tags",
+  "quant_lab",
+] as const;
 
 /** 스냅샷 updated_at 을 한 번에 읽어 폴링 요청 수를 줄인다. */
 export async function fetchPulse(opts: { category?: string; q?: string }): Promise<Record<string, string>> {
@@ -197,6 +205,9 @@ export async function fetchPulse(opts: { category?: string; q?: string }): Promi
     positions: "",
     analytics: "",
     review: "",
+    us_sectors: "",
+    signal_tags: "",
+    quant_lab: "",
     events: "",
   };
   if (!sb) return out;
@@ -215,7 +226,16 @@ export async function fetchPulse(opts: { category?: string; q?: string }): Promi
 }
 
 export function pulseToken(pulse: Record<string, string>): string {
-  return ["overview", "positions", "analytics", "review", "events"]
+  return [
+    "overview",
+    "positions",
+    "analytics",
+    "review",
+    "us_sectors",
+    "signal_tags",
+    "quant_lab",
+    "events",
+  ]
     .map((key) => `${key}:${pulse[key] || ""}`)
     .join("|");
 }
