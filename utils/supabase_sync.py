@@ -731,6 +731,39 @@ def _lean_review_window(window: dict) -> dict:
     return {k: v for k, v in window.items() if k not in _REVIEW_DROP_KEYS}
 
 
+_REVIEW_DETAIL_MAX = 400
+
+
+def _clip_review_records(window: dict, limit: int = _REVIEW_DETAIL_MAX) -> dict:
+    """복기 표가 보여 주는 상세 문구를 저장 전에 자른다."""
+    out = dict(window)
+    for side in ("buy", "sell", "deferred"):
+        block = out.get(side)
+        if not isinstance(block, dict):
+            continue
+        records = block.get("records")
+        if not isinstance(records, list):
+            continue
+        clipped = []
+        changed = False
+        for row in records:
+            if not isinstance(row, dict):
+                clipped.append(row)
+                continue
+            slim = dict(row)
+            for key in ("detail", "reason_detail"):
+                value = slim.get(key)
+                if isinstance(value, str) and len(value) > limit:
+                    slim[key] = _clip(value, limit)
+                    changed = True
+            clipped.append(slim)
+        if changed:
+            slim_block = dict(block)
+            slim_block["records"] = clipped
+            out[side] = slim_block
+    return out
+
+
 def _cap_review_window(window: dict, limit: int = 80) -> dict:
     out = dict(window)
     for side in ("buy", "sell", "deferred"):
@@ -749,8 +782,8 @@ def _cap_review_window(window: dict, limit: int = 80) -> dict:
 def _review_snapshot(loader: Any) -> dict:
     windows: dict[str, Any] = {}
     for days in (1, 3, 7):
-        windows[str(days)] = _lean_review_window(
-            _cap_review_window(loader.load_trade_review(days=days))
+        windows[str(days)] = _clip_review_records(
+            _lean_review_window(_cap_review_window(loader.load_trade_review(days=days)))
         )
     base = windows.get("7") or {}
     return {

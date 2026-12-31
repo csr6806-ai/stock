@@ -229,6 +229,24 @@ class SupabaseSyncLeanTest(unittest.TestCase):
         self.assertNotIn("guide", slim)
         self.assertNotIn("warning_labels", slim)
 
+    def test_review_snapshot_clips_long_detail(self) -> None:
+        from utils import supabase_sync as ss
+
+        window = {
+            "buy": {
+                "total": 1,
+                "records": [{"name": "삼성전자", "detail": "가" * 500, "reason_detail": "나" * 20}],
+            },
+            "sell": {"total": 0, "records": []},
+            "deferred": {"total": 0, "records": []},
+        }
+        clipped = ss._clip_review_records(window, limit=400)
+        row = clipped["buy"]["records"][0]
+        self.assertEqual(len(row["detail"]), 400)
+        self.assertTrue(row["detail"].endswith("…"))
+        self.assertEqual(row["reason_detail"], "나" * 20)
+        self.assertEqual(clipped["buy"]["total"], 1)
+
     def test_review_snapshot_caps_records_but_keeps_total(self) -> None:
         from utils import supabase_sync as ss
 
