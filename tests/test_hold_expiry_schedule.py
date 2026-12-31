@@ -134,7 +134,10 @@ class HoldExpiryScheduleTest(unittest.TestCase):
         from trading.hold_expiry_log import backfill_from_journal, load_hold_sells
 
         text = (
-            "Dec 30 15:15:04 [hold_expiry] HLB제약 매도 실패: "
+            "Dec 30 15:15:03 instance run_ai_stock.sh[1]: [보유기간 매도] HLB제약\n"
+            "Dec 30 15:15:03 instance run_ai_stock.sh[1]: 사유: 단타 당일 청산(15:15 도달)\n"
+            "Dec 30 15:15:03 instance run_ai_stock.sh[1]: 수량: 3주\n"
+            "Dec 30 15:15:04 instance run_ai_stock.sh[1]: [hold_expiry] HLB제약 매도 실패: "
             "[2000](800033:모의투자 매도가능수량이 부족합니다.)\n"
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -143,6 +146,9 @@ class HoldExpiryScheduleTest(unittest.TestCase):
             self.assertEqual(backfill_from_journal(text, year=2026, phase="close", path=path), 0)
             rows = load_hold_sells(path=path)
         self.assertEqual(rows[0]["name"], "HLB제약")
+        self.assertEqual(rows[0]["at"], "2026-12-30T15:15:04+09:00")
+        self.assertEqual(rows[0]["qty"], 3)
+        self.assertIn("15:15", rows[0]["hold_reason"])
         self.assertIn("800033", rows[0]["fail_message"])
 
     def test_dashboard_lists_hold_schedules(self) -> None:
