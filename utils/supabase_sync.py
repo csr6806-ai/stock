@@ -53,6 +53,7 @@ _SYNC_DEFAULTS: dict[str, Any] = {
     "sync_external_accounts": False,
     "sync_trailing_review": False,
     "trailing_review_limit": 200,
+    "snapshot_push_interval_sec": 60,
 }
 
 _RETRY_STATUS = {429, 500, 502, 503, 504}
@@ -67,6 +68,8 @@ _drop_count = 0
 _last_success_at = ""
 _event_key_supported: bool | None = None
 _atexit_registered = False
+_snapshot_thread: threading.Thread | None = None
+_snapshot_stop = threading.Event()
 
 
 def _env(name: str, *alts: str) -> str:
@@ -524,6 +527,38 @@ def push_event_best_effort(row: dict) -> None:
         pass
 
 
+def start_snapshot_sync_loop() -> bool:
+    """설정된 경우에만 스냅샷을 주기적으로 올린다. 해시가 같으면 push_all 이 업로드를 건너뛴다."""
+    global _snapshot_thread
+    if not is_configured() or not sync_settings().get("enabled", True):
+        return False
+    interval = float(sync_settings().get("snapshot_push_interval_sec") or 0)
+    if interval <= 0:
+        return False
+    with _worker_lock:
+        if _snapshot_thread is not None and _snapshot_thread.is_alive():
+            return True
+        _snapshot_stop.clear()
+        _snapshot_thread = threading.Thread(
+            target=_snapshot_sync_loop,
+            args=(max(5.0, interval),),
+            name="supabase-snapshot-sync",
+            daemon=True,
+        )
+        _snapshot_thread.start()
+    return True
+
+
+def _snapshot_sync_loop(interval: float) -> None:
+    while not _snapshot_stop.is_set():
+        try:
+            push_all()
+        except Exception:
+            pass
+        if _snapshot_stop.wait(interval):
+            break
+
+
 def flush_event_queue(*, timeout: float = 3.0) -> bool:
     """큐에 남은 이벤트를 제한 시간 안에 비운다."""
     deadline = time.monotonic() + max(0.1, float(timeout))
@@ -538,7 +573,12 @@ def flush_event_queue(*, timeout: float = 3.0) -> bool:
 
 
 def _reset_runtime_for_tests() -> None:
-    global _queue, _queue_maxsize, _worker, _drop_count, _event_key_supported, _last_success_at
+    global _queue, _queue_maxsize, _worker, _drop_count, _event_key_supported, _last_success_at, _snapshot_thread
+    _snapshot_stop.set()
+    snap = _snapshot_thread
+    if snap is not None and snap.is_alive() and snap is not threading.current_thread():
+        snap.join(timeout=1.0)
+    _snapshot_thread = None
     _worker_stop.set()
     worker = _worker
     if worker is not None and worker.is_alive() and worker is not threading.current_thread():
