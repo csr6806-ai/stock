@@ -111,13 +111,20 @@ export async function POST(request: Request) {
   const since = new Date(Date.now() - 60_000).toISOString();
   const candidateId = String(payload.candidate_id || "").trim();
   const promote = body.command_type === "PROMOTE_WEIGHT_CANDIDATE";
-  const dup = await sb
-    .from("control_commands")
-    .select(promote ? "id, payload" : "id")
-    .eq("command_type", body.command_type)
-    .eq("status", "PENDING")
-    .gte("created_at", since)
-    .limit(promote ? 20 : 1);
+  const dup = promote
+    ? await sb
+        .from("control_commands")
+        .select("id, payload")
+        .eq("command_type", body.command_type)
+        .in("status", ["PENDING", "RUNNING"])
+        .limit(50)
+    : await sb
+        .from("control_commands")
+        .select("id")
+        .eq("command_type", body.command_type)
+        .eq("status", "PENDING")
+        .gte("created_at", since)
+        .limit(1);
   const pendingRows = (!dup.error && Array.isArray(dup.data) ? dup.data : []) as Array<{
     id?: string;
     payload?: { candidate_id?: unknown } | null;
@@ -127,7 +134,14 @@ export async function POST(request: Request) {
       !promote ||
       pendingRows.some((row) => String(row.payload?.candidate_id || "").trim() === candidateId);
     if (blocked) {
-      return NextResponse.json({ detail: "같은 명령이 이미 대기 중입니다." }, { status: 409 });
+      return NextResponse.json(
+        {
+          detail: promote
+            ? "같은 후보 승인이 이미 대기 중이거나 실행 중입니다."
+            : "같은 명령이 이미 대기 중입니다.",
+        },
+        { status: 409 },
+      );
     }
   }
   const expires = new Date(Date.now() + 5 * 60_000).toISOString();
