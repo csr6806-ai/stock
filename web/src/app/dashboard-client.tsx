@@ -261,6 +261,7 @@ export function DashboardClient() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [lastFetchMs, setLastFetchMs] = useState(() => Date.now());
   const [pollingPaused, setPollingPaused] = useState(false);
+  const [pageHidden, setPageHidden] = useState(false);
   const [copyMsg, setCopyMsg] = useState("");
   const [briefingOpen, setBriefingOpen] = useState(false);
   const [toast, setToast] = useState<ToastState>(null);
@@ -367,11 +368,25 @@ export function DashboardClient() {
     void refresh();
   }, [refresh]);
 
+  const pollingPausedRef = useRef(pollingPaused);
+  pollingPausedRef.current = pollingPaused;
+
   useEffect(() => {
-    if (pollingPaused) return;
+    const onVisibility = () => {
+      const hidden = document.visibilityState === "hidden";
+      setPageHidden(hidden);
+      if (!hidden && !pollingPausedRef.current) void refresh();
+    };
+    setPageHidden(document.visibilityState === "hidden");
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [refresh]);
+
+  useEffect(() => {
+    if (pollingPaused || pageHidden) return;
     const id = setInterval(() => void refresh(), POLL_MS);
     return () => clearInterval(id);
-  }, [refresh, pollingPaused]);
+  }, [refresh, pollingPaused, pageHidden]);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
