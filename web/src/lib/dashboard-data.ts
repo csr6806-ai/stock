@@ -211,17 +211,18 @@ export async function fetchPulse(opts: { category?: string; q?: string }): Promi
     events: "",
   };
   if (!sb) return out;
-  const { data, error } = await sb
-    .from("dashboard_snapshots")
-    .select("key, updated_at")
-    .in("key", [...PULSE_KEYS]);
+  const [snapshotResult, events] = await Promise.all([
+    sb.from("dashboard_snapshots").select("key, updated_at").in("key", [...PULSE_KEYS]),
+    fetchEventsCursor(opts),
+  ]);
+  const { data, error } = snapshotResult;
   if (!error && Array.isArray(data)) {
     for (const row of data) {
       const key = String(row.key || "");
       if (key in out && row.updated_at) out[key] = String(row.updated_at);
     }
   }
-  out.events = await fetchEventsCursor(opts);
+  out.events = events;
   return out;
 }
 
