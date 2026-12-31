@@ -126,6 +126,47 @@ class HeadwindSizeTest(unittest.TestCase):
             self.assertEqual(headwind_size_mult("host", "000660", now=now, held=True), 1.0)
 
 
+class GapQueueReleaseTest(unittest.TestCase):
+    def tearDown(self) -> None:
+        set_lookup(None)
+
+    def test_tailwind_lowers_early_release_strength(self) -> None:
+        from trading.gap_queue import STATUS_READY, STATUS_WAITING, evaluate_gap_queue_entry
+        from trading.entry_guard import GuardCheck
+
+        cfg = {
+            "gap_wait_until": "10:00",
+            "gap_queue_expire": "11:30",
+            "gap_early_release_enabled": True,
+            "gap_early_release_from": "09:30",
+            "gap_early_release_min_strength": 115.0,
+            "gap_early_release_last_min_strength": 100.0,
+            "vwap_max_premium_pct": 3.0,
+            "min_strength": 100.0,
+            "block_strength": 90.0,
+        }
+        now = datetime(2026, 12, 31, 9, 40)
+        vwap = GuardCheck("vwap", "VWAP", True, "vwap")
+        strength = GuardCheck("strength", "체결강도", True, "strength")
+        set_lookup(lambda code: {"us_return_pct": 1.5, "lead_return_pct": 0.4})
+        with mock.patch("trading.entry_guard.check_vwap", return_value=vwap), mock.patch(
+            "trading.entry_guard.check_strength", return_value=strength
+        ), mock.patch("trading.us_open_bias.load_cfg", return_value={**_CFG, "lead_confirm_enabled": True, "queue_release_min_strength": 100.0}):
+            ready, _ = evaluate_gap_queue_entry(
+                now=now, price=10000, minutes=[{"close": 10000}], strength=102.0, cfg=cfg, host="host", code="000660"
+            )
+        self.assertEqual(ready, STATUS_READY)
+
+        set_lookup(lambda code: {"us_return_pct": -0.4, "lead_return_pct": 0.2})
+        with mock.patch("trading.entry_guard.check_vwap", return_value=vwap), mock.patch(
+            "trading.entry_guard.check_strength", return_value=strength
+        ), mock.patch("trading.us_open_bias.load_cfg", return_value={**_CFG, "lead_confirm_enabled": True}):
+            waiting, _ = evaluate_gap_queue_entry(
+                now=now, price=10000, minutes=[{"close": 10000}], strength=102.0, cfg=cfg, host="host", code="000660"
+            )
+        self.assertEqual(waiting, STATUS_WAITING)
+
+
 class OpeningSortTest(unittest.TestCase):
     def tearDown(self) -> None:
         set_lookup(None)

@@ -528,6 +528,8 @@ def recheck_gap_queue_item(
     minutes: list[dict] | None = None,
     strength: list[float] | None = None,
     cfg: dict | None = None,
+    host: str = "",
+    code: str = "",
 ) -> tuple[str, str]:
     """갭 대기 큐 종목 재검증 — gap_wait_until 이후 VWAP·체결강도, 만료 시 expired.
 
@@ -536,7 +538,7 @@ def recheck_gap_queue_item(
     from trading.gap_queue import evaluate_gap_queue_entry
 
     return evaluate_gap_queue_entry(
-        now=now, price=price, minutes=minutes, strength=strength, cfg=cfg or get_entry_guard()
+        now=now, price=price, minutes=minutes, strength=strength, cfg=cfg or get_entry_guard(), host=host, code=code
     )
 
 
