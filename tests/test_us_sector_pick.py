@@ -26,7 +26,7 @@ from overseas.sector_map import (
     score_stock,
 )
 from trading.kiwoom_tr_manager import FlowData
-from trading.morning_pick import MorningItem, MorningResult, morning_blocks
+from trading.morning_pick import MorningItem, MorningResult, morning_blocks, morning_us_ok_relax_pts
 from trading.nextday_pick import PickResult, _compute_rank_score, pick_blocks
 from trading.smart_score import SmartScore
 
@@ -209,6 +209,50 @@ class LeadBlendTest(unittest.TestCase):
         meta = score_stock("000660", ctx)
         self.assertAlmostEqual(meta["us_return_pct"], 2.0)
         self.assertIsNone(meta["lead_return_pct"])
+
+
+class MorningOkRelaxTest(unittest.TestCase):
+    _US = {
+        "sector_return_pct": 1.2,
+        "us_return_pct": 1.1,
+        "lead_return_pct": 0.0,
+        "corr_strength": "상",
+    }
+    _CFG = {"us_morning_ok_relax_pts": 3, "us_morning_ok_min_us_pct": 1.0}
+
+    def test_near_miss_becomes_ok_when_us_tailwind(self) -> None:
+        relax = morning_us_ok_relax_pts(self._US, self._CFG, score_total=58, ok_min=60, downtrend=False)
+        self.assertEqual(relax, 3)
+        item = MorningItem(_flow("000660", "SK하이닉스"), _score(58), ok_min_score=60 - relax, ok_relaxed=True)
+        self.assertEqual(item.verdict[0], "[OK]")
+        self.assertIn("미국 강세로 추천 기준 완화", item.verdict[1])
+
+    def test_more_than_three_points_short_stays_watch(self) -> None:
+        relax = morning_us_ok_relax_pts(self._US, self._CFG, score_total=56, ok_min=60, downtrend=False)
+        self.assertEqual(relax, 0)
+        item = MorningItem(_flow("000660", "SK하이닉스"), _score(56), ok_min_score=60)
+        self.assertEqual(item.verdict[0], "[WATCH]")
+
+    def test_downtrend_or_missing_lead_does_not_relax(self) -> None:
+        self.assertEqual(
+            morning_us_ok_relax_pts(self._US, self._CFG, score_total=58, ok_min=60, downtrend=True),
+            0,
+        )
+        missing = dict(self._US, lead_return_pct=None)
+        self.assertEqual(
+            morning_us_ok_relax_pts(missing, self._CFG, score_total=58, ok_min=60, downtrend=False),
+            0,
+        )
+        weak_lead = dict(self._US, lead_return_pct=-0.2)
+        self.assertEqual(
+            morning_us_ok_relax_pts(weak_lead, self._CFG, score_total=58, ok_min=60, downtrend=False),
+            0,
+        )
+        low_corr = dict(self._US, corr_strength="하")
+        self.assertEqual(
+            morning_us_ok_relax_pts(low_corr, self._CFG, score_total=58, ok_min=60, downtrend=False),
+            0,
+        )
 
 
 class ReportFormatTest(unittest.TestCase):
