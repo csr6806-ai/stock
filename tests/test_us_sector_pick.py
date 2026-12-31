@@ -84,6 +84,24 @@ class MappingLoadTest(unittest.TestCase):
             self.assertEqual(len(codes), 6)
             self.assertTrue(codes.isdigit())
 
+    def test_mapping_reuses_index_until_file_changes(self) -> None:
+        import openpyxl
+        from overseas import sector_map
+
+        sector_map._MAPPING_CACHE.clear()
+        calls = {"n": 0}
+        real = openpyxl.load_workbook
+
+        def wrapped(*args, **kwargs):
+            calls["n"] += 1
+            return real(*args, **kwargs)
+
+        with mock.patch("openpyxl.load_workbook", side_effect=wrapped):
+            first, _ = load_sector_mapping("config/data/us_kr_sector_mapping.xlsx")
+            second, _ = load_sector_mapping("config/data/us_kr_sector_mapping.xlsx")
+        self.assertEqual(calls["n"], 1)
+        self.assertEqual(set(first), set(second))
+
 
 class ScoreMathTest(unittest.TestCase):
     def test_clamp_and_correlation_multiplier(self) -> None:
