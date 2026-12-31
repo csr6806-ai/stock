@@ -598,6 +598,24 @@ def _remember_synced_event_keys(keys: list[str]) -> None:
         pass
 
 
+def _lean_analytics(payload: dict) -> dict:
+    """웹 분석 화면이 쓰지 않는 상세 목록을 스냅샷에서 뺀다."""
+    out = dict(payload)
+    out.pop("exit_details", None)
+    out.pop("guard_events", None)
+    for key in ("guard_reasons", "guard_skips", "liquidation_reasons"):
+        rows = out.get(key)
+        if not isinstance(rows, list):
+            continue
+        slim_rows = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            slim_rows.append({k: v for k, v in row.items() if k != "sample_body"})
+        out[key] = slim_rows
+    return out
+
+
 def _review_snapshot(loader: Any) -> dict:
     windows: dict[str, Any] = {}
     for days in (1, 3, 7):
@@ -753,7 +771,7 @@ def push_all(*, events_limit: int = 200, batch_size: int | None = None, force: b
         positions = loader.load_positions()
         _safe_upsert(out, "positions", positions, client, force=force)
 
-        analytics = loader.load_analytics(days=30)
+        analytics = _lean_analytics(loader.load_analytics(days=30))
         _safe_upsert(out, "analytics", analytics, client, force=force)
 
         review = _review_snapshot(loader)
