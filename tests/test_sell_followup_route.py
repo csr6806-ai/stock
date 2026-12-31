@@ -122,6 +122,64 @@ class SellFollowupNoExhaustTest(unittest.TestCase):
         self.assertNotIn("exhausted", statuses)
         self.assertIn("filled", statuses)
 
+    def test_query_failure_keeps_watching(self) -> None:
+        from trading.sell_followup import SellFollowupJob, _run_job
+
+        job = SellFollowupJob(host="https://host", stk_cd="005930", stk_nm="삼성전자", ord_no="1", ord_qty=2)
+        calls = {"n": 0}
+
+        def fake_oso(_host: str):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return None
+            return []
+
+        with (
+            mock.patch(
+                "utils.settings.get_sell_followup_settings",
+                return_value={
+                    "enabled": True,
+                    "timeout_sec": 0.01,
+                    "max_steps": 1,
+                    "cancel_gap_sec": 0.01,
+                    "reconcile_min_age_sec": 1,
+                },
+            ),
+            mock.patch("trading.sell_followup.time.sleep"),
+            mock.patch("trading.sell_followup._fetch_oso", side_effect=fake_oso),
+            mock.patch("trading.sell_followup._notify"),
+            mock.patch("trading.sell_followup.record_sell_followup_outcome") as outcome,
+            mock.patch("utils.order_session.current_session") as cs,
+        ):
+            from utils.order_session import Session
+            from datetime import time as _T
+
+            cs.return_value = Session("KRX 정규장", _T(9, 0), _T(15, 20))
+            _run_job(job)
+
+        self.assertGreaterEqual(calls["n"], 2)
+        statuses = [c.kwargs.get("status") for c in outcome.call_args_list]
+        self.assertEqual(statuses, ["filled"])
+
+    def test_a_prefix_matches_open_sell(self) -> None:
+        from trading.sell_followup import _fetch_oso, _find_row, _norm_stk
+
+        self.assertEqual(_norm_stk("A005930"), "005930")
+        self.assertEqual(_norm_stk("005930"), "005930")
+        row = _find_row(
+            [{"ord_no": "00012", "stk_cd": "A005930", "oso_qty": "3"}],
+            "12",
+            "005930",
+        )
+        self.assertIsNotNone(row)
+        with mock.patch("api.ka10075.fn_ka10075", side_effect=RuntimeError("down")):
+            self.assertIsNone(_fetch_oso("https://host"))
+        with mock.patch(
+            "api.ka10075.fn_ka10075",
+            return_value={"return_code": 1, "return_msg": "조회 실패", "oso": []},
+        ):
+            self.assertIsNone(_fetch_oso("https://host"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -96,7 +96,12 @@ def _norm_ord(raw: str) -> str:
 
 
 def _norm_stk(raw: str) -> str:
-    return str(raw or "").strip().upper()
+    value = str(raw or "").strip().upper()
+    if len(value) >= 7 and value[0].isalpha():
+        return value[1:7]
+    if value.isdigit():
+        return value.zfill(6)
+    return value[-6:] if len(value) > 6 else value
 
 
 def _notify(text: str) -> None:
@@ -107,17 +112,27 @@ def _notify(text: str) -> None:
         print(f"[sell_followup] TG 실패: {exc}", flush=True)
 
 
-def _fetch_oso(host: str) -> list[dict]:
+def _fetch_oso(host: str) -> list[dict] | None:
+    """매도 미체결. 조회 실패·비정상 응답은 None — 체결로 보지 않는다."""
     from api.ka10075 import fn_ka10075
 
     try:
         result = fn_ka10075(host, trde_tp="1")  # 매도만
     except Exception as exc:
         print(f"[sell_followup] 미체결 조회 실패: {exc}", flush=True)
-        return []
+        return None
+    if not isinstance(result, dict):
+        return None
     if result.get("return_code") not in (0, "0", None):
-        return []
-    return [r for r in (result.get("oso") or []) if isinstance(r, dict)]
+        print(
+            f"[sell_followup] 미체결 조회 실패: {result.get('return_msg') or result.get('return_code')}",
+            flush=True,
+        )
+        return None
+    rows = result.get("oso") or []
+    if not isinstance(rows, list):
+        return None
+    return [r for r in rows if isinstance(r, dict)]
 
 
 def _find_row(rows: list[dict], ord_no: str, stk_cd: str) -> dict | None:
@@ -226,6 +241,8 @@ def _run_job(job: SellFollowupJob) -> None:
             continue
 
         rows = _fetch_oso(job.host)
+        if rows is None:
+            continue
         row = _find_row(rows, job.ord_no, job.stk_cd)
         if row is None:
             record_sell_followup_outcome(
@@ -327,7 +344,10 @@ def reconcile_unfilled_sells(host: str) -> int:
     min_age = float(cfg.get("reconcile_min_age_sec", 30) or 30)
     started = 0
     now = time.time()
-    for row in _fetch_oso(host):
+    rows = _fetch_oso(host)
+    if rows is None:
+        return 0
+    for row in rows:
         if not _is_sell_side(row):
             continue
         remain = _parse_int(row.get("oso_qty", "0"))
