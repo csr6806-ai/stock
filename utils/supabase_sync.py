@@ -38,7 +38,7 @@ _EVENT_KEY_CACHE_MAX = 400
 _VOLATILE_KEYS = frozenset({"as_of", "updated_at", "last_heartbeat", "memory"})
 _OVERVIEW_REFRESH_SEC = 300
 _EVENT_TITLE_MAX = 200
-_EVENT_BODY_MAX = 2000
+_EVENT_BODY_MAX = 800
 
 _SYNC_DEFAULTS: dict[str, Any] = {
     "enabled": True,
