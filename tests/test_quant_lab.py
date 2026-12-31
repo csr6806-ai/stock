@@ -151,6 +151,37 @@ class QuantLabTest(unittest.TestCase):
             restored = json.loads(backups[0].read_text(encoding="utf-8"))
             self.assertEqual(restored["nextday_pick"]["us_sector_weight_pick"], 0.50)
 
+    def test_promote_clears_opening_sector_context(self) -> None:
+        from trading import us_open_bias
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "config" / "data"
+            data.mkdir(parents=True)
+            (data / "settings.json").write_text(
+                json.dumps({"nextday_pick": {"us_sector_weight_pick": 0.50}}),
+                encoding="utf-8",
+            )
+            (data / "settings-default.json").write_text("{}", encoding="utf-8")
+            (data / "quant_lab_candidates.json").write_text(
+                json.dumps({
+                    "candidates": [{
+                        "candidate_id": "ql_20261231_02",
+                        "status": "SHADOW",
+                        "params": {"us_sector_weight_pick": 0.60},
+                        "params_changed": {"us_sector_weight_pick": 0.60},
+                    }]
+                }),
+                encoding="utf-8",
+            )
+            us_open_bias._CTX = object()
+            us_open_bias._CTX_HOST = "host"
+            us_open_bias._CTX_AT = 1.0
+            ok, msg = ql.promote_candidate("ql_20261231_02", root)
+            self.assertTrue(ok, msg)
+            self.assertIsNone(us_open_bias._CTX)
+            self.assertEqual(us_open_bias._CTX_HOST, "")
+
     def test_rollback_restores_settings_verbatim(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
