@@ -221,7 +221,11 @@ class RunPickIntegrationTest(unittest.TestCase):
                     with mock.patch(
                         "trading.market_analyzer.get_market_status", return_value={}
                     ):
-                        result = run_pick("host", "0")
+                        with mock.patch(
+                            "trading.nextday_pick._nextday_cfg",
+                            return_value={"us_sector_enabled": False, "pick_history_log_enabled": False},
+                        ):
+                            result = run_pick("host", "0")
         self.assertEqual([d.stk_cd for d, _ in result.ranked], ["B002", "C003"])
         self.assertTrue(any("A001" in x for x in result.excluded_held))
 
@@ -261,7 +265,14 @@ class RunPickIntegrationTest(unittest.TestCase):
                                         "trading.nextday_pick._swap_lines_for_pick",
                                         return_value=[],
                                     ):
-                                        result = run_pick("host", "0")
+                                        with mock.patch(
+                                            "trading.nextday_pick._nextday_cfg",
+                                            return_value={
+                                                "us_sector_enabled": False,
+                                                "pick_history_log_enabled": False,
+                                            },
+                                        ):
+                                            result = run_pick("host", "0")
         self.assertEqual(len(result.ranked), 1)
         self.assertEqual(result.excluded_held, [])
 

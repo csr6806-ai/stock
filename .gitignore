@@ -27,6 +27,7 @@ app_secret.txt
 config/data/*
 !config/data/settings-default.json
 !config/data/sector_map.json
+!config/data/us_kr_sector_mapping.xlsx
 !config/data/event_calendar.json
 !config/data/change_notices.jsonl
 config/data/settings.json
@@ -46,6 +47,7 @@ chat-test.py
 
 # --- 엑셀 · CSV (잔고 BALANCE_*.xlsx · 체결 로그 등) --------------------------
 *.xlsx
+!config/data/us_kr_sector_mapping.xlsx
 *.xls
 *.csv
 BALANCE_*

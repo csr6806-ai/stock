@@ -30,6 +30,7 @@ from trading.nextday_pick import (
     format_seq_scan_summary,
     hit_tag,
     run_pick,
+    _norm_code,
 )
 from trading.smart_score import SmartScore
 from trading.swap_rebalance import BuyRow, propose_rebalance_swaps
@@ -46,6 +47,7 @@ class MorningItem:
     ok_min_score: int = POSITIVE_MIN
     continuity_tag: str = ""
     hit_seqs: list[str] = field(default_factory=list)
+    us_sector: dict = field(default_factory=dict)
 
     @property
     def verdict(self) -> tuple[str, str]:
@@ -91,12 +93,19 @@ class MorningResult:
     dropped_by_cap: int = 0
     multi_hit_n: int = 0
     hit_seqs: dict[str, list[str]] = field(default_factory=dict)
+    us_regime: str = "SIDEWAYS"
+    us_weight: float = 0.0
+    us_sectors_ok: int = 0
+    us_sectors_total: int = 0
+    us_sectors_fallback: int = 0
+    us_as_of: str = ""
+    us_sector_by_code: dict[str, dict] = field(default_factory=dict)
     cond_hits_raw: int = 0
     cond_hits_unique: int = 0
 
 
 def _sort_key(item: MorningItem) -> tuple:
-    return (item.recommended, *_rank_key((item.data, item.score)))
+    return (item.recommended, *_rank_key((item.data, item.score), us_meta=item.us_sector or None))
 
 
 _HISTORY_DIR = Path(__file__).resolve().parent.parent / "logs" / "nextday_pick"
@@ -185,6 +194,7 @@ def _append_morning_history(result: MorningResult, *, path: Path | None = None, 
                     "total": i.score.total,
                     "continuity_tag": i.continuity_tag,
                     "hit_seqs": list(i.hit_seqs),
+                    "us_sector": dict(i.us_sector or {}),
                 }
                 for i in result.items
             ],
@@ -252,6 +262,13 @@ def run_morning(
         hit_seqs=dict(getattr(pick, "hit_seqs", None) or {}),
         cond_hits_raw=int(getattr(pick, "cond_hits_raw", 0) or 0),
         cond_hits_unique=int(getattr(pick, "cond_hits_unique", 0) or 0),
+        us_regime=str(getattr(pick, "us_regime", "") or "SIDEWAYS"),
+        us_weight=float(getattr(pick, "us_weight", 0.0) or 0.0),
+        us_sectors_ok=int(getattr(pick, "us_sectors_ok", 0) or 0),
+        us_sectors_total=int(getattr(pick, "us_sectors_total", 0) or 0),
+        us_sectors_fallback=int(getattr(pick, "us_sectors_fallback", 0) or 0),
+        us_as_of=str(getattr(pick, "us_as_of", "") or ""),
+        us_sector_by_code=dict(getattr(pick, "us_sector_by_code", None) or {}),
     )
     raw = [
         MorningItem(
@@ -260,6 +277,7 @@ def run_morning(
             gap_pct=gap_from_flow(d),
             ok_min_score=ok_min,
             hit_seqs=list((getattr(pick, "hit_seqs", None) or {}).get(d.stk_cd, [])),
+            us_sector=dict((getattr(pick, "us_sector_by_code", None) or {}).get(_norm_code(d.stk_cd)) or {}),
         )
         for d, s in pick.ranked
     ]
@@ -409,4 +427,27 @@ def morning_blocks(result: MorningResult) -> list[str]:
         italic("수급은 장중 잠정치 · 매수 판단은 직접 확인 후 진행 (예: buy 종목 max 금액 · 상세: analyze 종목)")
     )
     blocks.append("\n".join(tail))
+    if result.us_sector_by_code or result.us_as_of:
+        from overseas.sector_map import format_us_sector_report
+
+        report_items = picks or result.items[: result.top_n]
+        rows = []
+        for item in report_items:
+            meta = dict(item.us_sector or {})
+            if not meta:
+                continue
+            meta.setdefault("name", item.data.stk_nm)
+            meta.setdefault("code", item.data.stk_cd)
+            rows.append(meta)
+        blocks.append(
+            format_us_sector_report(
+                rows,
+                pick_mode="morning",
+                weight=result.us_weight,
+                sectors_ok=result.us_sectors_ok,
+                sectors_total=result.us_sectors_total,
+                sectors_fallback=result.us_sectors_fallback,
+                as_of=result.us_as_of or result.run_at.strftime("%Y-%m-%d %H:%M"),
+            )
+        )
     return blocks
