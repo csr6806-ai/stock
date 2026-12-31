@@ -94,6 +94,23 @@ def register_order(
     with _lock:
         _expected.append(_ExpectedOrder(code, side_norm, name, qty))
     record_order_reason(code, side_norm, qty, name, reason, stk_nm, scores=scores)
+
+
+def forget_expected_order(stk_cd: str, side: str, qty: int | None = None) -> None:
+    """주문이 실패하면 미리 등록한 전략 매칭을 지운다."""
+    code = normalize_stk_cd(stk_cd)
+    if not code:
+        return
+    side_norm = "buy" if side in ("buy", "매수") else "sell"
+    with _lock:
+        for idx in range(len(_expected) - 1, -1, -1):
+            item = _expected[idx]
+            if item.stk_cd != code or item.side != side_norm:
+                continue
+            if qty is not None and item.qty not in (None, qty):
+                continue
+            del _expected[idx]
+            return
     from trading.portfolio_manager import invalidate_portfolio
 
     invalidate_portfolio()

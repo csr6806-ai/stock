@@ -1441,22 +1441,28 @@ def _send_buy(host: str, c: BuyCandidate, strategy: str = STRATEGY_TAG) -> None:
         print(f"[auto buy] follow-up 준비 생략: {exc}", flush=True)
         follow = False
 
-    try:
-        with strategy_scope(strategy):
-            result = guarded_buy(host, c.code, c.qty, c.order_price or None, source=strategy, name=c.name)
-    except Exception as exc:
-        c.error = f"주문 오류: {exc}"
-        return
-    if result.get("return_code") not in (0, "0", None):
-        c.error = f"주문 실패: {result.get('return_msg', '알 수 없는 오류')}"
-        return
-    c.ord_no = str(result.get("ord_no") or "-")
     kind = f"추매 (기존 {c.held_qty:,}주)" if c.adding else ("분할 추가 진입" if c.step else "신규 진입")
     register_order(
         c.code, "buy", strategy=strategy, qty=c.qty, stk_nm=c.name,
         reason=f"종합 {c.score}점 · {kind} · 손절 {c.stop:,}원 ({_score_formula(c)})",
         scores=c.scores,
     )
+    try:
+        with strategy_scope(strategy):
+            result = guarded_buy(host, c.code, c.qty, c.order_price or None, source=strategy, name=c.name)
+    except Exception as exc:
+        from trading.trade_log import forget_expected_order
+
+        forget_expected_order(c.code, "buy", c.qty)
+        c.error = f"주문 오류: {exc}"
+        return
+    if result.get("return_code") not in (0, "0", None):
+        from trading.trade_log import forget_expected_order
+
+        forget_expected_order(c.code, "buy", c.qty)
+        c.error = f"주문 실패: {result.get('return_msg', '알 수 없는 오류')}"
+        return
+    c.ord_no = str(result.get("ord_no") or "-")
     record_entry(c.code, new_entry=not c.adding and int(c.step or 0) <= 0)
     try:
         from datetime import date as _date
