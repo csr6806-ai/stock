@@ -159,6 +159,43 @@ class QuantLabTest(unittest.TestCase):
             restored = json.loads(backups[0].read_text(encoding="utf-8"))
             self.assertEqual(restored["nextday_pick"]["us_sector_weight_pick"], 0.50)
 
+    def test_promote_drops_candidate_from_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "config" / "data"
+            data.mkdir(parents=True)
+            (data / "settings.json").write_text(
+                json.dumps({"nextday_pick": {"us_sector_weight_pick": 0.50}}),
+                encoding="utf-8",
+            )
+            (data / "settings-default.json").write_text("{}", encoding="utf-8")
+            cand = {
+                "candidate_id": "ql_20261231_03",
+                "status": "SHADOW",
+                "params": {"us_sector_weight_pick": 0.60},
+                "params_changed": {"us_sector_weight_pick": 0.60},
+                "candidate_oos_ev": 1.2,
+            }
+            (data / "quant_lab_candidates.json").write_text(
+                json.dumps({"candidates": [cand]}),
+                encoding="utf-8",
+            )
+            (data / "quant_lab_report.json").write_text(
+                json.dumps({
+                    "as_of": "2026-12-31T21:00:00",
+                    "sample_count": 20,
+                    "candidates": [cand],
+                    "segments": {"signal_tag": []},
+                }),
+                encoding="utf-8",
+            )
+            before = ql.snapshot_payload(root)
+            self.assertEqual([row.get("candidate_id") for row in before.get("shadow") or []], ["ql_20261231_03"])
+            ok, msg = ql.promote_candidate("ql_20261231_03", root)
+            self.assertTrue(ok, msg)
+            after = ql.snapshot_payload(root)
+            self.assertEqual(after.get("shadow"), [])
+
     def test_promote_clears_opening_sector_context(self) -> None:
         from trading import us_open_bias
 
