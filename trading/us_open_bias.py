@@ -44,6 +44,15 @@ def load_cfg() -> dict:
     return cfg
 
 
+def clear_context() -> None:
+    """가중치 승인·복구 뒤 시초 조회가 새 설정을 읽도록 캐시를 비운다."""
+    global _CTX, _CTX_HOST, _CTX_AT
+    with _LOCK:
+        _CTX = None
+        _CTX_HOST = ""
+        _CTX_AT = 0.0
+
+
 def set_lookup(fn) -> None:
     """테스트용 등락률 조회 대체. None 이면 실제 캐시를 쓴다."""
     global _LOOKUP

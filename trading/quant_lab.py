@@ -900,6 +900,15 @@ def _append_audit(path: Path, row: dict) -> None:
         handle.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def _clear_open_context() -> None:
+    try:
+        from trading.us_open_bias import clear_context
+
+        clear_context()
+    except Exception:
+        pass
+
+
 def promote_candidate(candidate_id: str, root: Path | None = None) -> tuple[bool, str]:
     cfg = lab_settings(root)
     if not bool(cfg.get("require_manual_approval", True)):
@@ -956,6 +965,7 @@ def promote_candidate(candidate_id: str, root: Path | None = None) -> tuple[bool
         "keys": keys,
         "backup": backup.name,
     })
+    _clear_open_context()
     return True, f"{wanted} 승인 반영 · 백업 {backup.name}"
 
 
@@ -976,6 +986,7 @@ def rollback_last_promotion(root: Path | None = None) -> tuple[bool, str]:
     tmp.replace(settings_path)
     stamp = datetime.now(_KST).isoformat(timespec="seconds")
     _append_audit(paths["audit"], {"at": stamp, "action": "rollback", "backup": latest.name})
+    _clear_open_context()
     return True, f"직전 설정 복구 · {latest.name}"
 
 
