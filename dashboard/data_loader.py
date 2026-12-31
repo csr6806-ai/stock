@@ -1451,6 +1451,53 @@ def _load_hold_sources() -> tuple[dict, list]:
     return meta_map, journal
 
 
+_REVIEW_STRATEGY_KO = {
+    "auto_buy": "자동 매수",
+    "auto buy": "자동 매수",
+    "watch_buy": "관심종목 매수",
+    "watch buy": "관심종목 매수",
+    "panic_buy": "패닉 추매",
+    "auto_stop": "자동 청산",
+    "auto_stop_followup": "자동 청산 후속",
+    "auto_sell": "매도 진단 승인",
+    "auto_sell_followup": "매도 진단 후속",
+    "telegram_followup": "수동 주문 후속",
+    "telegram": "수동 주문",
+    "stls_익절": "스탑로스 익절",
+    "stls_손절": "스탑로스 손절",
+    "trst": "트레일링 스탑",
+    "ddcrs": "데드크로스",
+    "gdcrs": "골든크로스",
+    "jggs": "조건검색 편입",
+    "체결보정": "체결 보정",
+    "미상": "전략 기록 없음",
+}
+
+
+def review_strategy_label(tag: str) -> str:
+    """청산 카드에 보일 전략 이름. 영문 태그·공백 별칭도 한글로 바꾼다."""
+    raw = str(tag or "").strip()
+    if not raw:
+        return ""
+    if raw in _REVIEW_STRATEGY_KO:
+        return _REVIEW_STRATEGY_KO[raw]
+    compact = raw.replace("_", " ").strip().lower()
+    for key, label in _REVIEW_STRATEGY_KO.items():
+        if key.replace("_", " ").lower() == compact:
+            return label
+    try:
+        from trading.trade_journal import strategy_label
+
+        mapped = strategy_label(raw)
+    except Exception:
+        mapped = raw
+    if mapped in _REVIEW_STRATEGY_KO:
+        return _REVIEW_STRATEGY_KO[mapped]
+    if mapped and any("가" <= ch <= "힣" for ch in mapped):
+        return mapped
+    return "기타 전략"
+
+
 def _trip_exit_detail(trip: Any, *, meta_map: dict | None = None, journal: list | None = None) -> dict[str, Any]:
     """청산 1건 상세 — 종목코드 제외, 사유·MFE/MAE·전략 포함."""
     exit_at = _fmt_trip_ts(getattr(trip, "exit_time", None))
@@ -1471,17 +1518,8 @@ def _trip_exit_detail(trip: Any, *, meta_map: dict | None = None, journal: list 
     entry_reason = str(getattr(trip, "entry_reason", "") or "")[:300]
     entry_strategy_raw = str(getattr(trip, "entry_strategy", "") or "")
     exit_strategy_raw = str(getattr(trip, "exit_strategy", "") or "")
-    entry_label = entry_strategy_raw
-    exit_label = exit_strategy_raw
-    try:
-        from trading.trade_journal import strategy_label
-
-        if entry_strategy_raw:
-            entry_label = strategy_label(entry_strategy_raw)
-        if exit_strategy_raw:
-            exit_label = strategy_label(exit_strategy_raw)
-    except Exception:
-        pass
+    entry_label = review_strategy_label(entry_strategy_raw)
+    exit_label = review_strategy_label(exit_strategy_raw)
     sector = str(getattr(trip, "sector_name", "") or "")
     mfe = getattr(trip, "mfe_pct", None)
     mae = getattr(trip, "mae_pct", None)
