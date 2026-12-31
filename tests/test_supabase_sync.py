@@ -205,6 +205,23 @@ class SupabaseSyncLeanTest(unittest.TestCase):
         self.assertEqual(forced[0], 1)
         self.assertEqual(len(client.posts), 2)
 
+    def test_analytics_snapshot_drops_unused_detail(self) -> None:
+        from utils import supabase_sync as ss
+
+        slim = ss._lean_analytics(
+            {
+                "n_trips": 2,
+                "exit_details": [{"name": "삼성전자"}],
+                "guard_events": [{"body": "긴 본문"}],
+                "guard_reasons": [{"reason": "가드", "count": 1, "sample_body": "상세"}],
+                "data_warning": "",
+            }
+        )
+        self.assertEqual(slim["n_trips"], 2)
+        self.assertNotIn("exit_details", slim)
+        self.assertNotIn("guard_events", slim)
+        self.assertEqual(slim["guard_reasons"], [{"reason": "가드", "count": 1}])
+
     def test_service_role_key_is_redacted(self) -> None:
         from utils import supabase_sync as ss
 
