@@ -1010,6 +1010,19 @@ def push_all(*, events_limit: int = 200, batch_size: int | None = None, force: b
         review = _review_snapshot(loader)
         _safe_upsert(out, "review", review, client, force=force)
 
+        try:
+            from overseas.sector_map import heatmap_snapshot
+
+            _safe_upsert(out, "us_sectors", heatmap_snapshot(), client, force=force)
+        except Exception as exc:
+            out["us_sectors"] = _redact(f"skip: {type(exc).__name__}")
+        try:
+            from trading.trade_review import signal_tag_metrics
+
+            _safe_upsert(out, "signal_tags", signal_tag_metrics(days=30), client, force=force)
+        except Exception as exc:
+            out["signal_tags"] = _redact(f"skip: {type(exc).__name__}")
+
         _push_external(out, client, force=force)
         _push_trailing(out, client, force=force)
 

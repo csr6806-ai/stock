@@ -481,6 +481,79 @@ def review_trades(days: int, mode_tag: str | None = None, journal: list[dict] | 
     return review
 
 
+_SIGNAL_TAG_CATALOG: tuple[tuple[str, str], ...] = (
+    ("EVENT_TAILWIND_BUY", "OFFENSE"),
+    ("US_LAG_CATCHUP", "OFFENSE"),
+    ("KR_LEADER_DECOUPLING", "OFFENSE"),
+    ("SUPER_RISK_ON", "OFFENSE"),
+    ("US_GAP_OVEREXTENDED", "DEFENSE"),
+    ("PRE_EVENT", "DEFENSE"),
+    ("RISK_OFF", "DEFENSE"),
+)
+
+
+def _trip_tag_text(trip: RoundTrip) -> str:
+    parts = [
+        str(trip.entry_strategy or ""),
+        str(trip.exit_strategy or ""),
+        str(trip.entry_reason or ""),
+        str(trip.exit_reason or ""),
+    ]
+    if trip.latency is not None:
+        parts.append(str(trip.latency.signal_source or ""))
+    return " ".join(parts).upper()
+
+
+def _matched_signal_tag(text: str, tag: str) -> bool:
+    if tag == "PRE_EVENT":
+        return "PRE_EVENT" in text
+    return tag in text
+
+
+def signal_tag_metrics(days: int = 30, *, trips: list[RoundTrip] | None = None) -> dict:
+    """공격·방어 신호 태그별 건수·승률·평균수익·손익비·기대값. 태그가 없으면 0건으로 남긴다."""
+    rows_src = trips
+    if rows_src is None:
+        try:
+            rows_src = list(review_trades(days).trips)
+        except Exception:
+            rows_src = []
+    out_rows: list[dict] = []
+    for tag, kind in _SIGNAL_TAG_CATALOG:
+        matched = [trip for trip in rows_src if _matched_signal_tag(_trip_tag_text(trip), tag)]
+        count = len(matched)
+        wins = [trip.pnl_pct for trip in matched if trip.pnl_pct > 0]
+        losses = [trip.pnl_pct for trip in matched if trip.pnl_pct <= 0]
+        win_rate = (len(wins) / count * 100.0) if count else None
+        avg_return = (sum(trip.pnl_pct for trip in matched) / count) if count else None
+        avg_win = (sum(wins) / len(wins)) if wins else None
+        avg_loss = (sum(losses) / len(losses)) if losses else None
+        avg_rr = None
+        if avg_win is not None and avg_loss is not None and avg_loss != 0:
+            avg_rr = abs(avg_win / avg_loss)
+        ev = None
+        if count and win_rate is not None:
+            wr = win_rate / 100.0
+            ev = wr * (avg_win or 0.0) + (1.0 - wr) * (avg_loss or 0.0)
+        out_rows.append(
+            {
+                "tag": "PRE_EVENT_*" if tag == "PRE_EVENT" else tag,
+                "type": kind,
+                "count": count,
+                "win_rate_pct": None if win_rate is None else round(win_rate, 2),
+                "avg_return_pct": None if avg_return is None else round(avg_return, 4),
+                "avg_rr": None if avg_rr is None else round(avg_rr, 3),
+                "ev_pct": None if ev is None else round(ev, 4),
+            }
+        )
+    return {
+        "as_of": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "days": days,
+        "tags": out_rows,
+        "data_warning": "",
+    }
+
+
 @dataclass(frozen=True)
 class JournalCoverage:
     """주문 근거 연결률 — 분모는 저널 도입(첫 기록) 이후 주문만 (도입 전 매매는 연결할 기록이 없다)."""

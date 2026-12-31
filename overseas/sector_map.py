@@ -89,6 +89,7 @@ class SectorMatch:
     us_tickers: list[str]
     corr_strength: str
     kr_codes: list[str]
+    gics_major: str = ""
 
 
 @dataclass
@@ -161,6 +162,7 @@ def load_sector_mapping(path: str | Path | None = None) -> tuple[dict[str, Secto
             us_tickers=_split_csv(row[col["미국 대표 종목(티커)"]]),
             corr_strength=str(row[col["연관성"]] or "").strip(),
             kr_codes=_kr_codes(row[col["한국 종목코드"]]),
+            gics_major=str(row[col["GICS 대분류"]] or "").strip() if "GICS 대분류" in col else "",
         )
         by_sector[sector_code] = match
         for code in match.kr_codes:
@@ -650,3 +652,63 @@ def format_us_sector_report(
         lines.append("> 판단: 미국 섹터 반영 대상 없음")
     lines.append("====================")
     return "\n".join(lines)
+
+
+def heatmap_snapshot(*, map_path: str | None = None, cache_path: str | None = None) -> dict:
+    """캐시에 있는 미국 섹터 등락만 모아 대시보드용 가벼운 행을 만든다. 시세 API는 호출하지 않는다."""
+    cfg = {
+        "us_sector_map_path": map_path or "config/data/us_kr_sector_mapping.xlsx",
+        "us_sector_cache_path": cache_path or "config/data/us_sector_cache.json",
+    }
+    by_sector, _by_kr = load_sector_mapping(cfg["us_sector_map_path"])
+    cache = _load_cache(_cache_path(cfg))
+    ticker_cache = cache.get("tickers") if isinstance(cache.get("tickers"), dict) else {}
+    now = time.time()
+    rows: list[dict] = []
+    for match in by_sector.values():
+        symbols = list(match.us_etfs) or list(match.us_tickers)
+        values: list[float] = []
+        fallback = ""
+        for symbol in symbols:
+            cached = ticker_cache.get(symbol) if isinstance(ticker_cache.get(symbol), dict) else {}
+            if cached.get("return_pct") is None:
+                continue
+            try:
+                values.append(float(cached["return_pct"]))
+            except (TypeError, ValueError):
+                continue
+        if not values and match.us_etfs and match.us_tickers:
+            fallback = "TICKER"
+            for symbol in match.us_tickers:
+                cached = ticker_cache.get(symbol) if isinstance(ticker_cache.get(symbol), dict) else {}
+                if cached.get("return_pct") is None:
+                    continue
+                try:
+                    values.append(float(cached["return_pct"]))
+                except (TypeError, ValueError):
+                    continue
+        ret = (sum(values) / len(values)) if values else None
+        if ret is None:
+            fallback = fallback or "CACHE_MISS"
+        raw = raw_sector_score(ret, 10.0) if ret is not None else 50.0
+        rows.append(
+            {
+                "sector_code": match.sector_code,
+                "gics_major": match.gics_major,
+                "sub_sector": match.sub_sector,
+                "us_return_pct": None if ret is None else round(float(ret), 4),
+                "effective_us_score": round(effective_us_score(raw, match.corr_strength), 2),
+                "corr_strength": match.corr_strength,
+                "kr_codes": list(match.kr_codes),
+                "us_etfs": list(match.us_etfs),
+                "fallback_used": fallback,
+                "updated_at": datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S"),
+            }
+        )
+    rows.sort(key=lambda item: str(item.get("sector_code") or ""))
+    return {
+        "as_of": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "count": len(rows),
+        "sectors": rows,
+        "data_warning": "" if rows else "미국 섹터 매핑 없음",
+    }

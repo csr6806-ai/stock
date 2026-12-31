@@ -916,6 +916,13 @@
     "trailing_review_limit": 200,
     "snapshot_push_interval_sec": 60
   },
+  "control_tower": {
+    "enabled": true,
+    "poll_interval_sec": 15,
+    "command_ttl_sec": 300,
+    "allow_emergency_stop": true,
+    "allow_remote_pick": true
+  },
   "dashboard_schedule": {
     "missed_grace_min": 10,
     "heartbeat_stale_sec": 180,

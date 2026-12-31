@@ -141,6 +141,33 @@ alter table public.trades enable row level security;
 alter table public.market_snapshots enable row level security;
 alter table public.dashboard_events enable row level security;
 
+-- 웹 제어 명령 큐. 브라우저는 직접 쓰지 않고 Next API 가 service_role 로만 insert 한다.
+create table if not exists public.control_commands (
+  id uuid primary key default gen_random_uuid(),
+  command_type text not null check (command_type in (
+    'PAUSE_AUTO_BUY',
+    'RESUME_AUTO_BUY',
+    'EMERGENCY_STOP',
+    'RUN_PICK',
+    'RUN_MORNING',
+    'SYNC_NOW'
+  )),
+  payload jsonb not null default '{}'::jsonb,
+  status text not null default 'PENDING' check (status in (
+    'PENDING', 'RUNNING', 'DONE', 'FAILED', 'EXPIRED'
+  )),
+  requested_by text not null default 'web_admin',
+  result_msg text not null default '',
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null default (now() + interval '5 minutes'),
+  executed_at timestamptz
+);
+
+create index if not exists control_commands_poll_idx
+  on public.control_commands (status, expires_at, created_at);
+
+alter table public.control_commands enable row level security;
+
 -- 90일 지난 trades 를 지우기 전 일별 합계. 상세 행은 로컬 로그에 남긴다.
 create table if not exists public.trade_daily_summaries (
   trade_day date primary key,

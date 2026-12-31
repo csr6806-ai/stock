@@ -123,6 +123,13 @@ def listen_and_process() -> None:
     except Exception:
         pass
 
+    try:
+        from utils.control_worker import start_control_loop
+
+        start_control_loop()
+    except Exception:
+        pass
+
     url = f"https://api.telegram.org/bot{telegram_token}/getUpdates"
     offset = get_initial_offset(telegram_token)
 

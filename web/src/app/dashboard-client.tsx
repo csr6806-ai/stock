@@ -23,6 +23,9 @@ import {
   type FeedDensity,
   type FeedTimeMode,
 } from "@/lib/dash-prefs";
+import { UsSectorHeatmap, type SectorTile } from "@/components/us-sector-heatmap";
+import { SignalAnalyticsPanel, type SignalTagRow } from "@/components/signal-analytics-panel";
+import { ControlTowerPanel, type ControlCommandRow } from "@/components/control-tower-panel";
 
 type Overview = {
   active_stop_count?: number;
@@ -139,7 +142,7 @@ type Review = {
   as_of?: string;
 };
 
-type TabId = "overview" | "review" | "analytics";
+type TabId = "overview" | "review" | "analytics" | "sectors" | "signals" | "control";
 
 const CATS = [
   { id: "", label: "전체" },
@@ -153,6 +156,9 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "overview", label: "개요" },
   { id: "review", label: "매수·매도 복기" },
   { id: "analytics", label: "분석" },
+  { id: "sectors", label: "미국 섹터" },
+  { id: "signals", label: "신호 성과" },
+  { id: "control", label: "제어" },
 ];
 
 const POLL_MS = 4000;
@@ -248,6 +254,12 @@ export function DashboardClient() {
   const [eventsBootstrapped, setEventsBootstrapped] = useState(false);
   const [expandedBodies, setExpandedBodies] = useState<Record<string, boolean>>({});
   const [analytics, setAnalytics] = useState<Analytics>({});
+  const [sectors, setSectors] = useState<SectorTile[]>([]);
+  const [sectorWarn, setSectorWarn] = useState("");
+  const [signalTags, setSignalTags] = useState<SignalTagRow[]>([]);
+  const [signalWarn, setSignalWarn] = useState("");
+  const [commands, setCommands] = useState<ControlCommandRow[]>([]);
+  const [controlWarn, setControlWarn] = useState("");
   const [analyticsDays, setAnalyticsDays] = useState<AnalyticsDays>(30);
   const [review, setReview] = useState<Review>({});
   const [reviewDays, setReviewDays] = useState<ReviewDays>(7);
@@ -296,6 +308,50 @@ export function DashboardClient() {
       const pulseTag = pulseRes.headers.get("ETag");
       if (pulseTag) etagRef.current[pulseUrl] = pulseTag;
       if (pulseRes.status === 304 && eventsBootstrapped) {
+        const pullExtra = (url: string) => {
+          const headers: Record<string, string> = {};
+          const tag = etagRef.current[url];
+          if (tag) headers["If-None-Match"] = tag;
+          return fetch(url, { headers });
+        };
+        if (tab === "sectors") {
+          const sRes = await pullExtra("/api/us-sectors");
+          if (sRes.status === 401) {
+            router.replace("/login");
+            return;
+          }
+          const sTag = sRes.headers.get("ETag");
+          if (sTag) etagRef.current["/api/us-sectors"] = sTag;
+          if (sRes.status !== 304 && sRes.ok) {
+            const body = (await sRes.json()) as { sectors?: SectorTile[]; data_warning?: string };
+            setSectors(Array.isArray(body.sectors) ? body.sectors : []);
+            setSectorWarn(body.data_warning || "");
+          }
+        } else if (tab === "signals") {
+          const gRes = await pullExtra("/api/signal-analytics");
+          if (gRes.status === 401) {
+            router.replace("/login");
+            return;
+          }
+          const gTag = gRes.headers.get("ETag");
+          if (gTag) etagRef.current["/api/signal-analytics"] = gTag;
+          if (gRes.status !== 304 && gRes.ok) {
+            const body = (await gRes.json()) as { tags?: SignalTagRow[]; data_warning?: string };
+            setSignalTags(Array.isArray(body.tags) ? body.tags : []);
+            setSignalWarn(body.data_warning || "");
+          }
+        } else if (tab === "control") {
+          const cRes = await fetch("/api/control");
+          if (cRes.status === 401) {
+            router.replace("/login");
+            return;
+          }
+          if (cRes.ok) {
+            const body = (await cRes.json()) as { commands?: ControlCommandRow[]; data_warning?: string };
+            setCommands(Array.isArray(body.commands) ? body.commands : []);
+            setControlWarn(body.data_warning || "");
+          }
+        }
         setError("");
         setLastFetchMs(Date.now());
         return;
@@ -354,6 +410,44 @@ export function DashboardClient() {
       }
       if (aRes && aRes.status !== 304) setAnalytics((await aRes.json()) as Analytics);
       if (rRes && rRes.status !== 304) setReview((await rRes.json()) as Review);
+      if (tab === "sectors") {
+        const sRes = await pull("/api/us-sectors");
+        if (sRes.status === 401) {
+          router.replace("/login");
+          return;
+        }
+        remember("/api/us-sectors", sRes);
+        if (sRes.status !== 304 && sRes.ok) {
+          const body = (await sRes.json()) as { sectors?: SectorTile[]; data_warning?: string };
+          setSectors(Array.isArray(body.sectors) ? body.sectors : []);
+          setSectorWarn(body.data_warning || "");
+        }
+      }
+      if (tab === "signals") {
+        const gRes = await pull("/api/signal-analytics");
+        if (gRes.status === 401) {
+          router.replace("/login");
+          return;
+        }
+        remember("/api/signal-analytics", gRes);
+        if (gRes.status !== 304 && gRes.ok) {
+          const body = (await gRes.json()) as { tags?: SignalTagRow[]; data_warning?: string };
+          setSignalTags(Array.isArray(body.tags) ? body.tags : []);
+          setSignalWarn(body.data_warning || "");
+        }
+      }
+      if (tab === "control") {
+        const cRes = await fetch("/api/control");
+        if (cRes.status === 401) {
+          router.replace("/login");
+          return;
+        }
+        if (cRes.ok) {
+          const body = (await cRes.json()) as { commands?: ControlCommandRow[]; data_warning?: string };
+          setCommands(Array.isArray(body.commands) ? body.commands : []);
+          setControlWarn(body.data_warning || "");
+        }
+      }
       setError("");
       setEventsBootstrapped(true);
       setLastFetchMs(Date.now());
@@ -362,7 +456,7 @@ export function DashboardClient() {
     } finally {
       if (showSpinner) setEventsLoading(false);
     }
-  }, [category, qDebounced, router, eventsBootstrapped, reviewDays, analyticsDays]);
+  }, [category, qDebounced, router, eventsBootstrapped, reviewDays, analyticsDays, tab]);
 
   useEffect(() => {
     void refresh();
@@ -455,6 +549,9 @@ export function DashboardClient() {
       if (e.key === "1") setTab("overview");
       else if (e.key === "2") setTab("review");
       else if (e.key === "3") setTab("analytics");
+      else if (e.key === "4") setTab("sectors");
+      else if (e.key === "5") setTab("signals");
+      else if (e.key === "6") setTab("control");
       else if (e.key === "r" || e.key === "R") {
         e.preventDefault();
         void refresh();
@@ -1394,6 +1491,12 @@ export function DashboardClient() {
           </div>
         </section>
       ) : null}
+
+      {tab === "sectors" ? <UsSectorHeatmap sectors={sectors} warning={sectorWarn} /> : null}
+      {tab === "signals" ? <SignalAnalyticsPanel tags={signalTags} warning={signalWarn} /> : null}
+      {tab === "control" ? (
+        <ControlTowerPanel commands={commands} warning={controlWarn} onSent={() => void refresh()} />
+      ) : null}
       </div>
 
       <div
@@ -1413,7 +1516,7 @@ export function DashboardClient() {
             className={`tab-btn ${tab === t.id ? "active" : ""}`}
             onClick={() => setTab(t.id)}
           >
-            {t.id === "overview" ? "개요" : t.id === "review" ? "복기" : "분석"}
+            {t.label}
           </button>
         ))}
       </div>
