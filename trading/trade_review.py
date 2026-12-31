@@ -275,8 +275,8 @@ class TradeReview:
 
 
 def load_fills(start: date, end: date, mode_tag: str) -> tuple[list[Fill], int, int]:
-    """기간 [start, end] 체결 CSV (현재 모드) → 시간순 Fill, 읽지 못한 행 수, 주말 파일 행 수.
-    주말(휴장일) 파일은 장마감 동기화가 직전 거래일 체결을 다시 적은 중복이라 읽지 않는다.
+    """기간 [start, end] 체결 CSV (현재 모드) → 시간순 Fill, 읽지 못한 행 수, 휴장 파일 행 수.
+    주말과 거래소 휴장일 파일은 장마감 동기화가 직전 거래일 체결을 다시 적은 중복이라 읽지 않는다.
     모드별 파일과 구형식(legacy YYYYMMDD.csv)을 함께 읽는다."""
     from utils.trade_log_paths import legacy_log_csv_path, log_csv_path
 
@@ -289,11 +289,13 @@ def load_fills(start: date, end: date, mode_tag: str) -> tuple[list[Fill], int, 
         for p in (mode_path, legacy_log_csv_path(day_key)):
             if p.is_file() and p not in paths:
                 paths.append(p)
-        is_weekend = day.weekday() >= 5
+        from utils.krx_calendar import is_krx_trading_day
+
+        closed = not is_krx_trading_day(day)
         day += timedelta(days=1)
         if not paths:
             continue
-        if is_weekend:
+        if closed:
             for path in paths:
                 with path.open(encoding="utf-8-sig", newline="") as f:
                     weekend += sum(1 for row in csv.DictReader(f) if str(row.get("체결시간") or "")[:1].isdigit())

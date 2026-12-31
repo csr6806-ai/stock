@@ -101,6 +101,16 @@ class LoadFillsTest(unittest.TestCase):
         self.assertEqual(len(fills), 1)
         self.assertEqual((bad, weekend), (1, 1))
 
+    def test_christmas_fill_file_is_skipped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(trade_log_paths, "_LOG_DIR", Path(tmp)):
+            with (Path(tmp) / "20261225_paper.csv").open("w", encoding="utf-8-sig", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(HEADER)
+                w.writerow(["2026-12-25 09:13:51", "한화오션", "매수", "53603", "61", "체결보정", "61"])
+            fills, bad, closed = tr.load_fills(date(2026, 12, 25), date(2026, 12, 25), "paper")
+        self.assertEqual(fills, [])
+        self.assertEqual((bad, closed), (0, 1))
+
 
 class SignalLogTest(unittest.TestCase):
     def setUp(self) -> None:
