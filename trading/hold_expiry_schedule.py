@@ -29,11 +29,64 @@ def _host() -> str | None:
     return host if host and session.is_logged_in() else None
 
 
+def _held_qty(host: str, code: str) -> int | None:
+    if not host:
+        return None
+    try:
+        from trading.auto_stop import _fetch_holdings
+        from utils.formatters import normalize_stk_cd
+
+        held = _fetch_holdings(host)
+        item = held.get(normalize_stk_cd(code)) or held.get(code)
+        if item is None:
+            return 0
+        return int(getattr(item, "qty", 0) or 0)
+    except Exception as exc:
+        print(f"[hold_expiry] {code} 보유 재확인 실패: {exc}", flush=True)
+        return None
+
+
+def _pending_sell(host: str, code: str) -> bool:
+    if not host:
+        return False
+    try:
+        from api.ka10075 import fn_ka10075
+        from utils.formatters import normalize_stk_cd
+
+        result = fn_ka10075(host, trde_tp="1")
+        if result.get("return_code") not in (0, "0", None):
+            return False
+        want = normalize_stk_cd(code)
+        for row in result.get("oso") or []:
+            if not isinstance(row, dict):
+                continue
+            if normalize_stk_cd(row.get("stk_cd")) == want:
+                return True
+    except Exception as exc:
+        print(f"[hold_expiry] {code} 미체결 확인 실패: {exc}", flush=True)
+    return False
+
+
+def _already_handled(host: str, code: str, before_qty: int) -> bool:
+    now_qty = _held_qty(host, code)
+    if now_qty is not None and now_qty < before_qty:
+        return True
+    return _pending_sell(host, code)
+
+
 def _sell_one(host: str, code: str, name: str, qty: int, price: int, reason: str) -> tuple[bool, str]:
     from trading.auto_stop import _sell, list_stops, remove_stop
+    from trading.sell_claim import sell_claimed
     from utils.formatters import normalize_stk_cd
 
     norm = normalize_stk_cd(code)
+    current = _held_qty(host, norm)
+    if current is not None and current <= 0:
+        return True, ""
+    if current is not None:
+        qty = min(qty, current)
+    if sell_claimed(norm) or _pending_sell(host, norm):
+        return True, ""
     for entry in list_stops():
         if normalize_stk_cd(entry.stk_cd) != norm:
             continue
@@ -42,11 +95,18 @@ def _sell_one(host: str, code: str, name: str, qty: int, price: int, reason: str
         if ok:
             remove_stop(norm)
             return True, ""
-        return False, (detail[0] if detail else "자동 청산 매도 주문이 실패했습니다.")
+        message = detail[0] if detail else "자동 청산 매도 주문이 실패했습니다."
+        if "800033" in message or "매도가능수량" in message or "이미 같은 종목" in message:
+            if _already_handled(host, norm, qty):
+                return True, ""
+        return False, message
     from api.kt10001 import fn_kt10001
+    from trading.sell_claim import claim_sell, release_sell
     from trading.trade_log import register_order
     from utils.trade_strategy import strategy_scope
 
+    if not claim_sell(norm):
+        return True, ""
     try:
         with strategy_scope("auto_stop"):
             register_order(
@@ -59,11 +119,16 @@ def _sell_one(host: str, code: str, name: str, qty: int, price: int, reason: str
             )
             result = fn_kt10001(host, norm, qty, fill_priority=True)
     except Exception as exc:
+        release_sell(norm)
         print(f"[hold_expiry] {name} 매도 오류: {exc}", flush=True)
         return False, str(exc)
     if result.get("return_code") not in (0, "0", None):
         message = str(result.get("return_msg") or "알 수 없는 오류")
+        release_sell(norm)
         print(f"[hold_expiry] {name} 매도 실패: {message}", flush=True)
+        if "800033" in message or "매도가능수량" in message:
+            if _already_handled(host, norm, qty):
+                return True, ""
         return False, message
     return True, ""
 
