@@ -127,6 +127,26 @@ class HoldExpiryScheduleTest(unittest.TestCase):
         self.assertEqual(shown[0]["name"], "실패종목")
         self.assertNotIn("code", shown[0])
         self.assertIn("800033", shown[0]["fail_message"])
+        followed = hold_expiry_log.attach_followups(
+            shown,
+            fills=[
+                {
+                    "time": datetime(2026, 12, 18, 15, 16),
+                    "name": "실패종목",
+                    "code": "111111",
+                    "side": "매도",
+                    "qty": 4,
+                    "price": 1200,
+                    "strategy": "auto_stop",
+                    "strategy_label": "자동손절",
+                }
+            ],
+            holdings=[],
+            attempts=rows,
+        )
+        self.assertEqual(followed[0]["follow_status"], "cleared")
+        self.assertNotIn("_code", followed[0])
+        self.assertNotIn("111111", str(followed[0]))
 
     def test_journal_backfill_skips_duplicate(self) -> None:
         import tempfile
@@ -159,3 +179,85 @@ class HoldExpiryScheduleTest(unittest.TestCase):
         self.assertEqual(specs["hold_catchup"]["slots"], ["10:00"])
         self.assertIn("15:15", specs["hold_close"]["schedule_text"])
         self.assertIn("10:00", specs["hold_catchup"]["schedule_text"])
+
+    def test_followup_tracks_later_fill_partial_and_still_held(self) -> None:
+        from trading import hold_expiry_log
+
+        failed = {
+            "at": "2026-12-30 15:15:04",
+            "name": "추적종목",
+            "qty": 10,
+            "_code": "222222",
+            "fail_message": "거절",
+        }
+        later_sell = {
+            "time": "2026-12-30 15:17:11",
+            "name": "추적종목",
+            "code": "222222",
+            "side": "매도",
+            "qty": 10,
+            "price": 5000,
+            "strategy_label": "자동손절",
+        }
+        cleared = hold_expiry_log.attach_followups(
+            [dict(failed)],
+            fills=[later_sell],
+            holdings=[],
+        )[0]
+        self.assertEqual(cleared["follow_status"], "cleared")
+        self.assertEqual(cleared["follow_sold_qty"], 10)
+        self.assertEqual(cleared["follow_events"][0]["at"], "2026-12-30 15:17:11")
+        self.assertIn("잔량이 없습니다", cleared["follow_summary"])
+        self.assertNotIn("222222", str(cleared))
+
+        partial = hold_expiry_log.attach_followups(
+            [dict(failed)],
+            fills=[{**later_sell, "qty": 4}],
+            holdings=[{"name": "추적종목", "code": "222222", "qty": 6}],
+        )[0]
+        self.assertEqual(partial["follow_status"], "partial")
+        self.assertEqual(partial["follow_held_qty"], 6)
+        self.assertIn("6주", partial["follow_summary"])
+
+        held = hold_expiry_log.attach_followups(
+            [dict(failed)],
+            fills=[],
+            holdings=[{"name": "추적종목", "code": "222222", "qty": 10}],
+            attempts=[
+                {
+                    "at": "2026-12-31T10:00:08+09:00",
+                    "name": "추적종목",
+                    "code": "222222",
+                    "ok": False,
+                    "phase": "catchup",
+                    "fail_message": "다시 거절",
+                }
+            ],
+        )[0]
+        self.assertEqual(held["follow_status"], "still_held")
+        self.assertEqual(held["follow_retries"][0]["phase_label"], "보유기간 미매도 청산 10:00")
+        self.assertIn("다시 거절", held["follow_retries"][0]["fail_message"])
+
+        missing = hold_expiry_log.attach_followups([dict(failed)], fills=[], holdings=[])[0]
+        self.assertEqual(missing["follow_status"], "unknown")
+
+        already = hold_expiry_log.attach_followups(
+            [dict(failed)],
+            fills=[
+                {
+                    "time": "2026-12-30 15:15:03",
+                    "name": "추적종목",
+                    "code": "222222",
+                    "side": "매도",
+                    "qty": 10,
+                    "price": 5000,
+                    "strategy_label": "자동손절",
+                }
+            ],
+            holdings=[],
+        )[0]
+        self.assertEqual(already["follow_status"], "cleared")
+        self.assertEqual(already["follow_sold_qty"], 0)
+        self.assertEqual(already["follow_near_qty"], 10)
+        self.assertEqual(already["follow_near_events"][0]["at"], "2026-12-30 15:15:03")
+        self.assertIn("실패 이후 잔량이 없었습니다", already["follow_summary"])

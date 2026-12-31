@@ -25,6 +25,7 @@ STRATEGY_LABELS = {
     "watch_buy": "watch buy",
     "panic_buy": "패닉 추매",
     "auto_stop": "자동 청산",
+    "auto_stop_followup": "자동 청산 후속",
     "auto_sell": "매도 진단 승인",
     "stls_익절": "스탑로스 익절",
     "stls_손절": "스탑로스 손절",

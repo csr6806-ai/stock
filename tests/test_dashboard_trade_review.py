@@ -266,6 +266,23 @@ class TradeReviewSnapshotTest(unittest.TestCase):
             "ok": False,
             "fail_message": "[2000](800033:모의투자 매도가능수량이 부족합니다.)",
         }
+        later_fill = {
+            "time": datetime(2026, 12, 30, 15, 17, 11),
+            "name": "HLB제약",
+            "code": "028300",
+            "side": "매도",
+            "qty": 3,
+            "price": 41000,
+            "strategy": "auto_stop",
+            "strategy_label": "자동손절",
+        }
+        real_json = loader._safe_json
+
+        def _json_without_holdings(path, default):
+            if str(path).endswith("auto_stops.json"):
+                return {"items": []}, None
+            return real_json(path, default)
+
         with mock.patch(
             "trading.buy_followup.load_buy_followup_outcomes", return_value=[]
         ), mock.patch(
@@ -280,6 +297,14 @@ class TradeReviewSnapshotTest(unittest.TestCase):
             "trading.trade_journal.load_journal", return_value=[]
         ), mock.patch(
             "trading.hold_expiry_log.load_hold_sells", return_value=[failure]
+        ), mock.patch.object(
+            loader,
+            "load_recent_trade_fills",
+            return_value=[later_fill],
+        ), mock.patch.object(
+            loader,
+            "_safe_json",
+            side_effect=_json_without_holdings,
         ), mock.patch.object(
             loader,
             "_dashboard_now",
@@ -308,7 +333,13 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertIn("단타 당일 청산", row["hold_reason"])
         self.assertIn("800033", row["fail_message"])
         self.assertIn("팔 수 있는 수량", row["fail_explain"])
-        self.assertIn("미체결", row["next_action"])
+        self.assertEqual(row["follow_status"], "cleared")
+        self.assertEqual(row["follow_label"], "이후 전량 매도")
+        self.assertIn("잔량이 없습니다", row["follow_summary"])
+        self.assertEqual(row["follow_events"][0]["qty"], 3)
+        self.assertIn("추가 매도는 필요 없습니다", row["next_action"])
+        self.assertEqual(hold["follow_cleared"], 1)
+        self.assertNotIn("_code", row)
         blob = json.dumps(snap, ensure_ascii=False)
         self.assertNotIn("028300", blob)
         self.assertTrue(any("매도 실패" in line for line in snap.get("lessons") or []))
