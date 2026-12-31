@@ -1206,6 +1206,23 @@ def _journal_buy_text(code: str, name: str, entry_dt: datetime | None, journal: 
     return best
 
 
+def _meta_bought_matches_entry(bought: str, entry_day: date | None) -> bool:
+    """같은 보유의 전략 기록이면 진입일과 매수일이 며칠 벌어져도 쓴다.
+
+    매수일이 진입일보다 뒤면, 나중에 다시 산 기록일 수 있어 3일 안만 인정한다.
+    매수일이 진입일과 같거나 앞서면 남아 있는 전략 기록으로 본다.
+    """
+    if not entry_day or not bought:
+        return True
+    try:
+        bought_day = date.fromisoformat(bought[:10])
+    except ValueError:
+        return False
+    if bought_day <= entry_day:
+        return True
+    return (bought_day - entry_day).days <= 3
+
+
 def _hold_deadline_day(strategy: str, bought: date) -> date | None:
     """규칙이 처음 매도를 요구하는 날. 단타는 다음 거래일까지 만기일로 본다."""
     from trading.condition_strategy import count_business_days, evaluate_hold_expiry
@@ -1260,12 +1277,7 @@ def _hold_check_for_trip(
         meta = _meta_for_code(code, meta_map or {})
         meta_key = _known_hold_strategy(meta.get("strategy_key"))
         bought = str(meta.get("bought_date") or "")[:10]
-        fresh = True
-        if entry_day and bought:
-            try:
-                fresh = abs((date.fromisoformat(bought) - entry_day).days) <= 3
-            except ValueError:
-                fresh = False
+        fresh = _meta_bought_matches_entry(bought, entry_day)
         if meta_key and fresh:
             strategy = meta_key
             cond_name = str(meta.get("primary_cond_name") or "")
