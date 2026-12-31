@@ -265,6 +265,20 @@ class QuantLabTest(unittest.TestCase):
             ok, msg = ql.promote_candidate("ql_1", root)
             self.assertTrue(ok, msg)
 
+    def test_recm_ret5_is_not_a_closed_sample(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "logs" / "recm" / "recm_log.csv"
+            path.parent.mkdir(parents=True)
+            path.write_text(
+                "run_date,code,ret5,mode,total,strategy,regime,run_id\n"
+                "2026-12-30,005930,4.2,pick,80,EVENT,BULL,r1\n",
+                encoding="utf-8",
+            )
+            rows = ql.ingest_records(root, lookback_days=400)
+            closed = [row for row in rows if row.get("code") == "005930" and row.get("return_pct") is not None]
+            self.assertEqual(closed, [])
+
     def test_missing_and_corrupt_jsonl_are_skipped(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
