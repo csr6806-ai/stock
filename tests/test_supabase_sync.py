@@ -181,7 +181,7 @@ class SupabaseSyncLeanTest(unittest.TestCase):
         self.assertTrue(payload["title"].endswith("…"))
         self.assertEqual(len(payload["body"]), 800)
         self.assertTrue(payload["body"].endswith("…"))
-        self.assertEqual(payload["meta"], {"code": "005930"})
+        self.assertEqual(payload["meta"], {})
         self.assertTrue(payload["event_key"])
 
     def test_already_synced_event_is_not_posted_again(self) -> None:

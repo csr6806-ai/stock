@@ -311,24 +311,13 @@ def _clip(text: str, limit: int) -> str:
     return value[: limit - 1] + "…"
 
 
-def _trim_meta(row: dict) -> dict:
-    meta: dict[str, Any] = {}
-    for key, value in row.items():
-        if key in ("ts", "category", "title", "body", "event_key"):
-            continue
-        if value is None or value == "" or value == [] or value == {}:
-            continue
-        meta[key] = value
-    return meta
-
-
 def _event_payload(row: dict, *, include_key: bool) -> dict:
     body = {
         "ts": row.get("ts") or datetime.now(_KST).isoformat(timespec="seconds"),
         "category": str(row.get("category") or "")[:40],
         "title": _clip(str(row.get("title") or ""), _EVENT_TITLE_MAX),
         "body": _clip(str(row.get("body") or ""), _EVENT_BODY_MAX),
-        "meta": _trim_meta(row),
+        "meta": {},
     }
     if include_key:
         body["event_key"] = str(row.get("event_key") or _make_event_key(row))
