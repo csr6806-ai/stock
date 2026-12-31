@@ -639,7 +639,8 @@ def _read_fill_csv(path: Path, journal: list[dict] | None = None) -> list[dict]:
 
 
 def load_recent_trade_fills(days: int = _FILL_LOOKBACK_DAYS) -> list[dict]:
-    """최근 거래일 체결 CSV. 주말 파일은 직전 거래일 중복이라 읽지 않는다."""
+    """최근 거래일 체결 CSV. 주말과 거래소 휴장일 파일은 직전 거래일 중복이라 읽지 않는다."""
+    from utils.krx_calendar import is_krx_trading_day
     from utils.trade_log_paths import existing_logs_for_day
 
     span = max(1, min(int(days or _FILL_LOOKBACK_DAYS), 90))
@@ -648,7 +649,7 @@ def load_recent_trade_fills(days: int = _FILL_LOOKBACK_DAYS) -> list[dict]:
     journal = _load_sell_journal()
     for offset in range(span):
         day = end - timedelta(days=offset)
-        if day.weekday() >= 5:
+        if not is_krx_trading_day(day):
             continue
         paths = existing_logs_for_day(day.strftime("%Y%m%d"))
         modern = [p for p in paths if p.name.endswith(("_paper.csv", "_real.csv"))]
