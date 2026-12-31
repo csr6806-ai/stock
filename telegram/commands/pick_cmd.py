@@ -31,48 +31,54 @@ USAGE = (
 _LOCK_WAIT_SEC = 600
 
 
-def execute_pick(cond_seq: str, top_n: int, *, scheduled: bool = False) -> None:
+def execute_pick(cond_seq: str, top_n: int, *, scheduled: bool = False) -> tuple[bool, str]:
     """분석 락을 잡고 실행·전송. 예약 실행은 진행 중인 analyze 가 끝날 때까지 기다린다."""
     host = _login_host()
     if not host:
         send_message("[pick] 로그인이 필요합니다. 내일의 매수 후보를 만들지 못했습니다.")
-        return
+        return False, "로그인이 필요합니다"
     acquired = analysis_lock.acquire(timeout=_LOCK_WAIT_SEC) if scheduled else analysis_lock.acquire(blocking=False)
     if not acquired:
         send_message("[pick] 다른 분석이 진행 중이라 실행하지 못했습니다.")
-        return
+        return False, "다른 분석이 진행 중"
     try:
         result = run_pick(host, cond_seq, require_today=scheduled, progress=send_message, top_n=top_n)
         send_html_blocks(pick_blocks(result, top_n))
+        return True, "익일 추천 실행"
     except MarketClosedError as exc:
         send_message(f"[pick] 휴장일로 보여 건너뜁니다. ({exc})")
+        return False, f"휴장일 ({exc})"
     except Exception as exc:
         print(f"[pick] 오류: {exc}", flush=True)
         send_message(f"[pick] 내일의 매수 후보 생성 실패: {exc}")
+        return False, f"익일 추천 실패: {exc}"
     finally:
         release_analysis_lock()
 
 
-def execute_morning(*, scheduled: bool = False, cond_seq: str | None = None) -> None:
+def execute_morning(*, scheduled: bool = False, cond_seq: str | None = None) -> tuple[bool, str]:
     """오전 매수 후보: 조건검색 종목을 지금 시세·당일 수급으로 새로 채점해 전송 (전날 목록과 비교 없음)."""
     host = _login_host()
     if not host:
         send_message("[morning] 로그인이 필요합니다. 오전 매수 후보를 만들지 못했습니다.")
-        return
+        return False, "로그인이 필요합니다"
     acquired = analysis_lock.acquire(timeout=_LOCK_WAIT_SEC) if scheduled else analysis_lock.acquire(blocking=False)
     if not acquired:
         send_message("[morning] 다른 분석이 진행 중이라 실행하지 못했습니다.")
-        return
+        return False, "다른 분석이 진행 중"
     try:
         cfg = get_nextday_pick()
         seq = (cond_seq or "").strip() or (cfg.get("morning_cond_seq") or "").strip() or cfg["cond_seq"]
         result = run_morning(host, seq, cfg["top_n"], require_today=scheduled, progress=send_message)
         send_html_blocks(morning_blocks(result))
+        return True, "오전 추천 실행"
     except MarketClosedError as exc:
         send_message(f"[morning] 휴장일로 보여 건너뜁니다. ({exc})")
+        return False, f"휴장일 ({exc})"
     except Exception as exc:
         print(f"[morning] 오류: {exc}", flush=True)
         send_message(f"[morning] 오전 매수 후보 생성 실패: {exc}")
+        return False, f"오전 추천 실패: {exc}"
     finally:
         release_analysis_lock()
 

@@ -197,7 +197,7 @@ class RecordTest(_Project):
         self.assertIn("edited_message", notice)
         self.assertNotIn("trading/a.py", notice)
         self.assertIn("> 상세: 변경이력 29", notice)
-        self.assertIn("> 버전: v5.97", notice)
+        self.assertIn("> 버전: v5.98", notice)
         self.assertFalse(notice.rstrip().endswith("변경이력 2"))
         # 한 번 적용되면 재매칭 안 함
         (self.root / "trading" / "a.py").write_text("A = 10\nB = 2\n", encoding="utf-8")
@@ -430,7 +430,7 @@ class CommandTest(_Project):
         text = cl.detect_notice_text(entry, base=self.base)
         self.assertTrue(text.startswith("#188 "), msg=text)
         self.assertIn("> 상세: 변경이력 188", text)
-        self.assertIn("> 버전: v5.97", text)
+        self.assertIn("> 버전: v5.98", text)
         self.assertNotIn("> 상세: 변경이력 177", text)
 
     def test_startup_keeps_new_pr_off_previous_auto_entry(self) -> None:
@@ -458,7 +458,7 @@ class CommandTest(_Project):
         self.assertIn("재기동 알림이 대시보드와 같은 PR 번호를 쓴다", text)
         self.assertIn("함수 이름은 알리지 않음", text)
         self.assertIn("> 상세: 변경이력 189", text)
-        self.assertIn("> 버전: v5.97", text)
+        self.assertIn("> 버전: v5.98", text)
         self.assertNotIn("자동 감지", text)
         self.assertNotIn("version_label", text)
         self.assertNotIn("코드:", text)

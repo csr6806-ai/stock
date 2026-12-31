@@ -181,9 +181,17 @@ class PickCmdTest(unittest.TestCase):
             mock.patch.object(pick_cmd, "send_html_blocks"),
             mock.patch.object(pick_cmd, "send_message"),
         ):
-            pick_cmd.execute_pick("0,2", 3)
+            ok, msg = pick_cmd.execute_pick("0,2", 3)
+        self.assertTrue(ok)
+        self.assertIn("익일 추천", msg)
         self.assertEqual(captured.get("top_n"), 3)
         self.assertEqual(captured.get("cond_seq"), "0,2")
+
+    def test_execute_pick_reports_missing_login(self) -> None:
+        with mock.patch.object(pick_cmd, "_login_host", return_value=""), mock.patch.object(pick_cmd, "send_message"):
+            ok, msg = pick_cmd.execute_pick("0", 3)
+        self.assertFalse(ok)
+        self.assertIn("로그인", msg)
 
     def test_execute_morning_falls_back_to_cond_seq(self) -> None:
         captured = {}
@@ -200,7 +208,9 @@ class PickCmdTest(unittest.TestCase):
             mock.patch.object(pick_cmd, "send_html_blocks"),
             mock.patch.object(pick_cmd, "send_message"),
         ):
-            pick_cmd.execute_morning()
+            ok, msg = pick_cmd.execute_morning()
+        self.assertTrue(ok)
+        self.assertIn("오전 추천", msg)
         self.assertEqual(captured["cond_seq"], "0,1,2,3,4,5")
 
 

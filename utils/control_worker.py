@@ -258,10 +258,8 @@ def execute_command(command_type: str, *, flags_file: Path | None = None, payloa
             return False, "다른 분석이 진행 중"
         pick_cfg = get_nextday_pick()
         if kind == "RUN_PICK":
-            execute_pick(str(pick_cfg.get("cond_seq") or "0"), int(pick_cfg.get("top_n") or 3), scheduled=False)
-            return True, "익일 추천 실행"
-        execute_morning(scheduled=False)
-        return True, "오전 추천 실행"
+            return execute_pick(str(pick_cfg.get("cond_seq") or "0"), int(pick_cfg.get("top_n") or 3), scheduled=False)
+        return execute_morning(scheduled=False)
     if kind == "SYNC_NOW":
         out = ss.push_all()
         if out.get("error"):
