@@ -1369,6 +1369,7 @@ def _open_hold_checks(meta_map: dict | None = None, *, now: datetime | None = No
                 "hold_verdict_label": _HOLD_VERDICT_LABEL["open_overdue"],
                 "hold_check": f"{label} 기준({rule})이 지났는데 아직 보유 중입니다.",
                 "exit_reason": str(due_reason or ""),
+                "qty": qty or None,
                 "kind": "open_hold",
             }
         )
@@ -1395,6 +1396,7 @@ def _hold_review_summary(closed: list[dict], open_rows: list[dict]) -> dict[str,
                 "hold_verdict_label": item.get("hold_verdict_label") or _HOLD_VERDICT_LABEL["unknown"],
                 "hold_check": item.get("hold_check") or "",
                 "exit_reason": item.get("exit_reason") or "",
+                "qty": item.get("qty"),
                 "kind": "closed_hold",
             }
         )

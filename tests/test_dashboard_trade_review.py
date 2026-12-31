@@ -153,6 +153,7 @@ class TradeReviewSnapshotTest(unittest.TestCase):
                 self.pnl_pct = 1.0
                 self.pnl = 1000
                 self.hold_days = 1.0
+                self.qty = kwargs.get("qty", 0)
 
         trips = [
             _Trip(
@@ -161,6 +162,7 @@ class TradeReviewSnapshotTest(unittest.TestCase):
                 entry_time=datetime(2026, 12, 18, 10, 0),
                 exit_time=datetime(2026, 12, 18, 14, 30),
                 entry_reason="단타 조건 편입",
+                qty=3,
             ),
             _Trip(
                 name="스윙종목",
@@ -231,6 +233,8 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertEqual(by_name["단타종목"]["hold_strategy"], "단타(단기)")
         self.assertEqual(by_name["단타종목"]["hold_verdict"], "within")
         self.assertEqual(by_name["단타종목"]["hold_bdays"], 0)
+        hold_qty = next(row for row in snap["hold_review"]["rows"] if row.get("name") == "단타종목")
+        self.assertEqual(hold_qty.get("qty"), 3)
         self.assertEqual(by_name["스윙종목"]["hold_verdict"], "overdue")
         self.assertEqual(by_name["역매종목"]["hold_verdict"], "expiry")
         self.assertEqual(by_name["늦은단타"]["hold_strategy"], "단타(단기)")
@@ -243,6 +247,7 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         open_row = next(row for row in hold["rows"] if row.get("kind") == "open_hold")
         self.assertEqual(open_row["name"], "남은스윙")
         self.assertEqual(open_row["hold_verdict"], "open_overdue")
+        self.assertEqual(open_row.get("qty"), 2)
         blob = json.dumps(snap, ensure_ascii=False)
         for code in ("111111", "222222", "333333", "444444", "555555"):
             self.assertNotIn(code, blob)
