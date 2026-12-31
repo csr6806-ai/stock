@@ -57,7 +57,7 @@ export function SignalAnalyticsPanel({
   const offense = tags.filter((row) => row.type === "OFFENSE");
   const defense = tags.filter((row) => row.type === "DEFENSE");
   return (
-    <section className="card" id="dash-panel-signals" role="tabpanel">
+    <section className="card" id="signal-analytics-panel">
       <h2>신호 태그 성과</h2>
       {warning ? <p className="muted">{warning}</p> : null}
       <TagTable title="공격 신호 (OFFENSE)" rows={offense} />

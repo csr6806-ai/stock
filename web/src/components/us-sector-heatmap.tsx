@@ -44,7 +44,7 @@ export function UsSectorHeatmap({
   });
 
   return (
-    <section className="card" id="dash-panel-sectors" role="tabpanel">
+    <section className="card" id="us-sector-panel">
       <h2>미국 세분화 섹터</h2>
       {warning ? <p className="muted">{warning}</p> : null}
       <div className="sector-filters">
