@@ -1022,6 +1022,12 @@ def push_all(*, events_limit: int = 200, batch_size: int | None = None, force: b
             _safe_upsert(out, "signal_tags", signal_tag_metrics(days=30), client, force=force)
         except Exception as exc:
             out["signal_tags"] = _redact(f"skip: {type(exc).__name__}")
+        try:
+            from trading.quant_lab import snapshot_payload
+
+            _safe_upsert(out, "quant_lab", snapshot_payload(), client, force=force)
+        except Exception as exc:
+            out["quant_lab"] = _redact(f"skip: {type(exc).__name__}")
 
         _push_external(out, client, force=force)
         _push_trailing(out, client, force=force)

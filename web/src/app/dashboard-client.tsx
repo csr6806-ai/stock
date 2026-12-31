@@ -26,6 +26,7 @@ import {
 import { UsSectorHeatmap, type SectorTile } from "@/components/us-sector-heatmap";
 import { SignalAnalyticsPanel, type SignalTagRow } from "@/components/signal-analytics-panel";
 import { ControlTowerPanel, type ControlCommandRow } from "@/components/control-tower-panel";
+import { QuantLabPanel, type QuantLabPayload } from "@/components/quant-lab-panel";
 
 type Overview = {
   active_stop_count?: number;
@@ -142,7 +143,7 @@ type Review = {
   as_of?: string;
 };
 
-type TabId = "overview" | "review" | "analytics" | "sectors" | "signals" | "control";
+type TabId = "overview" | "review" | "analytics" | "sectors" | "signals" | "quant" | "control";
 
 const CATS = [
   { id: "", label: "전체" },
@@ -158,6 +159,7 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "analytics", label: "분석" },
   { id: "sectors", label: "미국 섹터" },
   { id: "signals", label: "신호 성과" },
+  { id: "quant", label: "퀀트 랩" },
   { id: "control", label: "제어" },
 ];
 
@@ -260,6 +262,8 @@ export function DashboardClient() {
   const [signalWarn, setSignalWarn] = useState("");
   const [commands, setCommands] = useState<ControlCommandRow[]>([]);
   const [controlWarn, setControlWarn] = useState("");
+  const [quantLab, setQuantLab] = useState<QuantLabPayload>({});
+  const [quantWarn, setQuantWarn] = useState("");
   const [analyticsDays, setAnalyticsDays] = useState<AnalyticsDays>(30);
   const [review, setReview] = useState<Review>({});
   const [reviewDays, setReviewDays] = useState<ReviewDays>(7);
@@ -339,6 +343,19 @@ export function DashboardClient() {
             const body = (await gRes.json()) as { tags?: SignalTagRow[]; data_warning?: string };
             setSignalTags(Array.isArray(body.tags) ? body.tags : []);
             setSignalWarn(body.data_warning || "");
+          }
+        } else if (tab === "quant") {
+          const qRes = await pullExtra("/api/quant-lab");
+          if (qRes.status === 401) {
+            router.replace("/login");
+            return;
+          }
+          const qTag = qRes.headers.get("ETag");
+          if (qTag) etagRef.current["/api/quant-lab"] = qTag;
+          if (qRes.status !== 304 && qRes.ok) {
+            const body = (await qRes.json()) as QuantLabPayload & { data_warning?: string };
+            setQuantLab(body);
+            setQuantWarn(body.data_warning || "");
           }
         } else if (tab === "control") {
           const cRes = await fetch("/api/control");
@@ -434,6 +451,19 @@ export function DashboardClient() {
           const body = (await gRes.json()) as { tags?: SignalTagRow[]; data_warning?: string };
           setSignalTags(Array.isArray(body.tags) ? body.tags : []);
           setSignalWarn(body.data_warning || "");
+        }
+      }
+      if (tab === "quant") {
+        const qRes = await pull("/api/quant-lab");
+        if (qRes.status === 401) {
+          router.replace("/login");
+          return;
+        }
+        remember("/api/quant-lab", qRes);
+        if (qRes.status !== 304 && qRes.ok) {
+          const body = (await qRes.json()) as QuantLabPayload & { data_warning?: string };
+          setQuantLab(body);
+          setQuantWarn(body.data_warning || "");
         }
       }
       if (tab === "control") {
@@ -1494,6 +1524,9 @@ export function DashboardClient() {
 
       {tab === "sectors" ? <UsSectorHeatmap sectors={sectors} warning={sectorWarn} /> : null}
       {tab === "signals" ? <SignalAnalyticsPanel tags={signalTags} warning={signalWarn} /> : null}
+      {tab === "quant" ? (
+        <QuantLabPanel data={quantLab} warning={quantWarn} onSent={() => void refresh()} />
+      ) : null}
       {tab === "control" ? (
         <ControlTowerPanel commands={commands} warning={controlWarn} onSent={() => void refresh()} />
       ) : null}

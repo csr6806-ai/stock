@@ -5,6 +5,9 @@ export const CONTROL_COMMANDS = [
   "RUN_PICK",
   "RUN_MORNING",
   "SYNC_NOW",
+  "RUN_QUANT_LAB",
+  "PROMOTE_WEIGHT_CANDIDATE",
+  "ROLLBACK_WEIGHTS",
 ] as const;
 
 export type ControlCommandType = (typeof CONTROL_COMMANDS)[number];

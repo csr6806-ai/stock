@@ -150,7 +150,10 @@ create table if not exists public.control_commands (
     'EMERGENCY_STOP',
     'RUN_PICK',
     'RUN_MORNING',
-    'SYNC_NOW'
+    'SYNC_NOW',
+    'RUN_QUANT_LAB',
+    'PROMOTE_WEIGHT_CANDIDATE',
+    'ROLLBACK_WEIGHTS'
   )),
   payload jsonb not null default '{}'::jsonb,
   status text not null default 'PENDING' check (status in (

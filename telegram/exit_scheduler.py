@@ -283,6 +283,15 @@ def _run_dev_prompt_queue_notify() -> None:
         print(f"[exit_scheduler] dev_prompt_queue notify 실패: {exc}", flush=True)
 
 
+def _run_quant_lab() -> str:
+    from trading.quant_lab import run_lab
+
+    report = run_lab(notify=True)
+    if not report.get("ok"):
+        return str(report.get("error") or "퀀트 랩 실패")
+    return f"표본 {report.get('sample_count', 0)}건"
+
+
 def _run_hold_close() -> str:
     from trading.hold_expiry_schedule import run_hold_period_schedule
 
@@ -349,6 +358,15 @@ def _loop() -> None:
         if trading_day:
             jobs.append(("15:15", "hold-close", _run_hold_close, ()))
             jobs.append(("10:00", "hold-catchup", _run_hold_catchup, ()))
+            try:
+                from trading.quant_lab import lab_settings
+
+                lab_cfg = lab_settings()
+                lab_time = str(lab_cfg.get("auto_schedule_time") or "").strip()
+                if lab_cfg.get("enabled", True) and lab_time:
+                    jobs.append((lab_time, "quant-lab", _run_quant_lab, ()))
+            except Exception as exc:
+                print(f"[exit_scheduler] 퀀트 랩 일정 확인 실패: {exc}", flush=True)
         for at, kind, fn, args in jobs:
             key = f"{today} {at} {kind}"
             if hhmm == at and key not in _done:

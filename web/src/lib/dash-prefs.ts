@@ -1,4 +1,4 @@
-export type DashTab = "overview" | "review" | "analytics" | "sectors" | "signals" | "control";
+export type DashTab = "overview" | "review" | "analytics" | "sectors" | "signals" | "quant" | "control";
 export type FeedDensity = "comfortable" | "compact";
 export type FeedTimeMode = "relative" | "absolute";
 
@@ -14,7 +14,7 @@ export type DashPrefs = {
 
 const KEY = "ai-stock-dash-prefs-v4";
 
-const TABS: DashTab[] = ["overview", "review", "analytics", "sectors", "signals", "control"];
+const TABS: DashTab[] = ["overview", "review", "analytics", "sectors", "signals", "quant", "control"];
 
 export function normalizeAnalyticsDays(days: number): 7 | 14 | 30 {
   if (days <= 7) return 7;

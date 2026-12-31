@@ -28,6 +28,9 @@ _ALLOW = (
     "RUN_PICK",
     "RUN_MORNING",
     "SYNC_NOW",
+    "RUN_QUANT_LAB",
+    "PROMOTE_WEIGHT_CANDIDATE",
+    "ROLLBACK_WEIGHTS",
 )
 _EMOJI_RANGES = (
     (0x1F300, 0x1FAFF),
@@ -227,7 +230,7 @@ def _cancel_pending_buys() -> str:
     return f"미체결 매수 취소 {cancelled}건" + (f" · 실패 {failed}건" if failed else "")
 
 
-def execute_command(command_type: str, *, flags_file: Path | None = None) -> tuple[bool, str]:
+def execute_command(command_type: str, *, flags_file: Path | None = None, payload: dict | None = None) -> tuple[bool, str]:
     cfg = control_settings()
     kind = str(command_type or "").strip().upper()
     if kind not in _ALLOW:
@@ -264,6 +267,28 @@ def execute_command(command_type: str, *, flags_file: Path | None = None) -> tup
         if out.get("error"):
             return False, str(out.get("error"))
         return True, "스냅샷 동기화 완료"
+    if kind == "RUN_QUANT_LAB":
+        from telegram.analysis_gate import analysis_lock
+        from trading.quant_lab import run_lab
+
+        if analysis_lock.locked():
+            return False, "다른 분석이 진행 중"
+        report = run_lab(notify=False)
+        if not report.get("ok"):
+            return False, str(report.get("error") or "퀀트 랩 실행 실패")
+        return True, f"퀀트 랩 검증 완료 · 표본 {report.get('sample_count', 0)}건"
+    if kind == "PROMOTE_WEIGHT_CANDIDATE":
+        from trading.quant_lab import promote_candidate
+
+        body = payload if isinstance(payload, dict) else {}
+        candidate_id = str(body.get("candidate_id") or "").strip()
+        if not candidate_id:
+            return False, "candidate_id 필요"
+        return promote_candidate(candidate_id)
+    if kind == "ROLLBACK_WEIGHTS":
+        from trading.quant_lab import rollback_last_promotion
+
+        return rollback_last_promotion()
     return False, "허용되지 않은 명령"
 
 
@@ -280,7 +305,10 @@ def process_once(
     if not bool(cfg.get("enabled", True)):
         return {"ok": True, "skipped": "disabled", "done": 0}
     book = store or CommandStore()
-    run = executor or (lambda kind: execute_command(kind, flags_file=flags_file))
+    def _default_run(kind: str, payload: dict | None = None) -> tuple[bool, str]:
+        return execute_command(kind, flags_file=flags_file, payload=payload)
+
+    run = executor or _default_run
     stamp = now or _now_utc()
     try:
         pending = book.list_pending(limit=5)
@@ -325,7 +353,10 @@ def process_once(
         if not claimed:
             continue
         try:
-            ok, msg = run(kind)
+            try:
+                ok, msg = run(kind, row.get("payload") if isinstance(row.get("payload"), dict) else {})
+            except TypeError:
+                ok, msg = run(kind)
         except Exception as exc:
             ok, msg = False, f"{type(exc).__name__}"
         status = "DONE" if ok else "FAILED"
