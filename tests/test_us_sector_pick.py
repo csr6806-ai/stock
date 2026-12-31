@@ -104,6 +104,9 @@ class ScoreMathTest(unittest.TestCase):
         self.assertGreaterEqual(pick_w, 0.50)
         self.assertEqual(resolve_weight(dict(_CFG, us_sector_weight_morning=0.20), pick_mode="morning", regime="", regime_known=False), 0.50)
         self.assertEqual(resolve_weight(dict(_CFG, us_sector_weight_pick=0.95), pick_mode="nextday", regime="", regime_known=False), 0.80)
+        self.assertEqual(resolve_weight(_CFG, pick_mode="morning", regime="BEAR", regime_known=True), 0.60)
+        promoted = dict(_CFG, us_sector_weight_morning=0.65, us_sector_weight_use_mode=True)
+        self.assertEqual(resolve_weight(promoted, pick_mode="morning", regime="BEAR", regime_known=True), 0.65)
         kr = 68.0
         us = 74.5
         morning = blend_rank_score(kr, us, morning_w)

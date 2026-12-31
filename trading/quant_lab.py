@@ -892,6 +892,8 @@ def promote_candidate(candidate_id: str, root: Path | None = None) -> tuple[bool
             settings[block] = section
         source = changed if key in changed else params
         section[key] = source[key]
+        if key in {"us_sector_weight_morning", "us_sector_weight_pick"}:
+            section["us_sector_weight_use_mode"] = True
     tmp = settings_path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(settings_path)

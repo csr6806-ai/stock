@@ -113,6 +113,7 @@ class QuantLabTest(unittest.TestCase):
             self.assertTrue(ok, msg)
             saved = json.loads((data / "settings.json").read_text(encoding="utf-8"))
             self.assertEqual(saved["nextday_pick"]["us_sector_weight_pick"], 0.60)
+            self.assertTrue(saved["nextday_pick"]["us_sector_weight_use_mode"])
             self.assertEqual(saved["nextday_pick"]["top_n"], 3)
             self.assertEqual(saved["take_profit_rate"], 3.0)
             backups = list((data / "backups").glob("settings_*.json"))
