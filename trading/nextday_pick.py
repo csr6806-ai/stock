@@ -52,6 +52,17 @@ _RANK_DEFAULTS = {
     "multi_cond_bonus_cap": 6.0,
     "morning_history_log_enabled": True,
     "morning_continuity_tag_enabled": True,
+    "us_sector_enabled": True,
+    "us_sector_map_path": "config/data/us_kr_sector_mapping.xlsx",
+    "us_sector_weight_morning": 0.55,
+    "us_sector_weight_pick": 0.50,
+    "us_sector_weight_by_regime": {"BULL": 0.55, "SIDEWAYS": 0.50, "BEAR": 0.60},
+    "us_sector_return_scale": 10.0,
+    "us_sector_min_score": {"BULL": 45.0, "SIDEWAYS": 50.0, "BEAR": 55.0},
+    "us_sector_headwind_penalty": {"BULL": 5.0, "SIDEWAYS": 7.0, "BEAR": 10.0},
+    "us_sector_corr_mult": {"상": 1.0, "중": 0.8, "하": 0.5},
+    "us_sector_cache_ttl_sec": 1800,
+    "us_sector_max_stale_hours": 12,
 }
 _HISTORY_PATH = Path(__file__).resolve().parent.parent / "logs" / "nextday_pick" / "pick_history.jsonl"
 _HISTORY_LOCK = threading.Lock()
@@ -91,6 +102,14 @@ class PickResult:
     dropped_by_cap: int = 0
     multi_hit_n: int = 0
     hit_seqs: dict[str, list[str]] = field(default_factory=dict)
+    pick_mode: str = "nextday"
+    us_regime: str = "SIDEWAYS"
+    us_weight: float = 0.0
+    us_sectors_ok: int = 0
+    us_sectors_total: int = 0
+    us_sectors_fallback: int = 0
+    us_as_of: str = ""
+    us_sector_by_code: dict[str, dict] = field(default_factory=dict)
 
 
 def _nextday_cfg() -> dict:
@@ -134,6 +153,7 @@ def _compute_rank_score(
     *,
     event_penalty: float = 0.0,
     hit_count: int = 1,
+    us_meta: dict | None = None,
 ) -> float:
     cfg = cfg or _nextday_cfg()
     try:
@@ -149,7 +169,24 @@ def _compute_rank_score(
         pen = max(0.0, float(event_penalty or 0.0))
     except (TypeError, ValueError):
         pen = 0.0
-    return float(score.total) + bonus - pen + _multi_cond_bonus(hit_count, cfg)
+    kr_rank_score = float(score.total) + bonus - pen + _multi_cond_bonus(hit_count, cfg)
+    if not us_meta:
+        return kr_rank_score
+    try:
+        weight = float(us_meta.get("w_us") or 0.0)
+    except (TypeError, ValueError):
+        weight = 0.0
+    if weight <= 0:
+        return kr_rank_score
+    from overseas.sector_map import blend_rank_score
+
+    penalty = float(us_meta.get("headwind_penalty") or 0.0) if us_meta.get("headwind") else 0.0
+    return blend_rank_score(
+        kr_rank_score,
+        float(us_meta.get("effective_us_score") or 50.0),
+        weight,
+        headwind_penalty=penalty,
+    )
 
 
 def _rank_key(
@@ -158,14 +195,63 @@ def _rank_key(
     cfg: dict | None = None,
     event_penalty: float = 0.0,
     hit_count: int = 1,
+    us_meta: dict | None = None,
 ) -> tuple:
     score = item[1]
     leader_pts = _leader_pts(score)
     cfg = cfg or _nextday_cfg()
-    if not bool(cfg.get("use_composite_rank_key", True)):
+    if not bool(cfg.get("use_composite_rank_key", True)) and not us_meta:
         return (leader_pts > 0, score.total, leader_pts)
-    rank_score = _compute_rank_score(score, cfg, event_penalty=event_penalty, hit_count=hit_count)
+    rank_score = _compute_rank_score(
+        score, cfg, event_penalty=event_penalty, hit_count=hit_count, us_meta=us_meta
+    )
     return (rank_score, float(score.total), leader_pts)
+
+
+def _us_regime_label(markets, bear: bool) -> tuple[str, bool]:
+    if bear:
+        return "BEAR", True
+    if not markets:
+        return "SIDEWAYS", False
+    for market in markets.values():
+        state = getattr(market, "state", "")
+        if callable(state):
+            try:
+                state = state()
+            except Exception:
+                state = ""
+        if str(state) == "Strong Bull":
+            return "BULL", True
+    return "SIDEWAYS", True
+
+
+def _prepare_us_sector(host: str, cfg: dict, *, pick_mode: str, markets, bear: bool):
+    """매핑·미국 섹터 시세를 한 번 준비한다. 실패해도 추천은 국내 점수로 이어간다."""
+    if not bool(cfg.get("us_sector_enabled", False)):
+        return None
+    regime, known = _us_regime_label(markets, bear)
+    try:
+        from overseas.sector_map import build_context
+        import time
+
+        return build_context(
+            host,
+            cfg,
+            pick_mode="morning" if pick_mode == "morning" else "nextday",
+            regime=regime,
+            sleep_fn=time.sleep,
+            regime_known=known,
+        )
+    except Exception as exc:
+        print(f"[pick] 미국 섹터 준비 실패 (국내 점수 유지): {exc}", flush=True)
+        return None
+
+
+def _us_meta_for(code: str, ctx, cfg: dict) -> dict:
+    from overseas.sector_map import apply_headwind, score_stock
+
+    meta = score_stock(code, ctx)
+    return apply_headwind(meta, cfg, ctx.regime)
 
 
 def _pick_filter_cfg() -> dict:
@@ -661,7 +747,9 @@ def _append_pick_history_jsonl(result: PickResult, *, path: Path | None = None, 
                         if result.stock_event_flags.get(code)
                         else 0.0,
                         hit_count=len(result.hit_seqs.get(data.stk_cd, []) or []) or 1,
+                        us_meta=result.us_sector_by_code.get(code),
                     ),
+                    "us_sector": dict(result.us_sector_by_code.get(code) or {}),
                     "leader_pts": _leader_pts(score),
                     "strategy_key": result.strategy_tags.get(data.stk_cd, ""),
                     "primary_cond_seq": result.primary_cond.get(data.stk_cd, ""),
@@ -803,6 +891,17 @@ def run_pick(
 
     result.regime_note, bear = _evaluate_regime(result.markets)
     result.ok_min_score = effective_ok_min_score(cfg, bear=bear)
+    result.pick_mode = pick_mode
+    us_ctx = _prepare_us_sector(host, rank_cfg, pick_mode=pick_mode, markets=result.markets, bear=bear)
+    if us_ctx is not None:
+        result.us_regime = us_ctx.regime
+        result.us_weight = us_ctx.weight
+        result.us_sectors_ok = us_ctx.sectors_ok
+        result.us_sectors_total = us_ctx.sectors_total
+        result.us_sectors_fallback = us_ctx.sectors_fallback
+        result.us_as_of = us_ctx.as_of
+        if us_ctx.fallback_used == "MAP_MISSING":
+            result.us_weight = 0.0
 
     if bool(cfg.get("event_calendar_enabled", True)):
         if pick_mode == "morning":
@@ -833,7 +932,22 @@ def run_pick(
         code = _norm_code(item[0].stk_cd)
         pen = penalty if result.stock_event_flags.get(code) else 0.0
         hit_n = len(result.hit_seqs.get(item[0].stk_cd, []) or result.hit_seqs.get(code, []) or []) or 1
-        return _rank_key(item, cfg=rank_cfg, event_penalty=pen, hit_count=hit_n)
+        us_meta = None
+        if us_ctx is not None:
+            try:
+                us_meta = _us_meta_for(code, us_ctx, rank_cfg)
+                kr_score = _compute_rank_score(item[1], rank_cfg, event_penalty=pen, hit_count=hit_n)
+                us_meta["kr_rank_score"] = kr_score
+                us_meta["final_score"] = _compute_rank_score(
+                    item[1], rank_cfg, event_penalty=pen, hit_count=hit_n, us_meta=us_meta
+                )
+                us_meta["name"] = item[0].stk_nm
+                us_meta["code"] = code
+                result.us_sector_by_code[code] = us_meta
+            except Exception as exc:
+                print(f"[pick] 미국 섹터 점수 실패 {code}: {exc}", flush=True)
+                us_meta = None
+        return _rank_key(item, cfg=rank_cfg, event_penalty=pen, hit_count=hit_n, us_meta=us_meta)
 
     scored = sorted(scored, key=_keyed, reverse=True)
     scored, result.excluded_liquidity = _filter_liquidity(scored, rank_cfg)
@@ -1007,6 +1121,7 @@ def pick_blocks(result: PickResult, top_n: int) -> list[str]:
                 if result.stock_event_flags.get(_norm_code(data.stk_cd))
                 else 0.0,
                 hit_count=len(result.hit_seqs.get(data.stk_cd, []) or []) or 1,
+                us_meta=result.us_sector_by_code.get(_norm_code(data.stk_cd)),
             ),
             leader_bonus=min(
                 _leader_pts(score) * float(rank_cfg.get("leader_bonus_per_pt", 1.0) or 0),
@@ -1030,4 +1145,31 @@ def pick_blocks(result: PickResult, top_n: int) -> list[str]:
         tail.append(f"[ERR] 조회 실패: {esc(', '.join(result.failed))}")
     tail.append(italic("상세: analyze {종목} · 매수 판단은 직접 확인 후 진행"))
     blocks.append("\n".join(tail))
+    us_block = _us_sector_report_block(result, top)
+    if us_block:
+        blocks.append(us_block)
     return blocks
+
+
+def _us_sector_report_block(result: PickResult, top: list[tuple[FlowData, SmartScore]]) -> str:
+    if not result.us_sector_by_code and not result.us_as_of:
+        return ""
+    from overseas.sector_map import format_us_sector_report
+
+    rows = []
+    for data, _score in top:
+        meta = dict(result.us_sector_by_code.get(_norm_code(data.stk_cd)) or {})
+        if not meta:
+            continue
+        meta.setdefault("name", data.stk_nm)
+        meta.setdefault("code", _norm_code(data.stk_cd))
+        rows.append(meta)
+    return format_us_sector_report(
+        rows,
+        pick_mode=result.pick_mode or "nextday",
+        weight=result.us_weight,
+        sectors_ok=result.us_sectors_ok,
+        sectors_total=result.us_sectors_total,
+        sectors_fallback=result.us_sectors_fallback,
+        as_of=result.us_as_of or result.run_at.strftime("%Y-%m-%d %H:%M"),
+    )

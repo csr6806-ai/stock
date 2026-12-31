@@ -112,7 +112,34 @@
     "multi_cond_bonus_per_extra": 2.0,
     "multi_cond_bonus_cap": 6.0,
     "morning_history_log_enabled": true,
-    "morning_continuity_tag_enabled": true
+    "morning_continuity_tag_enabled": true,
+    "us_sector_enabled": true,
+    "us_sector_map_path": "config/data/us_kr_sector_mapping.xlsx",
+    "us_sector_weight_morning": 0.55,
+    "us_sector_weight_pick": 0.50,
+    "us_sector_weight_by_regime": {
+      "BULL": 0.55,
+      "SIDEWAYS": 0.50,
+      "BEAR": 0.60
+    },
+    "us_sector_return_scale": 10.0,
+    "us_sector_min_score": {
+      "BULL": 45.0,
+      "SIDEWAYS": 50.0,
+      "BEAR": 55.0
+    },
+    "us_sector_headwind_penalty": {
+      "BULL": 5.0,
+      "SIDEWAYS": 7.0,
+      "BEAR": 10.0
+    },
+    "us_sector_corr_mult": {
+      "상": 1.0,
+      "중": 0.8,
+      "하": 0.5
+    },
+    "us_sector_cache_ttl_sec": 1800,
+    "us_sector_max_stale_hours": 12
   },
   "pick_filter": {
     "exclude_held_in_pick": true,
