@@ -1987,6 +1987,7 @@ def load_analytics(*, days: int = 30) -> dict:
         reason_counts: dict[str, int] = {}
         for t in trips:
             cat = str(getattr(t, "exit_category", "") or getattr(t, "exit_reason", "") or "기타")
+            cat = review_strategy_label(cat) or cat
             reason_counts[cat] = reason_counts.get(cat, 0) + 1
         liquidation_reasons = [
             {"reason": k, "count": v, "kind": "liquidation"}

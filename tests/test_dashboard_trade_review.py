@@ -799,6 +799,55 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertIn("삼성전자".encode("utf-8"), blob)
 
 
+class AnalyticsReasonKoreanTest(unittest.TestCase):
+    def test_liquidation_reasons_are_korean(self) -> None:
+        from datetime import datetime
+
+        from dashboard import data_loader as loader
+
+        class _Trip:
+            exit_time = datetime(2026, 12, 30, 15, 10)
+            entry_time = exit_time
+            exit_category = "auto_sell_followup"
+            exit_reason = "auto_sell_followup"
+            pnl = -100
+            qty = 1
+            entry_price = 1000
+            exit_price = 900
+            name = "점검"
+            code = ""
+            entry_reason = ""
+            entry_strategy = "auto_buy"
+            exit_strategy = "auto_sell_followup"
+            pnl_pct = -1
+            hold_days = 0
+            sector_name = ""
+            mfe_pct = None
+            mae_pct = None
+
+        class _Unknown(_Trip):
+            exit_category = "미상"
+            exit_reason = "미상"
+            exit_strategy = "미상"
+            qty = 2
+            name = "미상기록"
+
+        class _Review:
+            trips = [_Trip(), _Unknown()]
+
+        with mock.patch(
+            "trading.trade_review.review_trades", return_value=_Review()
+        ), mock.patch(
+            "utils.dashboard_events.load_dashboard_events", return_value=[]
+        ), mock.patch.object(loader, "_load_hold_sources", return_value=({}, [])):
+            snap = loader.load_analytics(days=7)
+        reasons = [row["reason"] for row in snap.get("liquidation_reasons") or []]
+        self.assertIn("매도 진단 후속", reasons)
+        self.assertIn("전략 기록 없음", reasons)
+        self.assertNotIn("auto_sell_followup", reasons)
+        self.assertNotIn("미상", reasons)
+
+
 class OverviewStrategyKoreanTest(unittest.TestCase):
     def test_overview_fill_labels_are_korean(self) -> None:
         from dashboard import data_loader as loader
