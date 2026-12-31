@@ -309,6 +309,56 @@ def _fetch_executions(host: str) -> list[_Execution] | None:
     return sorted(execs, key=lambda e: (e.time, e.ord_no))
 
 
+def _journal_strategy(
+    day: str,
+    stk_cd: str,
+    side_kr: str,
+    clock: str,
+    journal_rows: list[dict],
+    used: set[int],
+) -> str:
+    """미상 체결에 같은 종목·구분의 주문 기록 전략을 붙인다."""
+    code = normalize_stk_cd(stk_cd)
+    side = "buy" if side_kr == "매수" else "sell"
+    day_text = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+    best_idx = None
+    best_gap = None
+    for idx, row in enumerate(journal_rows):
+        if idx in used:
+            continue
+        if normalize_stk_cd(str(row.get("코드") or "")) != code:
+            continue
+        if str(row.get("구분") or "").strip() != side:
+            continue
+        stamp = str(row.get("일시") or "")
+        if not stamp.startswith(day_text):
+            continue
+        strategy = str(row.get("전략") or "").strip()
+        if not strategy or strategy == "미상":
+            continue
+        journal_clock = stamp[11:19] if len(stamp) >= 19 else ""
+        if not journal_clock or journal_clock > clock:
+            # 주문 기록이 체결보다 조금 늦어도 같은 초 안이면 허용
+            if not journal_clock or journal_clock[:5] != clock[:5]:
+                continue
+        gap = abs(_clock_seconds(journal_clock) - _clock_seconds(clock))
+        if best_gap is None or gap < best_gap:
+            best_gap = gap
+            best_idx = idx
+    if best_idx is None or best_gap is None or best_gap > 180:
+        return ""
+    used.add(best_idx)
+    return str(journal_rows[best_idx].get("전략") or "").strip()
+
+
+def _clock_seconds(clock: str) -> int:
+    try:
+        hh, mm, ss = (int(part) for part in clock.split(":"))
+        return hh * 3600 + mm * 60 + ss
+    except (TypeError, ValueError):
+        return 0
+
+
 def _read_rows(path: Path) -> list[dict]:
     if not path.is_file():
         return []
@@ -359,6 +409,13 @@ def sync_day_log(host: str) -> SyncResult | None:
         held = None
 
     pool = [(r.get("종목명", "").strip(), r.get("매수매도", "").strip(), abs_int(r.get("수량")), r.get("전략", "")) for r in old]
+    try:
+        from trading.trade_journal import load_journal
+
+        journal_rows = load_journal()
+    except Exception:
+        journal_rows = []
+    used_journal: set[int] = set()
     rows, added = [], 0
     for e, remaining in zip(execs, _remaining_after(execs, held)):
         match = next((i for i, p in enumerate(pool) if p[:3] == (e.stk_nm, e.side, e.qty)), None)
@@ -378,6 +435,10 @@ def sync_day_log(host: str) -> SyncResult | None:
             added += 1
         else:
             strategy = pool.pop(match)[3] or "미상"
+        if strategy in ("", "미상"):
+            recovered = _journal_strategy(day, e.stk_cd, e.side, e.time, journal_rows, used_journal)
+            if recovered:
+                strategy = recovered
         rows.append(
             [f"{day[:4]}-{day[4:6]}-{day[6:]} {e.time}", e.stk_nm, e.side, e.price, e.qty, strategy, remaining, e.stk_cd]
         )
