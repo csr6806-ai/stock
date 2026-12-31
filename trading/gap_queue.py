@@ -333,6 +333,8 @@ def evaluate_gap_queue_entry(
     minutes: list[dict] | None = None,
     strength: list[float] | float | None = None,
     cfg: dict | None = None,
+    host: str = "",
+    code: str = "",
 ) -> tuple[str, str]:
     """대기 큐 종목 재검증 — ('ready'|'waiting'|'expired', detail).
 
@@ -353,6 +355,13 @@ def evaluate_gap_queue_entry(
         min_strength = float(cfg.get("gap_early_release_min_strength", 115.0))
     except (TypeError, ValueError):
         min_strength = 115.0
+    if host and code:
+        try:
+            from trading.us_open_bias import queue_release_strength
+
+            min_strength = queue_release_strength(host, code, min_strength, now=now)
+        except Exception as exc:
+            print(f"[gap-queue] 미국 섹터 조기해제 기준 생략: {exc}", flush=True)
     try:
         last_min_strength = float(cfg.get("gap_early_release_last_min_strength", 100.0))
     except (TypeError, ValueError):
@@ -522,6 +531,8 @@ def refresh_queue(
             minutes=quote.get("minutes"),
             strength=quote.get("strength"),
             cfg=cfg,
+            host=host,
+            code=item.code,
         )
         mark_status(item.code, status, detail=detail, now=now, expected_status=STATUS_WAITING)
         refreshed = next((row for row in list_items(now=now, active_only=False) if row.code == item.code), item)

@@ -218,6 +218,33 @@ def sort_opening_candidates(candidates: list, host: str, *, held_codes: set[str]
     return candidates
 
 
+def queue_release_strength(host: str, code: str, default: float, *, now: datetime | None = None) -> float:
+    """미국 섹터가 오른 종목만 갭 대기 조기해제 강도 기준을 낮춘다."""
+    cfg = load_cfg()
+    if not host or not code or not bool(cfg.get("enabled", True)):
+        return float(default)
+    us_ret = sector_return_pct(host, code)
+    if us_ret is None:
+        return float(default)
+    try:
+        min_us = float(cfg.get("tailwind_min_us_pct", 0.8))
+        relaxed = float(cfg.get("queue_release_min_strength", 100.0))
+    except (TypeError, ValueError):
+        return float(default)
+    if us_ret < min_us:
+        return float(default)
+    if bool(cfg.get("lead_confirm_enabled", False)):
+        lead = lead_ticker_return_pct(host, code)
+        if lead is not None:
+            try:
+                floor = float(cfg.get("lead_ticker_floor_pct", -0.5))
+            except (TypeError, ValueError):
+                floor = -0.5
+            if lead < floor:
+                return float(default)
+    return min(float(default), relaxed)
+
+
 def headwind_size_mult(host: str, code: str, *, now: datetime | None = None, held: bool = False) -> float:
     cfg = load_cfg()
     if held or not in_open_window(now, cfg):
