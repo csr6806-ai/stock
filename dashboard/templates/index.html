@@ -2404,7 +2404,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
     function schedMatchesFilter(it){
       if(schedFilter==='on') return schedIsEnabled(it);
       if(schedFilter==='off') return !schedIsEnabled(it);
-      if(schedFilter==='issue') return ['error','missed','stale'].includes(it.health);
+      if(schedFilter==='issue') return ['error','missed','stale'].includes(it.health) || it.last_status==='error';
       return true;
     }
     function renderSchedules(data){
