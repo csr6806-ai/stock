@@ -115,19 +115,21 @@ create index if not exists dashboard_events_ts_idx
   on public.dashboard_events (ts desc);
 create index if not exists dashboard_events_category_idx
   on public.dashboard_events (category);
--- title 검색용. pg_trgm 확장을 쓸 때는
---   create extension if not exists pg_trgm;
---   create index ... using gin (title gin_trgm_ops);
--- 를 별도로 적용한다. 현재 인덱스는 일반 btree 이다.
-create index if not exists dashboard_events_title_trgm_idx
-  on public.dashboard_events (title);
--- event_key 가 있을 때만 중복 INSERT 를 막는다.
--- PostgREST on_conflict=event_key 가 unique 제약을 못 찾으면 아래 constraint 를 추가한다.
---   alter table public.dashboard_events
---     add constraint dashboard_events_event_key_key unique (event_key);
-create unique index if not exists dashboard_events_event_key_uidx
-  on public.dashboard_events (event_key)
-  where event_key is not null;
+-- title 검색은 ilike 라 btree/GIN 인덱스를 추가하지 않는다.
+-- event_key 유니크 제약이 있어야 PostgREST on_conflict=event_key 가 동작한다.
+-- null 은 여러 행에 허용된다.
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'dashboard_events_event_key_key'
+      and conrelid = 'public.dashboard_events'::regclass
+  ) then
+    alter table public.dashboard_events
+      add constraint dashboard_events_event_key_key unique (event_key);
+  end if;
+end $$;
 
 -- RLS: 기본 거부. 공개 anon 읽기 없음.
 -- Next API · Python 워커는 service_role 로만 읽고 쓴다.
@@ -138,6 +140,17 @@ alter table public.positions enable row level security;
 alter table public.trades enable row level security;
 alter table public.market_snapshots enable row level security;
 alter table public.dashboard_events enable row level security;
+
+-- 90일 지난 trades 를 지우기 전 일별 합계. 상세 행은 로컬 로그에 남긴다.
+create table if not exists public.trade_daily_summaries (
+  trade_day date primary key,
+  buy_count integer not null default 0,
+  sell_count integer not null default 0,
+  other_count integer not null default 0,
+  pnl numeric not null default 0,
+  updated_at timestamptz not null default now()
+);
+alter table public.trade_daily_summaries enable row level security;
 
 -- 테이블 권한 (service_role 은 기본 보유, anon/authenticated 는 grants.sql 참고)
 grant usage on schema public to anon, authenticated, service_role;

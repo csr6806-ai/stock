@@ -10,7 +10,7 @@ export async function GET(request: Request) {
   const result = await fetchEvents({
     category: sp.get("category") || undefined,
     q: sp.get("q") || undefined,
-    limit: Number(sp.get("limit") || "100"),
+    limit: Number(sp.get("limit") || "50"),
   });
   return NextResponse.json(result);
 }

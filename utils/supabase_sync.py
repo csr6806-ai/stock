@@ -6,7 +6,7 @@
 
 CLI:
   python -m utils.supabase_sync status
-  python -m utils.supabase_sync push
+  python -m utils.supabase_sync push [--force]
   python -m utils.supabase_sync push-events
   python -m utils.supabase_sync push-external
 """
@@ -32,6 +32,10 @@ import httpx
 _KST = ZoneInfo("Asia/Seoul")
 _ROOT = Path(__file__).resolve().parent.parent
 _TRAILING_OUTCOME_PATH = _ROOT / "logs" / "trailing_stop" / "exit_outcomes.jsonl"
+_HASH_PATH = _ROOT / "config" / "data" / "supabase_sync_hashes.json"
+_VOLATILE_KEYS = frozenset({"as_of", "updated_at", "last_heartbeat"})
+_EVENT_TITLE_MAX = 200
+_EVENT_BODY_MAX = 2000
 
 _SYNC_DEFAULTS: dict[str, Any] = {
     "enabled": True,
@@ -179,18 +183,71 @@ def _request(
             http.close()
 
 
+def _hash_path() -> Path:
+    override = (os.environ.get("SUPABASE_SYNC_HASH_PATH") or "").strip()
+    return Path(override) if override else _HASH_PATH
+
+
+def _load_sync_hashes() -> dict[str, str]:
+    path = _hash_path()
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): str(v) for k, v in raw.items() if isinstance(v, str) and v}
+
+
+def _save_sync_hashes(hashes: dict[str, str]) -> None:
+    path = _hash_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(hashes, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
+def _strip_volatile(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _strip_volatile(v) for k, v in value.items() if k not in _VOLATILE_KEYS}
+    if isinstance(value, list):
+        return [_strip_volatile(item) for item in value]
+    return value
+
+
+def snapshot_payload_hash(key: str, payload: dict, data_warning: str = "") -> str:
+    """updated_at·as_of 같은 시각 필드를 뺀 정규화 해시."""
+    canonical = {
+        "key": key,
+        "data_warning": data_warning or "",
+        "payload": _strip_volatile(payload),
+    }
+    raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def upsert_snapshot(
     key: str,
     payload: dict,
     *,
     data_warning: str = "",
     client: httpx.Client | None = None,
+    force: bool = False,
 ) -> tuple[bool, str]:
+    warning = data_warning or str(payload.get("data_warning") or "")
+    digest = snapshot_payload_hash(key, payload, warning)
+    if not force:
+        cached = _load_sync_hashes()
+        if cached.get(key) == digest:
+            return True, "skip: unchanged"
     as_of = payload.get("as_of") or datetime.now(_KST).isoformat(timespec="seconds")
     row = {
         "key": key,
         "payload": payload,
-        "data_warning": data_warning or str(payload.get("data_warning") or ""),
+        "data_warning": warning,
         "as_of": as_of,
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -205,6 +262,9 @@ def upsert_snapshot(
     )
     if ok:
         _mark_success()
+        cached = _load_sync_hashes()
+        cached[key] = digest
+        _save_sync_hashes(cached)
     return ok, msg
 
 
@@ -217,17 +277,33 @@ def _make_event_key(row: dict) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
+def _clip(text: str, limit: int) -> str:
+    value = str(text or "")
+    if len(value) <= limit:
+        return value
+    if limit <= 1:
+        return value[:limit]
+    return value[: limit - 1] + "…"
+
+
+def _trim_meta(row: dict) -> dict:
+    meta: dict[str, Any] = {}
+    for key, value in row.items():
+        if key in ("ts", "category", "title", "body", "event_key"):
+            continue
+        if value is None or value == "" or value == [] or value == {}:
+            continue
+        meta[key] = value
+    return meta
+
+
 def _event_payload(row: dict, *, include_key: bool) -> dict:
     body = {
         "ts": row.get("ts") or datetime.now(_KST).isoformat(timespec="seconds"),
         "category": str(row.get("category") or "")[:40],
-        "title": str(row.get("title") or "")[:300],
-        "body": str(row.get("body") or "")[:8000],
-        "meta": {
-            k: v
-            for k, v in row.items()
-            if k not in ("ts", "category", "title", "body", "event_key")
-        },
+        "title": _clip(str(row.get("title") or ""), _EVENT_TITLE_MAX),
+        "body": _clip(str(row.get("body") or ""), _EVENT_BODY_MAX),
+        "meta": _trim_meta(row),
     }
     if include_key:
         body["event_key"] = str(row.get("event_key") or _make_event_key(row))
@@ -472,20 +548,28 @@ def _review_snapshot(loader: Any) -> dict:
     }
 
 
-def _safe_upsert(out: dict[str, str], key: str, payload: dict, client: httpx.Client) -> None:
+def _safe_upsert(
+    out: dict[str, str],
+    key: str,
+    payload: dict,
+    client: httpx.Client,
+    *,
+    force: bool = False,
+) -> None:
     try:
         ok, msg = upsert_snapshot(
             key,
             payload,
             data_warning=str(payload.get("data_warning") or ""),
             client=client,
+            force=force,
         )
-        out[key] = "ok" if ok else msg
+        out[key] = msg if ok and msg.startswith("skip:") else ("ok" if ok else msg)
     except Exception as exc:
         out[key] = _redact(f"{type(exc).__name__}: {exc}")
 
 
-def _push_external(out: dict[str, str], client: httpx.Client) -> None:
+def _push_external(out: dict[str, str], client: httpx.Client, *, force: bool = False) -> None:
     cfg = sync_settings()
     if not cfg.get("sync_external_accounts", True):
         return
@@ -504,7 +588,7 @@ def _push_external(out: dict[str, str], client: httpx.Client) -> None:
             if not isinstance(payload, dict):
                 out[key] = "skip: empty"
                 continue
-            _safe_upsert(out, key, payload, client)
+            _safe_upsert(out, key, payload, client, force=force)
         except Exception as exc:
             out[key] = _redact(f"skip: {type(exc).__name__}: {exc}")
 
@@ -547,7 +631,7 @@ def _trailing_snapshot(limit: int) -> dict | None:
     }
 
 
-def _push_trailing(out: dict[str, str], client: httpx.Client) -> None:
+def _push_trailing(out: dict[str, str], client: httpx.Client, *, force: bool = False) -> None:
     cfg = sync_settings()
     if not cfg.get("sync_trailing_review", True):
         return
@@ -557,23 +641,23 @@ def _push_trailing(out: dict[str, str], client: httpx.Client) -> None:
         if payload is None:
             out["trailing_mfe_review"] = "skip: missing"
             return
-        _safe_upsert(out, "trailing_mfe_review", payload, client)
+        _safe_upsert(out, "trailing_mfe_review", payload, client, force=force)
     except Exception as exc:
         out["trailing_mfe_review"] = _redact(f"skip: {type(exc).__name__}: {exc}")
 
 
-def push_external_snapshots() -> dict[str, str]:
+def push_external_snapshots(*, force: bool = False) -> dict[str, str]:
     out: dict[str, str] = {}
     if not is_configured():
         return {"error": "SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY 필요"}
     timeout = float(sync_settings().get("snapshot_timeout_sec") or 15.0)
     with _client(timeout) as client:
-        _push_external(out, client)
-        _push_trailing(out, client)
+        _push_external(out, client, force=force)
+        _push_trailing(out, client, force=force)
     return out
 
 
-def push_all(*, events_limit: int = 200, batch_size: int | None = None) -> dict[str, str]:
+def push_all(*, events_limit: int = 200, batch_size: int | None = None, force: bool = False) -> dict[str, str]:
     """로컬 data_loader · dashboard_events → Supabase."""
     out: dict[str, str] = {}
     if not is_configured():
@@ -587,19 +671,19 @@ def push_all(*, events_limit: int = 200, batch_size: int | None = None) -> dict[
     size = int(batch_size or cfg.get("bulk_batch_size") or 50)
     with _client(timeout) as client:
         overview = loader.load_overview()
-        _safe_upsert(out, "overview", overview, client)
+        _safe_upsert(out, "overview", overview, client, force=force)
 
         positions = loader.load_positions()
-        _safe_upsert(out, "positions", positions, client)
+        _safe_upsert(out, "positions", positions, client, force=force)
 
         analytics = loader.load_analytics(days=30)
-        _safe_upsert(out, "analytics", analytics, client)
+        _safe_upsert(out, "analytics", analytics, client, force=force)
 
         review = _review_snapshot(loader)
-        _safe_upsert(out, "review", review, client)
+        _safe_upsert(out, "review", review, client, force=force)
 
-        _push_external(out, client)
-        _push_trailing(out, client)
+        _push_external(out, client, force=force)
+        _push_trailing(out, client, force=force)
 
         events = [ev for ev in (load_dashboard_events(limit=events_limit) or []) if isinstance(ev, dict)]
         ok_n, fail_n, err = insert_events_batch(events, client=client, batch_size=size)
@@ -629,6 +713,7 @@ def main(argv: list[str] | None = None) -> int:
     push = sub.add_parser("push", help="스냅샷 전체 + 최근 이벤트 배치 적재")
     push.add_argument("--events-limit", type=int, default=200)
     push.add_argument("--batch-size", type=int, default=50)
+    push.add_argument("--force", action="store_true", help="해시 캐시를 무시하고 스냅샷을 다시 올린다")
     pe = sub.add_parser("push-events", help="로컬 이벤트만 배치 적재")
     pe.add_argument("--limit", type=int, default=500)
     pe.add_argument("--batch-size", type=int, default=50)
@@ -646,7 +731,7 @@ def main(argv: list[str] | None = None) -> int:
         }, ensure_ascii=False))
         return 0
     if args.cmd == "push":
-        print(json.dumps(push_all(events_limit=args.events_limit, batch_size=args.batch_size), ensure_ascii=False, indent=2))
+        print(json.dumps(push_all(events_limit=args.events_limit, batch_size=args.batch_size, force=args.force), ensure_ascii=False, indent=2))
         flush_event_queue(timeout=3.0)
         return 0
     if args.cmd == "push-events":

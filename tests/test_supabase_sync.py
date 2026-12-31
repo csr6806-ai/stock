@@ -1,8 +1,34 @@
-"""utils.supabase_sync 설정 점검 (네트워크 없이)."""
+"""utils.supabase_sync 설정·해시 스킵·이벤트 축소 점검 (네트워크 없이)."""
 
+import json
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
+
+
+class _OkResponse:
+    status_code = 201
+    text = ""
+
+
+class _FakeClient:
+    def __init__(self) -> None:
+        self.posts: list[dict] = []
+
+    def request(self, method, url, headers=None, json=None, params=None):
+        self.posts.append({"method": method, "url": url, "json": json, "params": params})
+        return _OkResponse()
+
+    def close(self) -> None:
+        return None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
 
 
 class SupabaseSyncConfigTest(unittest.TestCase):
@@ -23,6 +49,141 @@ class SupabaseSyncConfigTest(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=False):
             self.assertTrue(ss.is_configured())
             self.assertEqual(ss.supabase_url(), "https://abc.supabase.co")
+
+    def test_missing_env_returns_unconfigured_without_raise(self) -> None:
+        from utils import supabase_sync as ss
+
+        with mock.patch.object(ss, "is_configured", return_value=False):
+            out = ss.push_all()
+            self.assertIn("error", out)
+            self.assertIn("SUPABASE", out["error"])
+            status_rc = ss.main(["status"])
+            self.assertEqual(status_rc, 0)
+
+
+class SupabaseSyncLeanTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.hash_path = Path(self.tmp.name) / "hashes.json"
+        self.env = {
+            "SUPABASE_URL": "https://abc.supabase.co",
+            "SUPABASE_SERVICE_ROLE_KEY": "eyJservice_role_secret_value",
+            "SUPABASE_SYNC_HASH_PATH": str(self.hash_path),
+        }
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _push_once(self, ss, client: _FakeClient, payload: dict) -> dict:
+        with mock.patch.object(ss, "is_configured", return_value=True), mock.patch.object(
+            ss, "_client", return_value=client
+        ), mock.patch(
+            "dashboard.data_loader.load_overview", return_value=payload
+        ), mock.patch(
+            "dashboard.data_loader.load_positions", return_value={"positions": [], "data_warning": ""}
+        ), mock.patch(
+            "dashboard.data_loader.load_analytics", return_value={"days": 30, "data_warning": ""}
+        ), mock.patch(
+            "dashboard.data_loader.load_trade_review",
+            return_value={"days": 7, "data_warning": "", "buy": {"records": []}},
+        ), mock.patch(
+            "dashboard.data_loader.load_external_accounts_analysis",
+            side_effect=RuntimeError("skip"),
+        ), mock.patch(
+            "utils.dashboard_events.load_dashboard_events", return_value=[]
+        ), mock.patch.object(
+            ss, "_trailing_snapshot", return_value=None
+        ):
+            return ss.push_all(events_limit=5)
+
+    def test_second_identical_snapshot_skips_upload(self) -> None:
+        from utils import supabase_sync as ss
+
+        payload = {"buys_today": 1, "as_of": "2026-12-31T10:00:00+09:00", "data_warning": ""}
+        client = _FakeClient()
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            first = self._push_once(ss, client, payload)
+            posts_after_first = len(client.posts)
+            payload2 = dict(payload)
+            payload2["as_of"] = "2026-12-31T10:00:04+09:00"
+            second = self._push_once(ss, client, payload2)
+        self.assertEqual(first.get("overview"), "ok")
+        self.assertEqual(second.get("overview"), "skip: unchanged")
+        self.assertEqual(len(client.posts), posts_after_first)
+        saved = json.loads(self.hash_path.read_text(encoding="utf-8"))
+        self.assertIn("overview", saved)
+
+    def test_force_bypasses_hash_cache(self) -> None:
+        from utils import supabase_sync as ss
+
+        payload = {"buys_today": 2, "as_of": "2026-12-31T11:00:00+09:00", "data_warning": ""}
+        client = _FakeClient()
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            self._push_once(ss, client, payload)
+            before = len(client.posts)
+            with mock.patch.object(ss, "is_configured", return_value=True), mock.patch.object(
+                ss, "_client", return_value=client
+            ), mock.patch(
+                "dashboard.data_loader.load_overview", return_value=payload
+            ), mock.patch(
+                "dashboard.data_loader.load_positions", return_value={"positions": [], "data_warning": ""}
+            ), mock.patch(
+                "dashboard.data_loader.load_analytics", return_value={"days": 30, "data_warning": ""}
+            ), mock.patch(
+                "dashboard.data_loader.load_trade_review",
+                return_value={"days": 7, "data_warning": "", "buy": {"records": []}},
+            ), mock.patch(
+                "dashboard.data_loader.load_external_accounts_analysis",
+                side_effect=RuntimeError("skip"),
+            ), mock.patch(
+                "utils.dashboard_events.load_dashboard_events", return_value=[]
+            ), mock.patch.object(
+                ss, "_trailing_snapshot", return_value=None
+            ):
+                forced = ss.push_all(events_limit=5, force=True)
+        self.assertEqual(forced.get("overview"), "ok")
+        self.assertGreater(len(client.posts), before)
+
+    def test_cli_force_flag_reaches_push_all(self) -> None:
+        from utils import supabase_sync as ss
+
+        with mock.patch.object(ss, "push_all", return_value={"overview": "ok"}) as pushed, mock.patch.object(
+            ss, "flush_event_queue", return_value=True
+        ):
+            rc = ss.main(["push", "--force"])
+        self.assertEqual(rc, 0)
+        pushed.assert_called_once()
+        self.assertTrue(pushed.call_args.kwargs.get("force"))
+
+    def test_event_payload_trims_and_drops_empty_meta(self) -> None:
+        from utils import supabase_sync as ss
+
+        row = {
+            "ts": "2026-12-31T12:00:00+09:00",
+            "category": "BUY",
+            "title": "가" * 240,
+            "body": "나" * 2100,
+            "code": "005930",
+            "note": "",
+            "extra": None,
+            "empty_list": [],
+        }
+        payload = ss._event_payload(row, include_key=True)
+        self.assertEqual(len(payload["title"]), 200)
+        self.assertTrue(payload["title"].endswith("…"))
+        self.assertEqual(len(payload["body"]), 2000)
+        self.assertTrue(payload["body"].endswith("…"))
+        self.assertEqual(payload["meta"], {"code": "005930"})
+        self.assertTrue(payload["event_key"])
+
+    def test_service_role_key_is_redacted(self) -> None:
+        from utils import supabase_sync as ss
+
+        secret = "eyJservice_role_secret_value"
+        with mock.patch.dict(os.environ, self.env, clear=False):
+            redacted = ss._redact(f"401: bad key {secret}")
+        self.assertNotIn(secret, redacted)
+        self.assertIn("***", redacted)
 
 
 if __name__ == "__main__":

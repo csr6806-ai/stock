@@ -22,6 +22,7 @@ FastAPI+uvicorn+SSE 는 Vercel 서버리스에 올리지 않습니다.
 2. SQL Editor에서 순서대로 실행:
    - `supabase/schema.sql`
    - `supabase/grants.sql`
+   - `supabase/migrations/20261231_lean_storage_and_event_key.sql` (`event_key` 유니크 제약·오래된 행 정리)
 3. Project Settings → API 에서 URL / anon / **service_role** 확인
 
 민감 테이블은 anon SELECT 를 막았고, Next API·Python 워커만 `service_role` 로 접근합니다.
@@ -49,7 +50,7 @@ npm run sync:vercel-env  # .env.local → Vercel env
 ```
 
 `main` 머지 후 **Vercel Production이 자동 배포**합니다. 웹 UI 변경은 텔레그램 `restart` / Oracle 봇 재기동이 필요 없습니다(봇·매매 프로세스와 별개).  
-헤더·로그인에 표시되는 UI 버전은 `web/src/lib/dashboard-version.ts` 의 `DASHBOARD_UI_VERSION`(현재 `v5.57`)이며, 운영 정본은 `utils/app_version.py` 와 맞춥니다. 형식은 `v5.57` 이고, 소스 배포마다 minor 를 올립니다.
+헤더·로그인에 표시되는 UI 버전은 `web/src/lib/dashboard-version.ts` 의 `DASHBOARD_UI_VERSION`(현재 `v5.58`)이며, 운영 정본은 `utils/app_version.py` 와 맞춥니다. 형식은 `v5.58` 이고, 소스 배포마다 minor 를 올립니다.
 
 Production URL 을 `NEXT_PUBLIC_SITE_URL` 에 넣고 다시 `sync:vercel-env` → Redeploy.
 
@@ -64,9 +65,10 @@ export SUPABASE_URL=https://xxxx.supabase.co
 export SUPABASE_SERVICE_ROLE_KEY=eyJ...   # service_role 만
 python -m utils.supabase_sync status
 python -m utils.supabase_sync push
+python -m utils.supabase_sync push --force
 ```
 
-- `push`: overview / positions / analytics / review(1·3·7·30일) / 외부계좌 / 트레일링 복기 스냅샷 + 최근 이벤트 배치
+- `push`: overview / positions / analytics / review(1·3·7·30일) / 외부계좌 / 트레일링 복기 스냅샷 + 최근 이벤트 배치. 내용이 같으면 스냅샷 전송을 건너뛰고 `"skip: unchanged"` 를 남긴다. `--force` 는 이 비교를 건너뛴다.
 - `push-events`: 이벤트만 배치 적재. `push-external`: 외부계좌·트레일링 복기만 업서트
 - 텔레그램 이벤트 기록 시 `record_dashboard_event` 가 설정돼 있으면 큐에만 넣고 즉시 반환한다. 백그라운드 워커가 배치로 전송한다.
 
@@ -90,11 +92,11 @@ python -m utils.supabase_sync push
 
 로그인 쿠키 필요 (`/api/admin/login`).
 
-- `GET /api/overview`
-- `GET /api/positions`
-- `GET /api/events?category=&q=&limit=`
-- `GET /api/analytics?days=30`
-- `GET /api/review?days=7` (매수 추격·매도 재주문·유예매도 복기)
+- `GET /api/overview` — `If-None-Match` 가 같으면 `304`
+- `GET /api/positions` — `If-None-Match` 가 같으면 `304`
+- `GET /api/events?category=&q=&limit=` — 기본 50건, 최대 200건
+- `GET /api/analytics?days=30` — `If-None-Match` 가 같으면 `304`
+- `GET /api/review?days=7` (매수 추격·매도 재주문·유예매도 복기) — `If-None-Match` 가 같으면 `304`
 - `GET /api/setup/status` (비로그인 가능, 시크릿 미노출)
 
 ## 완료 체크
