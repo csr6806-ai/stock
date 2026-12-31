@@ -4,6 +4,24 @@ import { isAdminAuthenticated } from "@/lib/admin-session";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { CONTROL_COLUMNS, isControlCommand } from "@/lib/control-tower";
 
+const CONTROL_FINGERPRINT = "id, status, executed_at, result_msg";
+
+type ControlFingerprintRow = {
+  id?: string;
+  status?: string;
+  executed_at?: string | null;
+  result_msg?: string | null;
+};
+
+function controlFingerprint(rows: ControlFingerprintRow[]): ControlFingerprintRow[] {
+  return rows.map((row) => ({
+    id: row.id || "",
+    status: row.status || "",
+    executed_at: row.executed_at || "",
+    result_msg: row.result_msg || "",
+  }));
+}
+
 function controlEtag(commands: unknown, warning: string): string {
   const digest = createHash("sha256")
     .update(JSON.stringify({ commands, warning }))
@@ -37,6 +55,18 @@ export async function GET(request: Request) {
     if (controlNotModified(request, etag)) return new NextResponse(null, { status: 304, headers });
     return NextResponse.json({ commands: [], data_warning: warning }, { headers });
   }
+  if (request.headers.get("if-none-match")) {
+    const probe = await sb
+      .from("control_commands")
+      .select(CONTROL_FINGERPRINT)
+      .order("created_at", { ascending: false })
+      .limit(20);
+    if (!probe.error) {
+      const etag = controlEtag(controlFingerprint((probe.data || []) as ControlFingerprintRow[]), "");
+      const headers = controlHeaders(etag);
+      if (controlNotModified(request, etag)) return new NextResponse(null, { status: 304, headers });
+    }
+  }
   const { data, error } = await sb
     .from("control_commands")
     .select(CONTROL_COLUMNS)
@@ -45,11 +75,10 @@ export async function GET(request: Request) {
   if (error) {
     return NextResponse.json({ commands: [], data_warning: "control_commands 조회 실패" }, { status: 503 });
   }
-  const commands = data || [];
-  const etag = controlEtag(commands, "");
+  const commands = (data || []) as ControlFingerprintRow[];
+  const etag = controlEtag(controlFingerprint(commands), "");
   const headers = controlHeaders(etag);
-  if (controlNotModified(request, etag)) return new NextResponse(null, { status: 304, headers });
-  return NextResponse.json({ commands }, { headers });
+  return NextResponse.json({ commands: data || [] }, { headers });
 }
 
 export async function POST(request: Request) {
