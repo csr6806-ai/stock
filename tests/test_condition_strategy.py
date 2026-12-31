@@ -75,7 +75,8 @@ class HoldExpiryTest(unittest.TestCase):
         self.assertTrue(evaluate_hold_expiry(rev, date(2026, 12, 21), "10:00")[0])  # calendar 7
         self.assertTrue(evaluate_hold_expiry(rev, date(2026, 12, 21), "15:15")[0])
         swing = {"strategy_key": "스윙", "bought_date": bought.isoformat()}
-        self.assertEqual(count_business_days(bought, date(2026, 12, 25)), 9)
+        self.assertEqual(count_business_days(bought, date(2026, 12, 25)), 8)
+        self.assertEqual(count_business_days(date(2026, 12, 24), date(2026, 12, 29)), 2)
         self.assertFalse(evaluate_hold_expiry(swing, date(2026, 12, 25), "15:15")[0])
         self.assertFalse(evaluate_hold_expiry(swing, date(2026, 12, 28), "09:50")[0])  # calendar 14, before 10:00
         self.assertTrue(evaluate_hold_expiry(swing, date(2026, 12, 28), "11:00")[0])  # calendar 14

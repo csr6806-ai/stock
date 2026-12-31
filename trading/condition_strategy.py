@@ -367,7 +367,9 @@ def _parse_date(raw) -> date | None:
 
 
 def _is_business_day(day: date) -> bool:
-    return day.weekday() < 5
+    from utils.krx_calendar import is_krx_trading_day
+
+    return is_krx_trading_day(day)
 
 
 def count_business_days(start_date, end_date) -> int:
