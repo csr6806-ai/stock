@@ -38,6 +38,14 @@ def _row(i: int, ret: float, *, kr: float, us: float, mode: str = "pick") -> dic
 
 
 class QuantLabTest(unittest.TestCase):
+    def test_iso_pick_time_keeps_hour(self) -> None:
+        stamp = ql._parse_ts("2026-12-30T21:00:00")
+        self.assertIsNotNone(stamp)
+        self.assertEqual(stamp.hour, 21)
+        self.assertEqual(stamp.minute, 0)
+        aware = ql._parse_ts("2026-12-30T21:00:00+09:00")
+        self.assertEqual(aware.hour, 21)
+
     def test_nextday_pick_matches_next_session_fill(self) -> None:
         realized = {("005930", "2027-01-04"): 1.7}
         self.assertIsNone(ql.match_realized_return(realized, "005930", "2026-12-30", pick_mode="morning"))
