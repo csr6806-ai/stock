@@ -2200,11 +2200,27 @@ def load_trade_review(*, days: int = 7) -> dict:
         lessons.append("매도 재주문 실패가 있습니다. 미체결 잔량을 수동 확인하세요.")
     if int(deferred.get("invalidated_rebound") or 0) > 0:
         lessons.append("유예매도 반등무효가 있습니다. 손절 계획을 다시 세우세요.")
-    hold_review = {"rules": [], "within": 0, "deadline": 0, "expiry": 0, "overdue": 0, "unknown": 0, "open_overdue": 0, "rows": []}
+    hold_review = {
+        "rules": [],
+        "within": 0,
+        "deadline": 0,
+        "expiry": 0,
+        "overdue": 0,
+        "unknown": 0,
+        "open_overdue": 0,
+        "sell_failed": 0,
+        "failures": [],
+        "rows": [],
+    }
     try:
         hold_meta, _hold_journal = _load_hold_sources()
         open_rows = _open_hold_checks(hold_meta)
         hold_review = _hold_review_summary(closed_trades, open_rows)
+        from trading.hold_expiry_log import load_hold_sells, public_failure_rows
+
+        failures = public_failure_rows(load_hold_sells(), days=days, now=_dashboard_now())
+        hold_review["failures"] = failures
+        hold_review["sell_failed"] = len(failures)
     except Exception as exc:
         warnings.append(f"trade_review:hold:{type(exc).__name__}")
     if int(hold_review.get("overdue") or 0) > 0:
@@ -2215,12 +2231,17 @@ def load_trade_review(*, days: int = 7) -> dict:
         lessons.append(
             f"보유 기한이 지났는데 아직 남은 종목 {hold_review.get('open_overdue')}건 — 만기 청산이 빠졌는지 확인하세요."
         )
+    if int(hold_review.get("sell_failed") or 0) > 0:
+        lessons.insert(
+            0,
+            f"보유기간 매도 실패 {hold_review.get('sell_failed')}건 — 종목별 증권사 거절 사유를 보유기간 점검에서 확인하세요.",
+        )
     if not lessons:
         lessons.append("아직 복기할 청산·추격 기록이 적습니다. 기간을 늘리거나 sync 후 다시 보세요.")
 
     guide = (
         "매매복기는 ‘끝난 매매의 손익’과 ‘추격·재주문·유예가 잘 됐는지’를 보는 화면입니다. "
-        "보유기간 점검에서는 단타(단기)·역매공파·스윙 기준에 맞춰 팔렸는지 봅니다. "
+        "보유기간 점검에서는 단타(단기)·역매공파·스윙 기준에 맞춰 팔렸는지, 매도가 실패했으면 그 사유를 봅니다. "
         "수익이면 같은 패턴을 유지하고, 손실·가드취소면 아래 다음 행동 안내를 따라 조정하세요."
     )
 
@@ -3369,6 +3390,29 @@ def _schedule_catalog(now: datetime) -> list[dict[str, Any]]:
     return items
 
 
+def _hold_schedule_error(job_key: str, at: str, error: str) -> str:
+    """보유기간 스케줄 오류에 종목별 실패 사유를 붙인다. 기록이 없으면 원래 문구를 유지한다."""
+    from utils.schedule_status import sanitize_error
+
+    base = sanitize_error(error)
+    phase = {"hold_close": "close", "hold_catchup": "catchup"}.get(job_key, "")
+    if not phase or "보유기간 매도 실패" not in base:
+        return base
+    try:
+        from trading.hold_expiry_log import failure_summary, failures_near, load_hold_sells
+
+        rows = failures_near(load_hold_sells(), phase=phase, at=at)
+    except Exception:
+        rows = []
+    if not rows:
+        if "상세" not in base:
+            return base + " · 상세 사유는 매매복기 보유기간 점검에서 확인"
+        return base
+    detail = failure_summary(rows)
+    text = f"{base.split(' · ')[0]} · {detail}" if detail else base
+    return text[:500]
+
+
 def load_schedules_status(*, now: datetime | None = None, use_cache: bool = True) -> dict[str, Any]:
     """읽기 전용 스케줄 현황. 파일 누락·손상 시에도 빈 구조로 응답한다."""
     try:
@@ -3493,7 +3537,11 @@ def _load_schedules_status(*, now: datetime | None = None, use_cache: bool = Tru
                 "last_status": last_status,
                 "last_status_label": _STATUS_LABELS.get(last_status, "기록 없음"),
                 "last_duration_ms": int(job.get("last_duration_ms") or 0),
-                "last_error": sanitize_error(str(job.get("last_error") or "")),
+                "last_error": _hold_schedule_error(
+                    spec["key"],
+                    str(job.get("last_run_at") or ""),
+                    str(job.get("last_error") or ""),
+                ),
                 "next_run_at": next_at,
                 "today_done_count": int(job.get("today_done_count") or 0) if job.get("today") == today else 0,
                 "today_error_count": int(job.get("today_error_count") or 0) if job.get("today") == today else 0,
@@ -3560,7 +3608,11 @@ def _load_schedules_status(*, now: datetime | None = None, use_cache: bool = Tru
                 "status": str(row.get("status") or ""),
                 "status_label": _STATUS_LABELS.get(str(row.get("status") or ""), str(row.get("status") or "")),
                 "duration_ms": int(row.get("duration_ms") or 0),
-                "error": sanitize_error(str(row.get("error") or "")),
+                "error": _hold_schedule_error(
+                    str(row.get("job_key") or ""),
+                    str(row.get("at") or ""),
+                    str(row.get("error") or ""),
+                ),
             }
         )
 

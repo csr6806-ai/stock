@@ -248,6 +248,74 @@ class TradeReviewSnapshotTest(unittest.TestCase):
             self.assertNotIn(code, blob)
         self.assertTrue(any("보유 기한" in line for line in snap.get("lessons") or []))
 
+    def test_hold_sell_failure_detail_hides_code(self) -> None:
+        from datetime import datetime, timezone
+
+        from dashboard import data_loader as loader
+
+        class _Review:
+            trips = []
+
+        failure = {
+            "at": "2026-12-30T15:15:04+09:00",
+            "phase": "close",
+            "code": "028300",
+            "name": "HLB제약",
+            "qty": 3,
+            "hold_reason": "단타 당일 청산(15:15 도달)",
+            "ok": False,
+            "fail_message": "[2000](800033:모의투자 매도가능수량이 부족합니다.)",
+        }
+        with mock.patch(
+            "trading.buy_followup.load_buy_followup_outcomes", return_value=[]
+        ), mock.patch(
+            "trading.sell_followup.load_sell_followup_outcomes", return_value=[]
+        ), mock.patch(
+            "trading.deferred_sell.load_defer_outcomes", return_value=[]
+        ), mock.patch(
+            "trading.trade_review.review_trades", return_value=_Review()
+        ), mock.patch(
+            "trading.condition_strategy.load_position_strategy_meta", return_value={}
+        ), mock.patch(
+            "trading.trade_journal.load_journal", return_value=[]
+        ), mock.patch(
+            "trading.hold_expiry_log.load_hold_sells", return_value=[failure]
+        ), mock.patch.object(
+            loader,
+            "_dashboard_now",
+            return_value=datetime(2026, 12, 31, 9, 0, tzinfo=timezone.utc),
+        ), mock.patch.object(
+            loader, "_open_hold_checks", return_value=[]
+        ):
+            snap = loader.load_trade_review(days=7)
+            enriched = loader._hold_schedule_error(
+                "hold_close",
+                "2026-12-30T15:15:09+09:00",
+                "보유기간 매도 실패 6건",
+            )
+            missing = loader._hold_schedule_error(
+                "hold_catchup",
+                "2026-12-30T10:00:08+09:00",
+                "보유기간 매도 실패 1건",
+            )
+
+        hold = snap["hold_review"]
+        self.assertEqual(hold["sell_failed"], 1)
+        row = hold["failures"][0]
+        self.assertEqual(row["name"], "HLB제약")
+        self.assertEqual(row["qty"], 3)
+        self.assertIn("15:15", row["phase_label"])
+        self.assertIn("단타 당일 청산", row["hold_reason"])
+        self.assertIn("800033", row["fail_message"])
+        self.assertIn("팔 수 있는 수량", row["fail_explain"])
+        self.assertIn("미체결", row["next_action"])
+        blob = json.dumps(snap, ensure_ascii=False)
+        self.assertNotIn("028300", blob)
+        self.assertTrue(any("매도 실패" in line for line in snap.get("lessons") or []))
+        self.assertIn("HLB제약", enriched)
+        self.assertIn("800033", enriched)
+        self.assertIn("매매복기", missing)
+
     def test_api_review_requires_auth_and_returns_json(self) -> None:
         from dashboard import auth
         from fastapi.testclient import TestClient

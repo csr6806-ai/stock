@@ -499,6 +499,9 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             "다음 거래일 10:00",
             "reviewHoldSec",
             "renderHoldChecks",
+            "renderHoldFailures",
+            "holdFailRows",
+            "매도 실패",
             "Shift+C",
         ):
             self.assertIn(needle, html, needle)
