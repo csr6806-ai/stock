@@ -495,6 +495,8 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             "exit_details",
             "next_action",
             "청산 결과 · 다음 행동",
+            "최근 청산 상세",
+            "exits.map(t=>",
             "보유기간 매도 점검",
             "다음 거래일 10:00",
             "reviewHoldSec",
@@ -508,6 +510,7 @@ class DashboardJsSyntaxTest(unittest.TestCase):
             "Shift+C",
         ):
             self.assertIn(needle, html, needle)
+        self.assertNotIn("exits.slice(0,15)", html)
 
     def test_maemae_review_and_analytics_visibility(self) -> None:
         html = INDEX.read_text(encoding="utf-8")
