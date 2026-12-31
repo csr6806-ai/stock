@@ -253,6 +253,68 @@ class TradeReviewSnapshotTest(unittest.TestCase):
             self.assertNotIn(code, blob)
         self.assertTrue(any("보유 기한" in line for line in snap.get("lessons") or []))
 
+    def test_older_strategy_meta_still_labels_hold(self) -> None:
+        from datetime import date, datetime, timezone
+
+        from dashboard import data_loader as loader
+
+        class _Trip:
+            name = "삼천당점검"
+            code = "000250"
+            entry_time = datetime(2026, 12, 28, 10, 37)
+            exit_time = datetime(2026, 12, 28, 10, 38)
+            exit_category = "자동 청산"
+            exit_reason = "전략 보유 기한 만기 청산"
+            entry_reason = "종합 65점 · 신규 진입"
+            entry_strategy = "auto_buy"
+            exit_strategy = "auto_stop"
+            pnl_pct = 0.0
+            pnl = 0
+            hold_days = 0.0
+            qty = 1
+
+        class _Review:
+            trips = [_Trip()]
+
+        meta = {
+            "000250": {
+                "strategy_key": "단타",
+                "bought_date": "2026-12-21",
+                "primary_cond_name": "오전장 단타",
+            }
+        }
+        with mock.patch(
+            "trading.buy_followup.load_buy_followup_outcomes", return_value=[]
+        ), mock.patch(
+            "trading.sell_followup.load_sell_followup_outcomes", return_value=[]
+        ), mock.patch(
+            "trading.deferred_sell.load_defer_outcomes", return_value=[]
+        ), mock.patch(
+            "trading.trade_review.review_trades", return_value=_Review()
+        ), mock.patch(
+            "trading.condition_strategy.load_position_strategy_meta", return_value=meta
+        ), mock.patch(
+            "trading.trade_journal.load_journal", return_value=[]
+        ), mock.patch.object(
+            loader, "_safe_json", side_effect=lambda path, default: (default, None)
+        ), mock.patch.object(
+            loader,
+            "_dashboard_now",
+            return_value=datetime(2026, 12, 29, 16, 0, tzinfo=timezone.utc),
+        ):
+            snap = loader.load_trade_review(days=30)
+
+        row = snap["closed_trades"][0]
+        self.assertEqual(row["hold_strategy"], "단타(단기)")
+        self.assertNotEqual(row["hold_verdict"], "unknown")
+        hold_row = next(item for item in snap["hold_review"]["rows"] if item.get("name") == "삼천당점검")
+        self.assertEqual(hold_row["hold_strategy"], "단타(단기)")
+        from dashboard.data_loader import _meta_bought_matches_entry
+
+        self.assertTrue(_meta_bought_matches_entry("2026-12-21", date(2026, 12, 28)))
+        self.assertFalse(_meta_bought_matches_entry("2026-12-29", date(2026, 12, 28)))
+        self.assertFalse(_meta_bought_matches_entry("2026-12-01", date(2026, 12, 28)))
+
     def test_hold_sell_failure_detail_hides_code(self) -> None:
         from datetime import datetime, timezone
 
