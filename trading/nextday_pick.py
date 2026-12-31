@@ -63,6 +63,8 @@ _RANK_DEFAULTS = {
     "us_sector_corr_mult": {"상": 1.0, "중": 0.8, "하": 0.5},
     "us_sector_cache_ttl_sec": 1800,
     "us_sector_max_stale_hours": 12,
+    "us_lead_blend_enabled": True,
+    "us_lead_blend_weight": 0.30,
 }
 _HISTORY_PATH = Path(__file__).resolve().parent.parent / "logs" / "nextday_pick" / "pick_history.jsonl"
 _HISTORY_LOCK = threading.Lock()

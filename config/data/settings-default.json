@@ -139,7 +139,9 @@
       "하": 0.5
     },
     "us_sector_cache_ttl_sec": 1800,
-    "us_sector_max_stale_hours": 12
+    "us_sector_max_stale_hours": 12,
+    "us_lead_blend_enabled": true,
+    "us_lead_blend_weight": 0.30
   },
   "us_open_bias": {
     "enabled": true,

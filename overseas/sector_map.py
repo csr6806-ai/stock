@@ -115,6 +115,7 @@ class UsSectorContext:
     matches_by_kr: dict[str, list[SectorMatch]] = field(default_factory=dict)
     quotes: dict[str, SectorQuote] = field(default_factory=dict)
     proxy_return_pct: float | None = None
+    lead_returns: dict[str, float] = field(default_factory=dict)
     cfg: dict = field(default_factory=dict)
 
 
@@ -428,6 +429,30 @@ def build_context(
             ctx.sectors_ok += 1
         else:
             ctx.sectors_fallback += 1
+    if bool(cfg.get("us_lead_blend_enabled", True)):
+        ticker_cache = cache.setdefault("tickers", {})
+        for match in by_sector.values():
+            if not match.us_tickers:
+                continue
+            symbol = match.us_tickers[0]
+            cached = ticker_cache.get(symbol) if isinstance(ticker_cache.get(symbol), dict) else {}
+            if _usable_cache(cached, now=stamp, ttl=ttl, max_stale_hours=stale_h):
+                ctx.lead_returns[match.sector_code] = float(cached["return_pct"])
+                continue
+            ret, stex = fetch_ticker_return(
+                host,
+                symbol,
+                quote_fn=quote_fn,
+                daily_fn=daily_fn,
+                stex_hint=str(cached.get("stex") or ""),
+            )
+            if ret is None and _stale_but_allowed(cached, now=stamp, max_stale_hours=stale_h):
+                ctx.lead_returns[match.sector_code] = float(cached["return_pct"])
+                continue
+            if ret is None:
+                continue
+            ticker_cache[symbol] = {"return_pct": ret, "stex": stex, "fetched_at": stamp}
+            ctx.lead_returns[match.sector_code] = float(ret)
     ctx.proxy_return_pct = _proxy_return(
         host,
         cache=cache,
@@ -457,6 +482,8 @@ def score_stock(code: str, ctx: UsSectorContext) -> dict:
         "w_us": 0.0 if not ctx.map_ok or not ctx.enabled else ctx.weight,
         "fallback_used": ctx.fallback_used or "",
         "headwind": False,
+        "lead_return_pct": None,
+        "sector_return_pct": None,
     }
     if not ctx.enabled or not ctx.map_ok:
         base["fallback_used"] = ctx.fallback_used or "MAP_MISSING"
@@ -499,6 +526,15 @@ def score_stock(code: str, ctx: UsSectorContext) -> dict:
             return base
         ret = ctx.proxy_return_pct
         fallback = "PROXY_QQQ_SPY"
+    sector_ret = ret
+    lead = ctx.lead_returns.get(match.sector_code)
+    if lead is not None and bool(ctx.cfg.get("us_lead_blend_enabled", True)):
+        try:
+            weight = float(ctx.cfg.get("us_lead_blend_weight", 0.30))
+        except (TypeError, ValueError):
+            weight = 0.30
+        weight = _clamp(weight, 0.0, 0.5)
+        ret = (1.0 - weight) * float(sector_ret) + weight * float(lead)
     raw = raw_sector_score(ret, scale)
     try:
         mult = float(corr_mult.get(match.corr_strength, 1.0))
@@ -509,6 +545,8 @@ def score_stock(code: str, ctx: UsSectorContext) -> dict:
             "sector_code": match.sector_code,
             "sub_sector": match.sub_sector,
             "us_return_pct": ret,
+            "sector_return_pct": sector_ret,
+            "lead_return_pct": lead,
             "effective_us_score": effective_us_score(raw, match.corr_strength, corr_mult),
             "corr_strength": match.corr_strength,
             "corr_mult": mult,
