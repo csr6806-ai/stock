@@ -205,6 +205,24 @@ class SupabaseSyncLeanTest(unittest.TestCase):
         self.assertEqual(forced[0], 1)
         self.assertEqual(len(client.posts), 2)
 
+    def test_prune_runs_once_per_day(self) -> None:
+        from utils import supabase_sync as ss
+
+        calls: list[str] = []
+
+        def fake_request(method, path, **_kwargs):
+            calls.append(path)
+            return True, "ok", 200
+
+        with mock.patch.dict(os.environ, self.env, clear=False), mock.patch.object(
+            ss, "is_configured", return_value=True
+        ), mock.patch.object(ss, "_request", side_effect=fake_request):
+            first = ss.prune_old_records_if_due(today="2026-12-31")
+            second = ss.prune_old_records_if_due(today="2026-12-31")
+        self.assertEqual(first, "ok")
+        self.assertEqual(second, "skip: already")
+        self.assertEqual(calls, ["rpc/prune_old_records"])
+
     def test_snapshot_loop_stays_off_when_unconfigured(self) -> None:
         from utils import supabase_sync as ss
 
