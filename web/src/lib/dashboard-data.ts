@@ -106,6 +106,77 @@ export function selectReviewWindow(payload: Json, days: number): Json {
 
 const SNAPSHOT_COLUMNS = "payload, data_warning, as_of, updated_at";
 
+function asRecord(value: unknown): Json {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {};
+}
+
+/** 이미 저장된 큰 스냅샷에서도 개요 화면 필드만 남긴다. */
+export function projectOverview(payload: Json): Json {
+  const bot = asRecord(payload.bot);
+  const memory = asRecord(payload.memory);
+  return {
+    bot: { active: bot.active || "unknown" },
+    memory: {
+      mem_available_mb: memory.mem_available_mb,
+      mem_total_mb: memory.mem_total_mb,
+    },
+    active_stop_count: payload.active_stop_count ?? 0,
+    buys_today: payload.buys_today ?? 0,
+    sells_today: payload.sells_today ?? 0,
+    guard_blocks_today: payload.guard_blocks_today ?? 0,
+    latest_briefing: payload.latest_briefing || "",
+    as_of: payload.as_of || "",
+    data_warning: payload.data_warning || "",
+  };
+}
+
+/** 포지션 표와 CSV가 쓰는 필드만 남긴다. */
+export function projectPositions(payload: Json): Json {
+  const rows = Array.isArray(payload.positions) ? (payload.positions as Json[]) : [];
+  return {
+    positions: rows.map((row) => ({
+      name: row?.name,
+      pnl_pct: row?.pnl_pct,
+      stage: row?.stage,
+      status: row?.status,
+    })),
+    data_warning: payload.data_warning || "",
+    as_of: payload.as_of || "",
+  };
+}
+
+/** 분석 화면이 그리는 필드만 남긴다. */
+export function projectAnalytics(payload: Json, days: number): Json {
+  const rows = Array.isArray(payload.daily_pnl) ? (payload.daily_pnl as Json[]) : [];
+  const reasons = Array.isArray(payload.guard_reasons) ? (payload.guard_reasons as Json[]) : [];
+  return {
+    days,
+    n_trips: payload.n_trips ?? 0,
+    win_rate: payload.win_rate ?? null,
+    total_pnl: payload.total_pnl ?? null,
+    daily_pnl: rows.slice(-days),
+    guard_reasons: reasons.slice(0, 10).map((row) => ({
+      reason: row?.reason,
+      count: row?.count,
+    })),
+    data_warning: payload.data_warning || "",
+    as_of: payload.as_of || "",
+  };
+}
+
+/** 복기 화면이 그리는 필드만 남긴다. */
+export function projectReview(payload: Json, days: number): Json {
+  return {
+    days,
+    buy: asRecord(payload.buy),
+    sell: asRecord(payload.sell),
+    deferred: asRecord(payload.deferred),
+    summary_lines: Array.isArray(payload.summary_lines) ? payload.summary_lines : [],
+    data_warning: payload.data_warning || "",
+    as_of: payload.as_of || "",
+  };
+}
+
 export function clampEventLimit(raw: number | undefined): number {
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return 50;
@@ -186,11 +257,11 @@ export async function fetchOverview(): Promise<Json> {
     };
   }
   const payload = data.payload as Json;
-  return {
+  return projectOverview({
     ...payload,
     data_warning: data.data_warning || payload.data_warning || "",
     as_of: data.as_of || payload.as_of,
-  };
+  });
 }
 
 export async function fetchPositions(): Promise<Json> {
@@ -208,11 +279,11 @@ export async function fetchPositions(): Promise<Json> {
     };
   }
   const payload = data.payload as Json;
-  return {
+  return projectPositions({
     ...payload,
     data_warning: data.data_warning || payload.data_warning || "",
     as_of: data.as_of || payload.as_of,
-  };
+  });
 }
 
 function normalizeAnalyticsDays(days: number): 7 | 14 | 30 {
@@ -237,14 +308,14 @@ export async function fetchAnalytics(days = 30): Promise<Json> {
     };
   }
   const payload = data.payload as Json;
-  const rows = Array.isArray(payload.daily_pnl) ? (payload.daily_pnl as Json[]) : [];
-  return {
-    ...payload,
-    days: safeDays,
-    daily_pnl: rows.slice(-safeDays),
-    data_warning: data.data_warning || payload.data_warning || "",
-    as_of: data.as_of || payload.as_of,
-  };
+  return projectAnalytics(
+    {
+      ...payload,
+      data_warning: data.data_warning || payload.data_warning || "",
+      as_of: data.as_of || payload.as_of,
+    },
+    safeDays,
+  );
 }
 
 export async function fetchReview(days = 7): Promise<Json> {
@@ -269,12 +340,14 @@ export async function fetchReview(days = 7): Promise<Json> {
   ) {
     const selected = reviewWindow as Json;
     const { windows: _drop, ...rest } = selected;
-    return {
-      ...rest,
-      days: safeDays,
-      data_warning: String(windowRow?.data_warning || rest.data_warning || ""),
-      as_of: windowRow?.as_of || rest.as_of,
-    };
+    return projectReview(
+      {
+        ...rest,
+        data_warning: String(windowRow?.data_warning || rest.data_warning || ""),
+        as_of: windowRow?.as_of || rest.as_of,
+      },
+      safeDays,
+    );
   }
   const { data, error } = await sb
     .from("dashboard_snapshots")
@@ -289,11 +362,14 @@ export async function fetchReview(days = 7): Promise<Json> {
   }
   const payload = data.payload as Json;
   const selected = selectReviewWindow(payload, safeDays);
-  return {
-    ...selected,
-    data_warning: data.data_warning || selected.data_warning || payload.data_warning || "",
-    as_of: data.as_of || selected.as_of || payload.as_of,
-  };
+  return projectReview(
+    {
+      ...selected,
+      data_warning: data.data_warning || selected.data_warning || payload.data_warning || "",
+      as_of: data.as_of || selected.as_of || payload.as_of,
+    },
+    safeDays,
+  );
 }
 
 /** 목록 본문 없이 최신 이벤트 id·시각만 읽어 폴링 Egress 를 줄인다. */
