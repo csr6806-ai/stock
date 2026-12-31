@@ -484,6 +484,7 @@ def score_stock(code: str, ctx: UsSectorContext) -> dict:
         "headwind": False,
         "lead_return_pct": None,
         "sector_return_pct": None,
+        "align_bonus": 0.0,
     }
     if not ctx.enabled or not ctx.map_ok:
         base["fallback_used"] = ctx.fallback_used or "MAP_MISSING"
@@ -556,6 +557,26 @@ def score_stock(code: str, ctx: UsSectorContext) -> dict:
     return base
 
 
+def align_bonus_pts(meta: dict | None, cfg: dict | None = None) -> float:
+    """섹터와 대표 종목이 같이 오를 때만 최종 추천 점수에 더한다."""
+    meta = meta or {}
+    cfg = cfg or {}
+    try:
+        pts = max(0.0, float(cfg.get("us_align_bonus_pts", 2.0)))
+    except (TypeError, ValueError):
+        pts = 2.0
+    sector = meta.get("sector_return_pct")
+    lead = meta.get("lead_return_pct")
+    if sector is None or lead is None:
+        return 0.0
+    try:
+        if float(sector) > 0 and float(lead) > 0:
+            return pts
+    except (TypeError, ValueError):
+        return 0.0
+    return 0.0
+
+
 def apply_headwind(meta: dict, cfg: dict, regime: str) -> dict:
     mins = cfg.get("us_sector_min_score") or {}
     pens = cfg.get("us_sector_headwind_penalty") or {}
@@ -616,6 +637,11 @@ def format_us_sector_report(
             f"  - 국내 점수: {float(row.get('kr_rank_score') or 0):.1f} / 최종 점수: {float(row.get('final_score') or 0):.1f}"
             f" (폴백: {fallback})"
         )
+        bonus = float(row.get("align_bonus") or 0.0)
+        if bonus > 0:
+            lines.append(f"  - 동조 가점: +{bonus:.1f}")
+        else:
+            lines.append("  - 동조 가점: 없음")
     if rows and rows[0].get("headwind"):
         lines.append("> 판단: 미국 섹터 역풍, 순위 감점")
     elif rows:

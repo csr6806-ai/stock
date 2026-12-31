@@ -15,6 +15,7 @@ from overseas.sector_map import (
     SectorMatch,
     SectorQuote,
     UsSectorContext,
+    align_bonus_pts,
     apply_headwind,
     blend_rank_score,
     build_context,
@@ -255,6 +256,25 @@ class MorningOkRelaxTest(unittest.TestCase):
         )
 
 
+class AlignBonusTest(unittest.TestCase):
+    def test_bonus_only_when_sector_and_lead_are_up(self) -> None:
+        cfg = {"us_align_bonus_pts": 2.0}
+        self.assertEqual(align_bonus_pts({"sector_return_pct": 1.2, "lead_return_pct": 0.4}, cfg), 2.0)
+        self.assertEqual(align_bonus_pts({"sector_return_pct": 1.2, "lead_return_pct": -0.1}, cfg), 0.0)
+        self.assertEqual(align_bonus_pts({"sector_return_pct": -0.3, "lead_return_pct": 0.8}, cfg), 0.0)
+        self.assertEqual(align_bonus_pts({"sector_return_pct": 1.2, "lead_return_pct": None}, cfg), 0.0)
+
+    def test_rank_score_adds_align_bonus_without_excluding(self) -> None:
+        score = _score(70)
+        base = _compute_rank_score(score, _CFG, us_meta={"w_us": 0.5, "effective_us_score": 70.0})
+        boosted = _compute_rank_score(
+            score,
+            _CFG,
+            us_meta={"w_us": 0.5, "effective_us_score": 70.0, "align_bonus": 2.0},
+        )
+        self.assertAlmostEqual(boosted, base + 2.0)
+
+
 class ReportFormatTest(unittest.TestCase):
     def test_telegram_report_has_no_emoji(self) -> None:
         text = format_us_sector_report(
@@ -283,6 +303,7 @@ class ReportFormatTest(unittest.TestCase):
         )
         self.assertIn("====================", text)
         self.assertIn("[1] 미국 세분화 섹터 가중 반영 요약", text)
+        self.assertIn("동조 가점: 없음", text)
         self.assertIn("* 적용 모드: 오전 매수 후보 (US 55% / 국내 45%)", text)
         self.assertIn("* 미국 섹터 데이터:", text)
         self.assertIn("- [1위] SK하이닉스 (000660)", text)
