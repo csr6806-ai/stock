@@ -1207,10 +1207,9 @@ def _journal_buy_text(code: str, name: str, entry_dt: datetime | None, journal: 
 
 
 def _meta_bought_matches_entry(bought: str, entry_day: date | None) -> bool:
-    """같은 보유의 전략 기록이면 진입일과 매수일이 며칠 벌어져도 쓴다.
+    """매수일이 진입일보다 앞서고 스윙 보유 기한 안이면 같은 보유 기록으로 본다.
 
-    매수일이 진입일보다 뒤면, 나중에 다시 산 기록일 수 있어 3일 안만 인정한다.
-    매수일이 진입일과 같거나 앞서면 남아 있는 전략 기록으로 본다.
+    진입일보다 늦은 매수일은 다른 보유로 보고 쓰지 않는다.
     """
     if not entry_day or not bought:
         return True
@@ -1218,9 +1217,9 @@ def _meta_bought_matches_entry(bought: str, entry_day: date | None) -> bool:
         bought_day = date.fromisoformat(bought[:10])
     except ValueError:
         return False
-    if bought_day <= entry_day:
-        return True
-    return (bought_day - entry_day).days <= 3
+    if bought_day > entry_day:
+        return False
+    return (entry_day - bought_day).days <= 14
 
 
 def _hold_deadline_day(strategy: str, bought: date) -> date | None:

@@ -254,7 +254,7 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertTrue(any("보유 기한" in line for line in snap.get("lessons") or []))
 
     def test_older_strategy_meta_still_labels_hold(self) -> None:
-        from datetime import datetime, timezone
+        from datetime import date, datetime, timezone
 
         from dashboard import data_loader as loader
 
@@ -309,6 +309,11 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertNotEqual(row["hold_verdict"], "unknown")
         hold_row = next(item for item in snap["hold_review"]["rows"] if item.get("name") == "삼천당점검")
         self.assertEqual(hold_row["hold_strategy"], "단타(단기)")
+        from dashboard.data_loader import _meta_bought_matches_entry
+
+        self.assertTrue(_meta_bought_matches_entry("2026-12-21", date(2026, 12, 28)))
+        self.assertFalse(_meta_bought_matches_entry("2026-12-29", date(2026, 12, 28)))
+        self.assertFalse(_meta_bought_matches_entry("2026-12-01", date(2026, 12, 28)))
 
     def test_hold_sell_failure_detail_hides_code(self) -> None:
         from datetime import datetime, timezone
