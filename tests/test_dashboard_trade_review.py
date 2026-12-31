@@ -799,6 +799,42 @@ class TradeReviewSnapshotTest(unittest.TestCase):
         self.assertIn("삼성전자".encode("utf-8"), blob)
 
 
+class ReviewStrategyKoreanTest(unittest.TestCase):
+    def test_exit_card_strategies_are_korean(self) -> None:
+        from datetime import datetime
+
+        from dashboard import data_loader as loader
+
+        class _Trip:
+            name = "삼성카드"
+            code = "029780"
+            entry_time = datetime(2026, 12, 29, 10, 0)
+            exit_time = datetime(2026, 12, 29, 14, 0)
+            exit_category = "자동 청산"
+            exit_reason = "매도"
+            entry_reason = ""
+            entry_strategy = "auto buy"
+            exit_strategy = "auto_sell_followup"
+            pnl_pct = -1.0
+            pnl = -100
+            hold_days = 0.0
+            qty = 13
+            entry_price = 1000
+            exit_price = 990
+            sector_name = ""
+            mfe_pct = None
+            mae_pct = None
+
+        row = loader._trip_exit_detail(_Trip())
+        blob = f"{row['entry_strategy']} {row['exit_strategy']}"
+        self.assertEqual(row["entry_strategy"], "자동 매수")
+        self.assertEqual(row["exit_strategy"], "매도 진단 후속")
+        self.assertNotIn("auto buy", blob)
+        self.assertNotIn("auto_sell_followup", blob)
+        self.assertEqual(loader.review_strategy_label("미상"), "전략 미확인")
+        self.assertEqual(loader.review_strategy_label("telegram_followup"), "수동 주문 후속")
+
+
 class AnalyticsHolidayPnlTest(unittest.TestCase):
     def test_daily_pnl_skips_christmas_exit(self) -> None:
         from datetime import datetime
