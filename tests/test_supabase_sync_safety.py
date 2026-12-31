@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import httpx
@@ -48,7 +50,10 @@ class SupabaseSyncSafetyTest(unittest.TestCase):
         from utils import supabase_sync as ss
 
         ss._reset_runtime_for_tests()
-        self.env = mock.patch.dict(os.environ, _ENV, clear=False)
+        self.tmp = tempfile.TemporaryDirectory()
+        env = dict(_ENV)
+        env["SUPABASE_SYNC_EVENT_KEYS_PATH"] = str(Path(self.tmp.name) / "event_keys.json")
+        self.env = mock.patch.dict(os.environ, env, clear=False)
         self.env.start()
 
     def tearDown(self) -> None:
@@ -56,6 +61,7 @@ class SupabaseSyncSafetyTest(unittest.TestCase):
 
         ss._reset_runtime_for_tests()
         self.env.stop()
+        self.tmp.cleanup()
 
     def test_push_event_best_effort_is_nonblocking(self) -> None:
         from utils import supabase_sync as ss
@@ -155,6 +161,7 @@ class SupabaseSyncSafetyTest(unittest.TestCase):
             ok, fail, err = ss.insert_events_batch(
                 [{"ts": "t", "category": "c", "title": "x", "body": "y"}],
                 client=denied,
+                force=True,
             )
         self.assertEqual(ok, 0)
         self.assertEqual(fail, 1)
@@ -166,6 +173,7 @@ class SupabaseSyncSafetyTest(unittest.TestCase):
         ok, fail, err = ss.insert_events_batch(
             [{"ts": "t", "category": "c", "title": "x", "body": "y"}],
             client=forbidden,
+            force=True,
         )
         self.assertEqual(len(forbidden.calls), 1)
         self.assertEqual(fail, 1)

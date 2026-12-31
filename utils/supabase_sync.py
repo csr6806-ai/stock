@@ -33,6 +33,8 @@ _KST = ZoneInfo("Asia/Seoul")
 _ROOT = Path(__file__).resolve().parent.parent
 _TRAILING_OUTCOME_PATH = _ROOT / "logs" / "trailing_stop" / "exit_outcomes.jsonl"
 _HASH_PATH = _ROOT / "config" / "data" / "supabase_sync_hashes.json"
+_EVENT_KEY_PATH = _ROOT / "config" / "data" / "supabase_synced_event_keys.json"
+_EVENT_KEY_CACHE_MAX = 400
 _VOLATILE_KEYS = frozenset({"as_of", "updated_at", "last_heartbeat", "memory"})
 _OVERVIEW_REFRESH_SEC = 300
 _EVENT_TITLE_MAX = 200
@@ -349,10 +351,18 @@ def insert_events_batch(
     *,
     client: httpx.Client | None = None,
     batch_size: int | None = None,
+    force: bool = False,
 ) -> tuple[int, int, str]:
     """이벤트 배열을 batch_size 단위로 POST. 반환: (성공 건수, 실패 건수, 마지막 오류)."""
     global _event_key_supported
     clean = [row for row in rows if isinstance(row, dict)]
+    if not force and clean:
+        known = set(_load_synced_event_keys())
+        clean = [
+            row
+            for row in clean
+            if str(row.get("event_key") or _make_event_key(row)) not in known
+        ]
     if not clean:
         return 0, 0, ""
     if not is_configured():
@@ -415,6 +425,9 @@ def insert_events_batch(
             if ok:
                 ok_n += len(chunk)
                 _mark_success()
+                _remember_synced_event_keys(
+                    [str(item.get("event_key") or _make_event_key(item)) for item in chunk]
+                )
             else:
                 fail_n += len(chunk)
                 last_err = msg
@@ -550,15 +563,45 @@ def queue_status() -> dict[str, Any]:
     }
 
 
+def _event_key_path() -> Path:
+    override = (os.environ.get("SUPABASE_SYNC_EVENT_KEYS_PATH") or "").strip()
+    return Path(override) if override else _EVENT_KEY_PATH
+
+
+def _load_synced_event_keys() -> list[str]:
+    try:
+        raw = json.loads(_event_key_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [str(item) for item in raw if isinstance(item, str) and item]
+
+
+def _remember_synced_event_keys(keys: list[str]) -> None:
+    if not keys:
+        return
+    merged = _load_synced_event_keys()
+    seen = set(merged)
+    for key in keys:
+        if key and key not in seen:
+            merged.append(key)
+            seen.add(key)
+    merged = merged[-_EVENT_KEY_CACHE_MAX:]
+    path = _event_key_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
 def _review_snapshot(loader: Any) -> dict:
     windows: dict[str, Any] = {}
     for days in (1, 3, 7):
         windows[str(days)] = loader.load_trade_review(days=days)
-    for days in (30, 60):
-        try:
-            windows[str(days)] = loader.load_trade_review(days=days)
-        except Exception:
-            pass
     base = windows.get("7") or {}
     return {
         "default_window": "7",
@@ -706,12 +749,13 @@ def push_all(*, events_limit: int = 200, batch_size: int | None = None, force: b
         _push_trailing(out, client, force=force)
 
         events = [ev for ev in (load_dashboard_events(limit=events_limit) or []) if isinstance(ev, dict)]
-        ok_n, fail_n, err = insert_events_batch(events, client=client, batch_size=size)
-        out["events"] = f"inserted~{ok_n}" + (f" failed~{fail_n}" if fail_n else "") + (f" last_err={err}" if err else "")
+        ok_n, fail_n, err = insert_events_batch(events, client=client, batch_size=size, force=force)
+        skipped = max(0, len(events) - ok_n - fail_n)
+        out["events"] = f"inserted~{ok_n}" + (f" skip~{skipped}" if skipped else "") + (f" failed~{fail_n}" if fail_n else "") + (f" last_err={err}" if err else "")
     return out
 
 
-def push_events_only(*, limit: int = 500, batch_size: int | None = None) -> dict[str, str]:
+def push_events_only(*, limit: int = 500, batch_size: int | None = None, force: bool = False) -> dict[str, str]:
     if not is_configured():
         return {"error": "not configured"}
     from utils.dashboard_events import load_dashboard_events
@@ -721,8 +765,9 @@ def push_events_only(*, limit: int = 500, batch_size: int | None = None) -> dict
     events = [ev for ev in (load_dashboard_events(limit=limit) or []) if isinstance(ev, dict)]
     timeout = float(cfg.get("event_timeout_sec") or 8.0)
     with _client(timeout) as client:
-        ok_n, fail_n, err = insert_events_batch(events, client=client, batch_size=size)
-    return {"events": f"inserted~{ok_n}", "failed": fail_n, "error": err}
+        ok_n, fail_n, err = insert_events_batch(events, client=client, batch_size=size, force=force)
+    skipped = max(0, len(events) - ok_n - fail_n)
+    return {"events": f"inserted~{ok_n}", "skipped": skipped, "failed": fail_n, "error": err}
 
 
 def main(argv: list[str] | None = None) -> int:

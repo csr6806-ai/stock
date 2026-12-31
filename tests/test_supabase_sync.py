@@ -65,10 +65,12 @@ class SupabaseSyncLeanTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.hash_path = Path(self.tmp.name) / "hashes.json"
+        self.event_key_path = Path(self.tmp.name) / "event_keys.json"
         self.env = {
             "SUPABASE_URL": "https://abc.supabase.co",
             "SUPABASE_SERVICE_ROLE_KEY": "eyJservice_role_secret_value",
             "SUPABASE_SYNC_HASH_PATH": str(self.hash_path),
+            "SUPABASE_SYNC_EVENT_KEYS_PATH": str(self.event_key_path),
         }
 
     def tearDown(self) -> None:
@@ -181,6 +183,27 @@ class SupabaseSyncLeanTest(unittest.TestCase):
         self.assertTrue(payload["body"].endswith("…"))
         self.assertEqual(payload["meta"], {"code": "005930"})
         self.assertTrue(payload["event_key"])
+
+    def test_already_synced_event_is_not_posted_again(self) -> None:
+        from utils import supabase_sync as ss
+
+        row = {
+            "ts": "2026-12-31T12:00:00+09:00",
+            "category": "BUY",
+            "title": "삼성전자 매수",
+            "body": "1주",
+        }
+        client = _FakeClient()
+        with mock.patch.dict(os.environ, self.env, clear=False), mock.patch.object(
+            ss, "is_configured", return_value=True
+        ):
+            first = ss.insert_events_batch([row], client=client, batch_size=1)
+            second = ss.insert_events_batch([row], client=client, batch_size=1)
+            forced = ss.insert_events_batch([row], client=client, batch_size=1, force=True)
+        self.assertEqual(first[0], 1)
+        self.assertEqual(second, (0, 0, ""))
+        self.assertEqual(forced[0], 1)
+        self.assertEqual(len(client.posts), 2)
 
     def test_service_role_key_is_redacted(self) -> None:
         from utils import supabase_sync as ss
