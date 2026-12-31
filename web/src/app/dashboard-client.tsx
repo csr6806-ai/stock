@@ -384,15 +384,18 @@ export function DashboardClient() {
         if (tag) headers["If-None-Match"] = tag;
         return fetch("/api/control", { headers });
       };
-      const [oRes, pRes, eRes, aRes, rRes, cRes] = await Promise.all([
+      const [oRes, pRes, eRes, aRes, rRes, cRes, sRes, gRes, qRes] = await Promise.all([
         unchanged("overview", overviewUrl) ? Promise.resolve(null) : pull(overviewUrl),
         unchanged("positions", positionsUrl) ? Promise.resolve(null) : pull(positionsUrl),
         unchanged("events", eventsUrl) ? Promise.resolve(null) : pull(eventsUrl),
         unchanged("analytics", analyticsUrl) ? Promise.resolve(null) : pull(analyticsUrl),
         unchanged("review", reviewUrl) ? Promise.resolve(null) : pull(reviewUrl),
         tab === "control" ? pullControl() : Promise.resolve(null),
+        tab === "sectors" && !unchanged("us_sectors", "/api/us-sectors") ? pull("/api/us-sectors") : Promise.resolve(null),
+        tab === "signals" && !unchanged("signal_tags", "/api/signal-analytics") ? pull("/api/signal-analytics") : Promise.resolve(null),
+        tab === "quant" && !unchanged("quant_lab", "/api/quant-lab") ? pull("/api/quant-lab") : Promise.resolve(null),
       ]);
-      if ([oRes, pRes, eRes, aRes, rRes, cRes].some((r) => r?.status === 401)) {
+      if ([oRes, pRes, eRes, aRes, rRes, cRes, sRes, gRes, qRes].some((r) => r?.status === 401)) {
         router.replace("/login");
         return;
       }
@@ -436,12 +439,7 @@ export function DashboardClient() {
       }
       if (aRes && aRes.status !== 304) setAnalytics((await aRes.json()) as Analytics);
       if (rRes && rRes.status !== 304) setReview((await rRes.json()) as Review);
-      if (tab === "sectors" && !unchanged("us_sectors", "/api/us-sectors")) {
-        const sRes = await pull("/api/us-sectors");
-        if (sRes.status === 401) {
-          router.replace("/login");
-          return;
-        }
+      if (sRes) {
         remember("/api/us-sectors", sRes);
         if (sRes.status !== 304 && sRes.ok) {
           const body = (await sRes.json()) as { sectors?: SectorTile[]; data_warning?: string };
@@ -449,12 +447,7 @@ export function DashboardClient() {
           setSectorWarn(body.data_warning || "");
         }
       }
-      if (tab === "signals" && !unchanged("signal_tags", "/api/signal-analytics")) {
-        const gRes = await pull("/api/signal-analytics");
-        if (gRes.status === 401) {
-          router.replace("/login");
-          return;
-        }
+      if (gRes) {
         remember("/api/signal-analytics", gRes);
         if (gRes.status !== 304 && gRes.ok) {
           const body = (await gRes.json()) as { tags?: SignalTagRow[]; data_warning?: string };
@@ -462,12 +455,7 @@ export function DashboardClient() {
           setSignalWarn(body.data_warning || "");
         }
       }
-      if (tab === "quant" && !unchanged("quant_lab", "/api/quant-lab")) {
-        const qRes = await pull("/api/quant-lab");
-        if (qRes.status === 401) {
-          router.replace("/login");
-          return;
-        }
+      if (qRes) {
         remember("/api/quant-lab", qRes);
         if (qRes.status !== 304 && qRes.ok) {
           const body = (await qRes.json()) as QuantLabPayload & { data_warning?: string };
