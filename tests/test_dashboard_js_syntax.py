@@ -513,6 +513,7 @@ class DashboardJsSyntaxTest(unittest.TestCase):
         self.assertNotIn("exits.slice(0,15)", html)
         self.assertNotIn("${escapeHtml(h.name)} (${escapeHtml(h.code)})", html)
         self.assertIn("수량 ${escapeHtml(String(t.qty))}주", html)
+        self.assertIn("t.qty?` · 수량 ${escapeHtml(String(t.qty))}주`", html)
 
     def test_maemae_review_and_analytics_visibility(self) -> None:
         html = INDEX.read_text(encoding="utf-8")
