@@ -605,8 +605,18 @@ def load_position_strategy_meta(path: Path | None = None) -> dict:
     return raw if isinstance(raw, dict) else {}
 
 
-def save_position_strategy_meta(code: str, meta: dict, *, cfg: dict | None = None, path: Path | None = None) -> dict:
-    """보유 전략 메타를 원자적으로 저장. 추가 매수 시 더 짧은 보유 기한을 유지."""
+def save_position_strategy_meta(
+    code: str,
+    meta: dict,
+    *,
+    cfg: dict | None = None,
+    path: Path | None = None,
+    new_entry: bool = False,
+) -> dict:
+    """보유 전략 메타를 원자적으로 저장. 추가 매수 시 더 짧은 보유 기한을 유지.
+
+    new_entry 이면 이전 보유의 매수일을 이어받지 않는다.
+    """
     target = path or _META_FILE
     block = load_condition_strategy_cfg(cfg)
     code = str(code or "").strip()
@@ -614,7 +624,7 @@ def save_position_strategy_meta(code: str, meta: dict, *, cfg: dict | None = Non
         data = load_position_strategy_meta(target)
         prev = data.get(code) if isinstance(data.get(code), dict) else None
         merged = dict(meta or {})
-        if prev and bool(block.get("keep_stricter_hold_on_add", True)):
+        if prev and not new_entry and bool(block.get("keep_stricter_hold_on_add", True)):
             prev_days = prev.get("max_hold_bdays")
             new_days = merged.get("max_hold_bdays")
             try:
