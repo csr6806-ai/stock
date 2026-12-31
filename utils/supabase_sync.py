@@ -685,6 +685,16 @@ def _lean_analytics(payload: dict) -> dict:
     return out
 
 
+_REVIEW_DROP_KEYS = frozenset(
+    {"closed_trades", "hold_review", "lessons", "guide", "warning_labels"}
+)
+
+
+def _lean_review_window(window: dict) -> dict:
+    """웹 복기 화면이 쓰지 않는 청산·보유기간 상세를 뺀다."""
+    return {k: v for k, v in window.items() if k not in _REVIEW_DROP_KEYS}
+
+
 def _cap_review_window(window: dict, limit: int = 80) -> dict:
     out = dict(window)
     for side in ("buy", "sell", "deferred"):
@@ -703,7 +713,9 @@ def _cap_review_window(window: dict, limit: int = 80) -> dict:
 def _review_snapshot(loader: Any) -> dict:
     windows: dict[str, Any] = {}
     for days in (1, 3, 7):
-        windows[str(days)] = _cap_review_window(loader.load_trade_review(days=days))
+        windows[str(days)] = _lean_review_window(
+            _cap_review_window(loader.load_trade_review(days=days))
+        )
     base = windows.get("7") or {}
     return {
         "default_window": "7",

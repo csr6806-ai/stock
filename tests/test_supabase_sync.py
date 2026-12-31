@@ -205,6 +205,30 @@ class SupabaseSyncLeanTest(unittest.TestCase):
         self.assertEqual(forced[0], 1)
         self.assertEqual(len(client.posts), 2)
 
+    def test_review_snapshot_drops_unused_detail(self) -> None:
+        from utils import supabase_sync as ss
+
+        slim = ss._lean_review_window(
+            {
+                "days": 7,
+                "buy": {"total": 1, "records": [{"name": "삼성전자"}]},
+                "summary_lines": ["요약"],
+                "closed_trades": [{"name": "삼성전자", "pnl": 1000}],
+                "hold_review": {"rows": [{"name": "삼성전자"}]},
+                "lessons": ["긴 교훈"],
+                "guide": "안내",
+                "warning_labels": ["경고"],
+                "data_warning": "",
+            }
+        )
+        self.assertEqual(slim["buy"]["total"], 1)
+        self.assertEqual(slim["summary_lines"], ["요약"])
+        self.assertNotIn("closed_trades", slim)
+        self.assertNotIn("hold_review", slim)
+        self.assertNotIn("lessons", slim)
+        self.assertNotIn("guide", slim)
+        self.assertNotIn("warning_labels", slim)
+
     def test_review_snapshot_caps_records_but_keeps_total(self) -> None:
         from utils import supabase_sync as ss
 
