@@ -52,7 +52,7 @@ npm run sync:vercel-env  # .env.local → Vercel env
 ```
 
 `main` 머지 후 **Vercel Production이 자동 배포**합니다. 웹 UI 변경은 텔레그램 `restart` / Oracle 봇 재기동이 필요 없습니다(봇·매매 프로세스와 별개).  
-헤더·로그인에 표시되는 UI 버전은 `web/src/lib/dashboard-version.ts` 의 `DASHBOARD_UI_VERSION`(현재 `v6.16`)이며, 운영 정본은 `utils/app_version.py` 와 맞춥니다. 형식은 `v6.16` 이고, 소스 배포마다 minor 를 올립니다.
+헤더·로그인에 표시되는 UI 버전은 `web/src/lib/dashboard-version.ts` 의 `DASHBOARD_UI_VERSION`(현재 `v6.17`)이며, 운영 정본은 `utils/app_version.py` 와 맞춥니다. 형식은 `v6.17` 이고, 소스 배포마다 minor 를 올립니다.
 
 Production URL 을 `NEXT_PUBLIC_SITE_URL` 에 넣고 다시 `sync:vercel-env` → Redeploy.
 
@@ -94,7 +94,7 @@ python -m utils.supabase_sync push --force
 
 로그인 쿠키 필요 (`/api/admin/login`).
 
-- `GET /api/pulse` — 개요·보유·분석·복기·미국 섹터·신호 태그·퀀트 랩 스냅샷 시각과 최신 이벤트 커서. 같으면 `304`
+- `GET /api/pulse` — 개요·보유·분석·복기·미국 섹터·신호 태그·퀀트 랩 스냅샷 시각과 최신 이벤트 커서를 동시에 조회한다. 같으면 `304`
 - `GET /api/overview` — `If-None-Match` 가 같으면 `304`
 - `GET /api/positions` — `If-None-Match` 가 같으면 `304`
 - `GET /api/events?category=&q=&limit=` — 기본 50건, 최대 200건. 최신 이벤트가 같으면 `304`
