@@ -185,6 +185,39 @@ def tailwind_gap_allows(
     return True
 
 
+def open_sort_adjust(score: float, us_return_pct: float | None, cfg: dict | None = None) -> float:
+    """점수 차이가 큰 후보는 기존 점수를 유지하고, 가까운 점수만 미국 섹터 방향으로 가른다."""
+    cfg = cfg or load_cfg()
+    if us_return_pct is None:
+        return float(score)
+    try:
+        band = max(0.0, float(cfg.get("open_sort_score_band", 3)))
+    except (TypeError, ValueError):
+        band = 3.0
+    # 최대 보정은 band/2. 3점 이상 벌어진 점수는 미국 등락만으로 뒤집히지 않는다.
+    tilt = max(-band / 2.0, min(band / 2.0, float(us_return_pct) * 0.5))
+    return float(score) + tilt
+
+
+def sort_opening_candidates(candidates: list, host: str, *, held_codes: set[str] | None = None, now: datetime | None = None) -> list:
+    cfg = load_cfg()
+    if not in_open_window(now, cfg):
+        return candidates
+    held = held_codes or set()
+    slots = [i for i, c in enumerate(candidates) if str(getattr(c, "code", "")) not in held and not getattr(c, "skip", "")]
+    movers = [candidates[i] for i in slots]
+    decorated = []
+    for c in movers:
+        us_ret = sector_return_pct(host, str(c.code))
+        decorated.append((open_sort_adjust(float(c.score), us_ret, cfg), float(c.score), us_ret or 0.0, float(c.sd_score), float(c.avg_value), c))
+    decorated.sort(key=lambda row: row[:5], reverse=True)
+    for slot, row in zip(slots, decorated):
+        candidates[slot] = row[5]
+    for rank, c in enumerate(candidates, 1):
+        c.rank = rank
+    return candidates
+
+
 def gap_allows_for_code(
     host: str,
     code: str,

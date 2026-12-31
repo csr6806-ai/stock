@@ -11,7 +11,15 @@ from unittest import mock
 import pandas as pd
 
 from trading.entry_guard import check_chase
-from trading.us_open_bias import gap_allows_for_code, set_lookup, tailwind_gap_allows
+from types import SimpleNamespace
+
+from trading.us_open_bias import (
+    gap_allows_for_code,
+    open_sort_adjust,
+    set_lookup,
+    sort_opening_candidates,
+    tailwind_gap_allows,
+)
 
 _CFG = {
     "enabled": True,
@@ -73,6 +81,38 @@ class TailwindGapTest(unittest.TestCase):
             blocked = check_chase(daily, None, 10480, now, cfg, host="host", code="000660")
         self.assertFalse(blocked.ok)
         self.assertTrue(blocked.severe)
+
+
+class OpeningSortTest(unittest.TestCase):
+    def tearDown(self) -> None:
+        set_lookup(None)
+
+    def _cand(self, code: str, score: int) -> SimpleNamespace:
+        return SimpleNamespace(code=code, score=score, sd_score=50, avg_value=1000.0, skip="", rank=0)
+
+    def test_close_scores_follow_us_sector(self) -> None:
+        set_lookup(lambda code: {"A": -1.0, "B": 2.0}[code])
+        rows = [self._cand("A", 71), self._cand("B", 70)]
+        now = datetime(2026, 12, 31, 9, 20)
+        with mock.patch("trading.us_open_bias.load_cfg", return_value={**_CFG, "open_sort_score_band": 3}):
+            sort_opening_candidates(rows, "host", now=now)
+        self.assertEqual([c.code for c in rows], ["B", "A"])
+        band = {**_CFG, "open_sort_score_band": 3}
+        self.assertGreater(open_sort_adjust(70, 2.0, band), open_sort_adjust(71, -1.0, band))
+
+    def test_wide_score_gap_keeps_domestic_score(self) -> None:
+        set_lookup(lambda code: {"A": -2.0, "B": 4.0}[code])
+        rows = [self._cand("A", 80), self._cand("B", 70)]
+        with mock.patch("trading.us_open_bias.load_cfg", return_value={**_CFG, "open_sort_score_band": 3}):
+            sort_opening_candidates(rows, "host", now=datetime(2026, 12, 31, 9, 20))
+        self.assertEqual([c.code for c in rows], ["A", "B"])
+
+    def test_missing_us_return_keeps_score_order(self) -> None:
+        set_lookup(lambda code: None)
+        rows = [self._cand("A", 71), self._cand("B", 70)]
+        with mock.patch("trading.us_open_bias.load_cfg", return_value=_CFG):
+            sort_opening_candidates(rows, "host", now=datetime(2026, 12, 31, 9, 20))
+        self.assertEqual([c.code for c in rows], ["A", "B"])
 
 
 if __name__ == "__main__":
