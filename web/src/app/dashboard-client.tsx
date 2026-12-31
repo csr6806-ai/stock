@@ -318,7 +318,7 @@ export function DashboardClient() {
           if (tag) headers["If-None-Match"] = tag;
           return fetch(url, { headers });
         };
-        if (tab === "sectors") {
+        if (tab === "sectors" && !etagRef.current["/api/us-sectors"]) {
           const sRes = await pullExtra("/api/us-sectors");
           if (sRes.status === 401) {
             router.replace("/login");
@@ -331,7 +331,7 @@ export function DashboardClient() {
             setSectors(Array.isArray(body.sectors) ? body.sectors : []);
             setSectorWarn(body.data_warning || "");
           }
-        } else if (tab === "signals") {
+        } else if (tab === "signals" && !etagRef.current["/api/signal-analytics"]) {
           const gRes = await pullExtra("/api/signal-analytics");
           if (gRes.status === 401) {
             router.replace("/login");
@@ -344,7 +344,7 @@ export function DashboardClient() {
             setSignalTags(Array.isArray(body.tags) ? body.tags : []);
             setSignalWarn(body.data_warning || "");
           }
-        } else if (tab === "quant") {
+        } else if (tab === "quant" && !etagRef.current["/api/quant-lab"]) {
           const qRes = await pullExtra("/api/quant-lab");
           if (qRes.status === 401) {
             router.replace("/login");
@@ -429,7 +429,7 @@ export function DashboardClient() {
       }
       if (aRes && aRes.status !== 304) setAnalytics((await aRes.json()) as Analytics);
       if (rRes && rRes.status !== 304) setReview((await rRes.json()) as Review);
-      if (tab === "sectors") {
+      if (tab === "sectors" && !unchanged("us_sectors", "/api/us-sectors")) {
         const sRes = await pull("/api/us-sectors");
         if (sRes.status === 401) {
           router.replace("/login");
@@ -442,7 +442,7 @@ export function DashboardClient() {
           setSectorWarn(body.data_warning || "");
         }
       }
-      if (tab === "signals") {
+      if (tab === "signals" && !unchanged("signal_tags", "/api/signal-analytics")) {
         const gRes = await pull("/api/signal-analytics");
         if (gRes.status === 401) {
           router.replace("/login");
@@ -455,7 +455,7 @@ export function DashboardClient() {
           setSignalWarn(body.data_warning || "");
         }
       }
-      if (tab === "quant") {
+      if (tab === "quant" && !unchanged("quant_lab", "/api/quant-lab")) {
         const qRes = await pull("/api/quant-lab");
         if (qRes.status === 401) {
           router.replace("/login");
