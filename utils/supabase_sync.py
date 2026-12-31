@@ -33,7 +33,8 @@ _KST = ZoneInfo("Asia/Seoul")
 _ROOT = Path(__file__).resolve().parent.parent
 _TRAILING_OUTCOME_PATH = _ROOT / "logs" / "trailing_stop" / "exit_outcomes.jsonl"
 _HASH_PATH = _ROOT / "config" / "data" / "supabase_sync_hashes.json"
-_VOLATILE_KEYS = frozenset({"as_of", "updated_at", "last_heartbeat"})
+_VOLATILE_KEYS = frozenset({"as_of", "updated_at", "last_heartbeat", "memory"})
+_OVERVIEW_REFRESH_SEC = 300
 _EVENT_TITLE_MAX = 200
 _EVENT_BODY_MAX = 2000
 
@@ -218,6 +219,25 @@ def _strip_volatile(value: Any) -> Any:
     return value
 
 
+def _snapshot_hash_fresh(key: str, digest: str) -> bool:
+    cached = _load_sync_hashes()
+    if cached.get(key) != digest:
+        return False
+    if key != "overview":
+        return True
+    stamp = cached.get("overview@synced_at") or ""
+    if not stamp:
+        return False
+    try:
+        synced = datetime.fromisoformat(stamp)
+    except ValueError:
+        return False
+    if synced.tzinfo is None:
+        synced = synced.replace(tzinfo=timezone.utc)
+    age = (datetime.now(timezone.utc) - synced.astimezone(timezone.utc)).total_seconds()
+    return age < _OVERVIEW_REFRESH_SEC
+
+
 def snapshot_payload_hash(key: str, payload: dict, data_warning: str = "") -> str:
     """updated_at·as_of 같은 시각 필드를 뺀 정규화 해시."""
     canonical = {
@@ -239,10 +259,8 @@ def upsert_snapshot(
 ) -> tuple[bool, str]:
     warning = data_warning or str(payload.get("data_warning") or "")
     digest = snapshot_payload_hash(key, payload, warning)
-    if not force:
-        cached = _load_sync_hashes()
-        if cached.get(key) == digest:
-            return True, "skip: unchanged"
+    if not force and _snapshot_hash_fresh(key, digest):
+        return True, "skip: unchanged"
     as_of = payload.get("as_of") or datetime.now(_KST).isoformat(timespec="seconds")
     row = {
         "key": key,
@@ -264,6 +282,8 @@ def upsert_snapshot(
         _mark_success()
         cached = _load_sync_hashes()
         cached[key] = digest
+        if key == "overview":
+            cached["overview@synced_at"] = datetime.now(timezone.utc).isoformat()
         _save_sync_hashes(cached)
     return ok, msg
 

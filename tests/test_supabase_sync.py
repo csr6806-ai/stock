@@ -99,13 +99,19 @@ class SupabaseSyncLeanTest(unittest.TestCase):
     def test_second_identical_snapshot_skips_upload(self) -> None:
         from utils import supabase_sync as ss
 
-        payload = {"buys_today": 1, "as_of": "2026-12-31T10:00:00+09:00", "data_warning": ""}
+        payload = {
+            "buys_today": 1,
+            "as_of": "2026-12-31T10:00:00+09:00",
+            "memory": {"mem_available_mb": 400},
+            "data_warning": "",
+        }
         client = _FakeClient()
         with mock.patch.dict(os.environ, self.env, clear=False):
             first = self._push_once(ss, client, payload)
             posts_after_first = len(client.posts)
             payload2 = dict(payload)
             payload2["as_of"] = "2026-12-31T10:00:04+09:00"
+            payload2["memory"] = {"mem_available_mb": 380}
             second = self._push_once(ss, client, payload2)
         self.assertEqual(first.get("overview"), "ok")
         self.assertEqual(second.get("overview"), "skip: unchanged")
