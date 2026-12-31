@@ -348,7 +348,7 @@ def _load_foreign(host: str, data: FlowData) -> None:
 
 
 def _load_credit(host: str, data: FlowData) -> None:
-    body, _ = fn_ka10013(host, data.stk_cd)
+    body = fn_ka10013(host, data.stk_cd)
     for row in _rows(body, "ka10013", "crd_trde_trend"):
         balance = _to_int(row.get("remn"))
         if balance <= 0:
