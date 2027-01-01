@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { candidateLabel, commandErrorLabel, quantParamLabel, signalTagLabel } from "@/lib/ui-labels";
 
 export type QuantTagRow = {
   segment?: string;
@@ -76,7 +77,7 @@ export function QuantLabPanel({
         }),
       });
       const body = (await res.json().catch(() => ({}))) as { detail?: string };
-      if (!res.ok) setMsg(body.detail || "명령 등록 실패");
+      if (!res.ok) setMsg(commandErrorLabel(body.detail));
       else {
         setMsg("명령을 등록했습니다.");
         onSent();
@@ -91,17 +92,17 @@ export function QuantLabPanel({
 
   return (
     <section className="card" id="quant-lab-panel">
-      <h2>퀀트 랩</h2>
+      <h2>전략 검증</h2>
       {warning ? <p className="muted">{warning}</p> : null}
       {drift.length ? (
         <p className="warn">
-          드리프트 경고: {drift.map((row) => `${row.tag || "-"} EV ${fmt(row.ev_pct)}% · 승률 ${fmt(row.win_rate_pct)}%`).join(" / ")}
+          성과 변화 경고: {drift.map((row) => `${signalTagLabel(row.tag)} 기대수익 ${fmt(row.ev_pct)}% · 승률 ${fmt(row.win_rate_pct)}%`).join(" / ")}
         </p>
       ) : (
-        <p className="muted">드리프트 경고 없음</p>
+        <p className="muted">성과 변화 경고 없음</p>
       )}
       <p className="muted">
-        표본 {data.sample_count ?? 0}건 · IS {data.is_count ?? 0} / OOS {data.oos_count ?? 0}
+        표본 {data.sample_count ?? 0}건 · 학습구간 {data.is_count ?? 0} / 검증구간 {data.oos_count ?? 0}
       </p>
       <div className="control-actions">
         <button type="button" className="btn" disabled={busy} onClick={() => void send("RUN_QUANT_LAB")}>
@@ -123,16 +124,16 @@ export function QuantLabPanel({
         <thead>
           <tr>
             <th>구분</th>
-            <th>EV</th>
+            <th>기대수익</th>
             <th>승률</th>
-            <th>R:R</th>
-            <th>MDD %</th>
-            <th>MDD 비율</th>
+            <th>손익비</th>
+            <th>최대낙폭 %</th>
+            <th>낙폭 비율</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td>현재 OOS</td>
+            <td>현재 검증</td>
             <td>{fmt(base.ev_pct)}</td>
             <td>{fmt(base.win_rate_pct)}</td>
             <td>{fmt(base.avg_rr)}</td>
@@ -141,7 +142,7 @@ export function QuantLabPanel({
           </tr>
           {shadow.map((row) => (
             <tr key={row.candidate_id}>
-              <td>{row.candidate_id}</td>
+              <td>{candidateLabel(row.candidate_id)}</td>
               <td>{fmt(row.candidate_oos_ev)}</td>
               <td>{fmt(row.oos_win_rate_pct)}</td>
               <td>{fmt(row.oos_avg_rr)}</td>
@@ -155,12 +156,12 @@ export function QuantLabPanel({
       <ul className="control-list">
         {shadow.map((row) => (
           <li key={`act-${row.candidate_id}`}>
-            <strong>{row.candidate_id}</strong>
+            <strong>{candidateLabel(row.candidate_id)}</strong>
             <div className="muted">
               {Object.entries(row.params || {})
-                .map(([key, value]) => `${key} ${value}`)
-                .join(" · ") || "변경 키 없음"}
-              {` · OOS EV ${fmt(row.baseline_oos_ev)} → ${fmt(row.candidate_oos_ev)}`}
+                .map(([key, value]) => `${quantParamLabel(key)} ${value}`)
+                .join(" · ") || "바뀐 설정 없음"}
+              {` · 검증 기대수익 ${fmt(row.baseline_oos_ev)} → ${fmt(row.candidate_oos_ev)}`}
             </div>
             <button
               type="button"

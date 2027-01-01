@@ -9,7 +9,7 @@ import {
 
 export async function GET(request: Request) {
   if (!(await isAdminAuthenticated())) {
-    return NextResponse.json({ detail: "unauthorized" }, { status: 401 });
+    return NextResponse.json({ detail: "로그인이 필요합니다" }, { status: 401 });
   }
   const sp = new URL(request.url).searchParams;
   const opts = {

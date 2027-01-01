@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { controlCommandLabel, controlStatusLabel, controlTimeLabel, type ControlCommandType } from "@/lib/control-tower";
+import { commandErrorLabel, plainKorean } from "@/lib/ui-labels";
 
 export type ControlCommandRow = {
   id?: string;
@@ -46,7 +47,7 @@ export function ControlTowerPanel({
       });
       const body = (await res.json().catch(() => ({}))) as { detail?: string };
       if (!res.ok) {
-        setMsg(body.detail || "명령 등록 실패");
+        setMsg(commandErrorLabel(body.detail));
       } else {
         setMsg("명령을 등록했습니다.");
         onSent();
@@ -92,7 +93,7 @@ export function ControlTowerPanel({
               {controlTimeLabel(row.created_at) || "-"}
               {row.executed_at ? ` → ${controlTimeLabel(row.executed_at)}` : ""}
             </div>
-            {row.result_msg ? <div>{row.result_msg}</div> : null}
+            {row.result_msg ? <div>{plainKorean(row.result_msg)}</div> : null}
           </li>
         ))}
       </ul>

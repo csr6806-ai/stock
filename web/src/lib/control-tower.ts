@@ -23,7 +23,7 @@ const COMMAND_LABELS: Record<ControlCommandType, string> = {
   RUN_PICK: "익일 추천 실행",
   RUN_MORNING: "오전 추천 실행",
   SYNC_NOW: "즉시 동기화",
-  RUN_QUANT_LAB: "퀀트 랩 검증",
+  RUN_QUANT_LAB: "전략 검증",
   PROMOTE_WEIGHT_CANDIDATE: "후보 승인 반영",
   ROLLBACK_WEIGHTS: "직전 설정 복구",
 };
@@ -38,12 +38,12 @@ const STATUS_LABELS: Record<string, string> = {
 
 export function controlCommandLabel(value: string | undefined): string {
   if (value && value in COMMAND_LABELS) return COMMAND_LABELS[value as ControlCommandType];
-  return value || "-";
+  return "기타 명령";
 }
 
 export function controlStatusLabel(value: string | undefined): string {
   if (value && STATUS_LABELS[value]) return STATUS_LABELS[value];
-  return value || "-";
+  return value ? "기타 상태" : "-";
 }
 
 export function controlTimeLabel(value: string | undefined): string {

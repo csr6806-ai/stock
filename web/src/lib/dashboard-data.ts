@@ -11,7 +11,7 @@ function emptyOverview(): Json {
     gap_waiting: 0,
     last_heartbeat: "",
     as_of: new Date().toISOString(),
-    data_warning: "supabase:overview 스냅샷 없음 — 워커 sync 필요",
+    data_warning: "개요 기록이 아직 없습니다. 동기화가 필요합니다",
     buys_today: 0,
     sells_today: 0,
     guard_blocks_today: 0,
@@ -24,7 +24,7 @@ function emptyPositions(): Json {
     positions: [],
     active_stop_count: 0,
     gap_waiting: 0,
-    data_warning: "supabase:positions 스냅샷 없음",
+    data_warning: "보유 기록이 아직 없습니다",
     as_of: new Date().toISOString(),
   };
 }
@@ -39,7 +39,7 @@ function emptyAnalytics(days: number): Json {
     total_pnl: null,
     daily_pnl: [],
     guard_reasons: [],
-    data_warning: "supabase:analytics 스냅샷 없음",
+    data_warning: "분석 기록이 아직 없습니다",
     as_of: new Date().toISOString(),
   };
 }
@@ -51,7 +51,7 @@ function emptyReview(days: number): Json {
     sell: { total: 0, records: [] },
     deferred: { total: 0, records: [] },
     summary_lines: [],
-    data_warning: "supabase:review 스냅샷 없음",
+    data_warning: "복기 기록이 아직 없습니다",
     as_of: new Date().toISOString(),
   };
 }
@@ -268,7 +268,7 @@ const OVERVIEW_PATHS =
 
 export async function fetchOverview(): Promise<Json> {
   const sb = getSupabaseAdmin();
-  if (!sb) return { ...emptyOverview(), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
+  if (!sb) return { ...emptyOverview(), data_warning: "저장소 연결 키가 없습니다" };
   const lean = await sb.from("dashboard_snapshots").select(OVERVIEW_PATHS).eq("key", "overview").maybeSingle();
   const leanRow = lean.data as Json | null;
   if (!lean.error && leanRow && leanRow.bot) {
@@ -292,7 +292,7 @@ export async function fetchOverview(): Promise<Json> {
   if (error || !data?.payload) {
     return {
       ...emptyOverview(),
-      data_warning: error?.message || lean.error?.message || "overview 스냅샷 없음",
+      data_warning: error?.message || lean.error?.message || "개요 기록이 없습니다",
     };
   }
   const payload = data.payload as Json;
@@ -305,7 +305,7 @@ export async function fetchOverview(): Promise<Json> {
 
 export async function fetchPositions(): Promise<Json> {
   const sb = getSupabaseAdmin();
-  if (!sb) return { ...emptyPositions(), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
+  if (!sb) return { ...emptyPositions(), data_warning: "저장소 연결 키가 없습니다" };
   const lean = await sb
     .from("dashboard_snapshots")
     .select("data_warning, as_of, positions:payload->positions, payload_as_of:payload->as_of, payload_warning:payload->data_warning")
@@ -327,7 +327,7 @@ export async function fetchPositions(): Promise<Json> {
   if (error || !data?.payload) {
     return {
       ...emptyPositions(),
-      data_warning: error?.message || lean.error?.message || "positions 스냅샷 없음",
+      data_warning: error?.message || lean.error?.message || "보유 기록이 없습니다",
     };
   }
   const payload = data.payload as Json;
@@ -347,7 +347,7 @@ function normalizeAnalyticsDays(days: number): 7 | 14 | 30 {
 export async function fetchAnalytics(days = 30): Promise<Json> {
   const safeDays = normalizeAnalyticsDays(Number.isFinite(days) ? days : 30);
   const sb = getSupabaseAdmin();
-  if (!sb) return { ...emptyAnalytics(safeDays), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
+  if (!sb) return { ...emptyAnalytics(safeDays), data_warning: "저장소 연결 키가 없습니다" };
   const lean = await sb
     .from("dashboard_snapshots")
     .select(
@@ -378,7 +378,7 @@ export async function fetchAnalytics(days = 30): Promise<Json> {
   if (error || !data?.payload) {
     return {
       ...emptyAnalytics(safeDays),
-      data_warning: error?.message || lean.error?.message || "analytics 스냅샷 없음",
+      data_warning: error?.message || lean.error?.message || "분석 기록이 없습니다",
     };
   }
   const payload = data.payload as Json;
@@ -396,7 +396,7 @@ export async function fetchReview(days = 7): Promise<Json> {
   const safeDays = normalizeReviewDays(Number.isFinite(days) ? days : 7);
   const sb = getSupabaseAdmin();
   if (!sb) {
-    return { ...emptyReview(safeDays), data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
+    return { ...emptyReview(safeDays), data_warning: "저장소 연결 키가 없습니다" };
   }
   const windowPath = `payload->windows->${safeDays}`;
   const pathSelect =
@@ -464,7 +464,7 @@ export async function fetchReview(days = 7): Promise<Json> {
         error?.message ||
         windowed.error?.message ||
         pathed.error?.message ||
-        "review 스냅샷 없음 — 워커 sync 필요",
+        "복기 기록이 없습니다. 동기화가 필요합니다",
     };
   }
   const payload = data.payload as Json;
@@ -510,7 +510,7 @@ export async function fetchEvents(opts: {
 }): Promise<{ events: Json[]; data_warning: string }> {
   const sb = getSupabaseAdmin();
   if (!sb) {
-    return { events: [], data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" };
+    return { events: [], data_warning: "저장소 연결 키가 없습니다" };
   }
   const limit = clampEventLimit(opts.limit);
   let query = sb

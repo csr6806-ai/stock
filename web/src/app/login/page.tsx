@@ -36,8 +36,8 @@ export default function LoginPage() {
   return (
     <main className="login-hero">
       <div className="login-hero-inner">
-        <h1 className="login-brand">ai-stock</h1>
-        <p className="login-version" aria-label="대시보드 UI 버전">
+        <h1 className="login-brand">주식 대시보드</h1>
+        <p className="login-version" aria-label="대시보드 화면 버전">
           {dashboardVersionLabel()}
         </p>
         <p className="login-lead">실시간 매매 모니터 · 복기 · 운영 상태를 한 화면에서.</p>

@@ -45,11 +45,11 @@ function controlNotModified(request: Request, etag: string): boolean {
 
 export async function GET(request: Request) {
   if (!(await isAdminAuthenticated())) {
-    return NextResponse.json({ detail: "unauthorized" }, { status: 401 });
+    return NextResponse.json({ detail: "로그인이 필요합니다" }, { status: 401 });
   }
   const sb = getSupabaseAdmin();
   if (!sb) {
-    const warning = "SUPABASE_SERVICE_ROLE_KEY 미설정";
+    const warning = "저장소 연결 키가 없습니다";
     const etag = controlEtag([], warning);
     const headers = controlHeaders(etag);
     if (controlNotModified(request, etag)) return new NextResponse(null, { status: 304, headers });
@@ -73,7 +73,7 @@ export async function GET(request: Request) {
     .order("created_at", { ascending: false })
     .limit(20);
   if (error) {
-    return NextResponse.json({ commands: [], data_warning: "control_commands 조회 실패" }, { status: 503 });
+    return NextResponse.json({ commands: [], data_warning: "제어 기록을 불러오지 못했습니다" }, { status: 503 });
   }
   const commands = (data || []) as ControlFingerprintRow[];
   const etag = controlEtag(controlFingerprint(commands), "");
@@ -83,16 +83,16 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   if (!(await isAdminAuthenticated())) {
-    return NextResponse.json({ detail: "unauthorized" }, { status: 401 });
+    return NextResponse.json({ detail: "로그인이 필요합니다" }, { status: 401 });
   }
   let body: { command_type?: unknown; payload?: unknown } = {};
   try {
     body = (await request.json()) as { command_type?: unknown; payload?: unknown };
   } catch {
-    return NextResponse.json({ detail: "invalid json" }, { status: 400 });
+    return NextResponse.json({ detail: "요청 형식이 올바르지 않습니다" }, { status: 400 });
   }
   if (!isControlCommand(body.command_type)) {
-    return NextResponse.json({ detail: "command not allowed" }, { status: 400 });
+    return NextResponse.json({ detail: "허용되지 않은 명령입니다" }, { status: 400 });
   }
   const payload =
     body.payload && typeof body.payload === "object" && !Array.isArray(body.payload)
@@ -101,12 +101,12 @@ export async function POST(request: Request) {
   if (body.command_type === "PROMOTE_WEIGHT_CANDIDATE") {
     const candidateId = String(payload.candidate_id || "").trim();
     if (!candidateId || candidateId.length > 64) {
-      return NextResponse.json({ detail: "candidate_id 필요" }, { status: 400 });
+      return NextResponse.json({ detail: "후보를 지정해 주세요" }, { status: 400 });
     }
   }
   const sb = getSupabaseAdmin();
   if (!sb) {
-    return NextResponse.json({ detail: "SUPABASE_SERVICE_ROLE_KEY 미설정" }, { status: 503 });
+    return NextResponse.json({ detail: "저장소 연결 키가 없습니다" }, { status: 503 });
   }
   const since = new Date(Date.now() - 60_000).toISOString();
   const candidateId = String(payload.candidate_id || "").trim();
