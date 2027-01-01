@@ -5,7 +5,7 @@ import { snapshotJsonResponse } from "@/lib/snapshot-response";
 
 export async function GET(request: Request) {
   if (!(await isAdminAuthenticated())) {
-    return NextResponse.json({ detail: "unauthorized" }, { status: 401 });
+    return NextResponse.json({ detail: "로그인이 필요합니다" }, { status: 401 });
   }
   const raw = Number(new URL(request.url).searchParams.get("days") || "7");
   const days = normalizeReviewDays(Number.isFinite(raw) ? raw : 7);

@@ -13,6 +13,17 @@ import { useRouter } from "next/navigation";
 import { formatRelativeAsOf } from "@/lib/relative-time";
 import { dashboardVersionLabel } from "@/lib/dashboard-version";
 import {
+  botIsOk,
+  botStatusLabel,
+  categoryLabel,
+  deferPriorityLabel,
+  deferReasonLabel,
+  plainKorean,
+  positionStatusLabel,
+  stageLabel,
+  warningLabel,
+} from "@/lib/ui-labels";
+import {
   defaultPrefs,
   loadPrefs,
   normalizeAnalyticsDays,
@@ -149,7 +160,7 @@ const CATS = [
   { id: "", label: "전체" },
   { id: "BUY", label: "매수" },
   { id: "SELL", label: "매도/손절" },
-  { id: "SCHEDULE", label: "스케줄/추천" },
+  { id: "SCHEDULE", label: "일정·추천" },
   { id: "DEPLOY", label: "배포/오류" },
 ];
 
@@ -159,7 +170,7 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "analytics", label: "분석" },
   { id: "sectors", label: "미국 섹터" },
   { id: "signals", label: "신호 성과" },
-  { id: "quant", label: "퀀트 랩" },
+  { id: "quant", label: "전략 검증" },
   { id: "control", label: "제어" },
 ];
 
@@ -171,10 +182,10 @@ type ReviewDays = (typeof REVIEW_DAYS)[number];
 const BUY_STATUS: Record<string, string> = {
   amended: "정정",
   cancelled: "가드취소",
-  cancelled_rr: "R:R 취소",
-  cancelled_stale: "노후화 취소",
-  cancelled_vwap: "VWAP 취소",
-  cancelled_safety: "VI/안전 취소",
+  cancelled_rr: "손익비 부족 취소",
+  cancelled_stale: "시세 지연 취소",
+  cancelled_vwap: "평균가 이탈 취소",
+  cancelled_safety: "변동성완화 취소",
   filled: "체결",
   exhausted: "한도초과",
 };
@@ -199,7 +210,7 @@ const DEFER_STATUS: Record<string, string> = {
 
 function statusLabel(map: Record<string, string>, status?: string) {
   if (!status) return "-";
-  return map[status] || status;
+  return plainKorean(map[status] || "기타 상태");
 }
 
 function statusTone(status?: string): string {
@@ -329,7 +340,7 @@ export function DashboardClient() {
           if (sRes.status !== 304 && sRes.ok) {
             const body = (await sRes.json()) as { sectors?: SectorTile[]; data_warning?: string };
             setSectors(Array.isArray(body.sectors) ? body.sectors : []);
-            setSectorWarn(body.data_warning || "");
+            setSectorWarn(warningLabel(body.data_warning || ""));
           }
         } else if (tab === "signals" && !etagRef.current["/api/signal-analytics"]) {
           const gRes = await pullExtra("/api/signal-analytics");
@@ -342,7 +353,7 @@ export function DashboardClient() {
           if (gRes.status !== 304 && gRes.ok) {
             const body = (await gRes.json()) as { tags?: SignalTagRow[]; data_warning?: string };
             setSignalTags(Array.isArray(body.tags) ? body.tags : []);
-            setSignalWarn(body.data_warning || "");
+            setSignalWarn(warningLabel(body.data_warning || ""));
           }
         } else if (tab === "quant" && !etagRef.current["/api/quant-lab"]) {
           const qRes = await pullExtra("/api/quant-lab");
@@ -355,7 +366,7 @@ export function DashboardClient() {
           if (qRes.status !== 304 && qRes.ok) {
             const body = (await qRes.json()) as QuantLabPayload & { data_warning?: string };
             setQuantLab(body);
-            setQuantWarn(body.data_warning || "");
+            setQuantWarn(warningLabel(body.data_warning || ""));
           }
         } else if (tab === "control") {
           const cRes = await pullExtra("/api/control");
@@ -368,7 +379,7 @@ export function DashboardClient() {
           if (cRes.status !== 304 && cRes.ok) {
             const body = (await cRes.json()) as { commands?: ControlCommandRow[]; data_warning?: string };
             setCommands(Array.isArray(body.commands) ? body.commands : []);
-            setControlWarn(body.data_warning || "");
+            setControlWarn(warningLabel(body.data_warning || ""));
           }
         }
         setError("");
@@ -402,13 +413,13 @@ export function DashboardClient() {
       if (pRes && pRes.status !== 304) {
         const p = (await pRes.json()) as { positions?: Position[]; data_warning?: string };
         setPositions(Array.isArray(p.positions) ? p.positions : []);
-        setPosWarn(p.data_warning || "");
+        setPosWarn(warningLabel(p.data_warning || ""));
       }
       let nextEvents: EventRow[] | null = null;
       if (eRes && eRes.status !== 304) {
         const e = (await eRes.json()) as { events?: EventRow[]; data_warning?: string };
         nextEvents = Array.isArray(e.events) ? e.events : [];
-        setEventsWarn(e.data_warning && e.data_warning !== "empty" ? e.data_warning : "");
+        setEventsWarn(e.data_warning && e.data_warning !== "empty" ? warningLabel(e.data_warning) : "");
       }
       if (nextEvents) {
         if (eventsBootstrapped && seenEventKeyRef.current) {
@@ -417,7 +428,7 @@ export function DashboardClient() {
           if (newestKey && newestKey !== seenEventKeyRef.current) {
             const cat = String(newest?.category || "").toUpperCase();
             if (cat === "BUY" || cat === "SELL" || cat === "STOP") {
-              const msg = `${cat} · ${(newest?.title || "새 이벤트").slice(0, 48)}`;
+              const msg = `${categoryLabel(cat)} · ${plainKorean(newest?.title || "새 기록").slice(0, 48)}`;
               setToast({ id: Date.now(), text: msg, category: cat === "STOP" ? "SELL" : cat });
             }
           }
@@ -439,7 +450,7 @@ export function DashboardClient() {
         if (sRes.status !== 304 && sRes.ok) {
           const body = (await sRes.json()) as { sectors?: SectorTile[]; data_warning?: string };
           setSectors(Array.isArray(body.sectors) ? body.sectors : []);
-          setSectorWarn(body.data_warning || "");
+          setSectorWarn(warningLabel(body.data_warning || ""));
         }
       }
       if (tab === "signals" && !unchanged("signal_tags", "/api/signal-analytics")) {
@@ -452,7 +463,7 @@ export function DashboardClient() {
         if (gRes.status !== 304 && gRes.ok) {
           const body = (await gRes.json()) as { tags?: SignalTagRow[]; data_warning?: string };
           setSignalTags(Array.isArray(body.tags) ? body.tags : []);
-          setSignalWarn(body.data_warning || "");
+          setSignalWarn(warningLabel(body.data_warning || ""));
         }
       }
       if (tab === "quant" && !unchanged("quant_lab", "/api/quant-lab")) {
@@ -465,7 +476,7 @@ export function DashboardClient() {
         if (qRes.status !== 304 && qRes.ok) {
           const body = (await qRes.json()) as QuantLabPayload & { data_warning?: string };
           setQuantLab(body);
-          setQuantWarn(body.data_warning || "");
+          setQuantWarn(warningLabel(body.data_warning || ""));
         }
       }
       if (tab === "control") {
@@ -482,14 +493,14 @@ export function DashboardClient() {
         if (cRes.status !== 304 && cRes.ok) {
           const body = (await cRes.json()) as { commands?: ControlCommandRow[]; data_warning?: string };
           setCommands(Array.isArray(body.commands) ? body.commands : []);
-          setControlWarn(body.data_warning || "");
+          setControlWarn(warningLabel(body.data_warning || ""));
         }
       }
       setError("");
       setEventsBootstrapped(true);
       setLastFetchMs(Date.now());
     } catch (err) {
-      setError(err instanceof Error ? err.message : "refresh failed");
+      setError(warningLabel(err instanceof Error ? err.message : "새로고침에 실패했습니다") || "새로고침에 실패했습니다");
     } finally {
       if (showSpinner) setEventsLoading(false);
     }
@@ -607,7 +618,7 @@ export function DashboardClient() {
     return () => window.clearTimeout(id);
   }, [toast]);
 
-  const botLabel = overview.bot?.active || "unknown";
+  const botLabel = botStatusLabel(overview.bot?.active);
   const mem = overview.memory || {};
   const relativeAsOf = formatRelativeAsOf(overview.as_of, nowMs);
   const asOfTitle = overview.as_of || "";
@@ -618,9 +629,9 @@ export function DashboardClient() {
   );
   const healthWarn =
     [overview.data_warning, review.data_warning, posWarn, eventsWarn, error]
-      .map((w) => String(w || "").trim())
-      .filter(Boolean)[0] || "";
-  const botOk = /active|running|on|ok/i.test(botLabel);
+    .map((w) => warningLabel(String(w || "").trim()))
+    .filter(Boolean)[0] || "";
+  const botOk = botIsOk(overview.bot?.active);
 
   const latestCum = useMemo(() => {
     const rows = analytics.daily_pnl || [];
@@ -639,7 +650,7 @@ export function DashboardClient() {
       const s = String(p.status || "").trim();
       if (s) set.add(s);
     }
-    return Array.from(set).sort();
+    return Array.from(set).sort((a, b) => positionStatusLabel(a).localeCompare(positionStatusLabel(b), "ko"));
   }, [positions]);
 
   const visiblePositions = useMemo(() => {
@@ -733,25 +744,25 @@ export function DashboardClient() {
   }
 
   function downloadPositionsCsv() {
-    const header = ["name", "pnl_pct", "stage", "status"];
+    const header = ["종목명", "손익률", "구간", "상태"];
     const lines = [header.join(",")];
     for (const row of visiblePositions) {
       const name = String(row.name || "").replaceAll('"', '""');
       const pnl = row.pnl_pct == null ? "" : Number(row.pnl_pct).toFixed(2);
-      const stage = row.stage ?? "";
-      const status = String(row.status || "").replaceAll('"', '""');
-      lines.push(`"${name}",${pnl},${stage},"${status}"`);
+      const stage = stageLabel(row.stage).replaceAll('"', '""');
+      const status = positionStatusLabel(row.status).replaceAll('"', '""');
+      lines.push(`"${name}",${pnl},"${stage}","${status}"`);
     }
     const csv = lines.join("\n");
     if (/\b\d{6}\b/.test(csv)) {
-      setCopyMsg("CSV 차단: 코드 패턴 감지");
+      setCopyMsg("표 저장 차단: 종목코드 감지");
       setTimeout(() => setCopyMsg(""), 2500);
       return;
     }
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = "positions.csv";
+    a.download = "보유종목.csv";
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -767,15 +778,15 @@ export function DashboardClient() {
   async function copyShareUrl() {
     try {
       await navigator.clipboard.writeText(window.location.href);
-      setCopyMsg("URL 복사됨");
+      setCopyMsg("주소 복사됨");
     } catch {
-      setCopyMsg("URL 복사 실패");
+      setCopyMsg("주소 복사 실패");
     }
     setTimeout(() => setCopyMsg(""), 2000);
   }
 
   async function copyFeedEvent(ev: EventRow) {
-    const text = [`[${ev.category || "-"}] ${ev.title || "(제목 없음)"}`, ev.body || ""]
+    const text = [`[${categoryLabel(ev.category)}] ${plainKorean(ev.title) || "(제목 없음)"}`, plainKorean(ev.body || "")]
       .filter(Boolean)
       .join("\n")
       .trim();
@@ -785,13 +796,13 @@ export function DashboardClient() {
       return;
     }
     if (/\b\d{6}\b/.test(text)) {
-      setCopyMsg("복사 차단: 코드 패턴 감지");
+      setCopyMsg("복사 차단: 종목코드 감지");
       setTimeout(() => setCopyMsg(""), 2500);
       return;
     }
     try {
       await navigator.clipboard.writeText(text);
-      setCopyMsg("이벤트 복사됨");
+      setCopyMsg("기록 복사됨");
     } catch {
       setCopyMsg("복사 실패");
     }
@@ -809,7 +820,7 @@ export function DashboardClient() {
   }
 
   async function copyReviewSummary() {
-    const text = (review.summary_lines || []).join("\n").trim();
+    const text = plainKorean((review.summary_lines || []).join("\n")).trim();
     if (!text) {
       setCopyMsg("복사할 요약 없음");
       return;
@@ -834,17 +845,17 @@ export function DashboardClient() {
     };
     const blob = JSON.stringify(payload, null, 2);
     if (/\b\d{6}\b/.test(blob)) {
-      setCopyMsg("다운로드 차단: 코드 패턴 감지");
+      setCopyMsg("파일 받기 차단: 종목코드 감지");
       setTimeout(() => setCopyMsg(""), 2500);
       return;
     }
     const url = URL.createObjectURL(new Blob([blob], { type: "application/json" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = `review-${review.days ?? reviewDays}d.json`;
+    a.download = `복기-${review.days ?? reviewDays}일.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setCopyMsg("JSON 다운로드");
+    setCopyMsg("기록 파일 받음");
     setTimeout(() => setCopyMsg(""), 2000);
   }
 
@@ -853,13 +864,13 @@ export function DashboardClient() {
       <div className={`dash-sticky ${stickyElevated ? "is-elevated" : ""}`}>
         <header className="dash-header">
           <div className="dash-brand">
-            <strong className="brand-mark">ai-stock</strong>
-            <span className="pill version-pill" title="대시보드 UI 버전">
+            <strong className="brand-mark">주식 대시보드</strong>
+            <span className="pill version-pill" title="대시보드 화면 버전">
               {dashboardVersionLabel()}
             </span>
             <span className="pill">{botLabel}</span>
             <span className="pill tabular hide-mobile">
-              MEM {mem.mem_available_mb ?? "-"}/{mem.mem_total_mb ?? "-"} MB
+              남은 메모리 {mem.mem_available_mb ?? "-"}/{mem.mem_total_mb ?? "-"}
             </span>
           </div>
           <div className="dash-actions">
@@ -869,12 +880,12 @@ export function DashboardClient() {
             </span>
             <span className="pill hide-mobile">
               {pollingPaused
-                ? "paused"
-                : `next ${pollSecsLeft ?? "-"}s`}
+                ? "갱신 멈춤"
+                : `다음 갱신 ${pollSecsLeft ?? "-"}초`}
             </span>
             {copyMsg ? <span className="muted hide-mobile">{copyMsg}</span> : null}
             <button className="btn" type="button" onClick={() => void copyShareUrl()}>
-              URL
+              주소 복사
             </button>
             <button
               className="btn"
@@ -939,8 +950,8 @@ export function DashboardClient() {
         )}
       </div>
 
-      {error ? <p className="warn">{error}</p> : null}
-      {overview.data_warning ? <p className="warn">{overview.data_warning}</p> : null}
+      {error ? <p className="warn">{warningLabel(error)}</p> : null}
+      {overview.data_warning ? <p className="warn">{warningLabel(overview.data_warning)}</p> : null}
 
       <div
         key={tab}
@@ -953,7 +964,7 @@ export function DashboardClient() {
         <>
           <section className="kpi-grid" style={{ marginBottom: "0.9rem" }}>
             <div className="card kpi-card kpi-primary panel-depth-2">
-              <div className="kpi-label">스탑 감시</div>
+              <div className="kpi-label">손절 감시</div>
               <div className="kpi-value tabular">{overview.active_stop_count ?? 0}</div>
             </div>
             <button
@@ -972,7 +983,7 @@ export function DashboardClient() {
               className="card kpi-card kpi-warn kpi-clickable"
               onClick={() => jumpToEvents("SELL")}
             >
-              <div className="kpi-label">가드 차단·스킵</div>
+              <div className="kpi-label">가드 차단·건너뜀</div>
               <div className="kpi-value tabular">{overview.guard_blocks_today ?? 0}</div>
             </button>
             <button
@@ -981,7 +992,7 @@ export function DashboardClient() {
               onClick={() => setBriefingOpen(true)}
             >
               <div className="kpi-label">최근 브리핑</div>
-              <div className="kpi-brief">{overview.latest_briefing || "-"}</div>
+              <div className="kpi-brief">{plainKorean(overview.latest_briefing) || "-"}</div>
             </button>
           </section>
 
@@ -1044,11 +1055,11 @@ export function DashboardClient() {
                   </div>
                 ) : events.length === 0 ? (
                   <div className="feed-empty">
-                    <p style={{ margin: "0 0 0.35rem", fontWeight: 600 }}>표시할 이벤트 없음</p>
+                    <p style={{ margin: "0 0 0.35rem", fontWeight: 600 }}>표시할 기록 없음</p>
                     <p className="muted" style={{ margin: 0 }}>
                       {category || q
                         ? "필터·검색 조건을 넓혀 보세요."
-                        : "워커에서 `python -m utils.supabase_sync push` 후 이벤트가 채워집니다."}
+                        : "매매 기록이 올라오면 여기에 보입니다."}
                     </p>
                     {(category || q) && (
                       <button
@@ -1063,7 +1074,7 @@ export function DashboardClient() {
                         필터 초기화
                       </button>
                     )}
-                    {eventsWarn ? <p className="warn">{eventsWarn}</p> : null}
+                    {eventsWarn ? <p className="warn">{warningLabel(eventsWarn)}</p> : null}
                   </div>
                 ) : (
                   events.map((ev, i) => {
@@ -1075,15 +1086,15 @@ export function DashboardClient() {
                       <div key={key} className={`feed-item feed-enter ${ev.category || ""}`}>
                         <div className="muted tabular" style={{ display: "flex", gap: "0.45rem", alignItems: "center" }}>
                           <span title={ev.ts || ""}>{formatFeedTs(ev.ts, feedTimeMode, nowMs)}</span>
-                          <span className={catBadgeClass(ev.category)}>{ev.category || "-"}</span>
+                          <span className={catBadgeClass(ev.category)}>{categoryLabel(ev.category)}</span>
                         </div>
-                        <div style={{ fontWeight: 600 }}>{ev.title || "(제목 없음)"}</div>
+                        <div style={{ fontWeight: 600 }}>{plainKorean(ev.title) || "(제목 없음)"}</div>
                         {body ? (
                           <>
                             <pre
                               className={`feed-body muted ${expanded ? "expanded" : "clamped"}`}
                             >
-                              {body}
+                              {plainKorean(body)}
                             </pre>
                             <div className="feed-item-actions">
                               {long ? (
@@ -1128,17 +1139,17 @@ export function DashboardClient() {
             </div>
 
             <div className="card">
-              <h2 className="panel-title">감시 포지션 · 손절/익절</h2>
+              <h2 className="panel-title">감시 종목 · 손절/익절</h2>
               <div className="panel-tools pos-tools">
                 <input
                   className="search-input"
                   placeholder="종목명 필터"
                   value={posNameQ}
                   onChange={(e) => setPosNameQ(e.target.value)}
-                  aria-label="포지션 종목명 필터"
+                  aria-label="감시 종목명 필터"
                 />
                 <button type="button" className="btn" onClick={downloadPositionsCsv}>
-                  CSV
+                  표 저장
                 </button>
                 <button
                   type="button"
@@ -1153,7 +1164,7 @@ export function DashboardClient() {
                     )
                   }
                 >
-                  PnL{" "}
+                  손익{" "}
                   {posSort === "pnl_asc" ? "↑손실" : posSort === "pnl_desc" ? "↓수익" : "정렬"}
                 </button>
                 <button
@@ -1178,7 +1189,7 @@ export function DashboardClient() {
                     }}
                     onClick={() => setPosStatus(st)}
                   >
-                    {st}
+                    {positionStatusLabel(st)}
                   </button>
                 ))}
               </div>
@@ -1186,7 +1197,7 @@ export function DashboardClient() {
                 <thead>
                   <tr>
                     <th>종목명</th>
-                    <th>PnL%</th>
+                    <th>손익률</th>
                     <th>구간</th>
                   </tr>
                 </thead>
@@ -1195,8 +1206,8 @@ export function DashboardClient() {
                     <tr>
                       <td colSpan={3} className="muted">
                         {positions.length === 0
-                          ? "포지션 없음"
-                          : "필터에 맞는 포지션 없음"}
+                          ? "감시 종목 없음"
+                          : "조건에 맞는 감시 종목 없음"}
                       </td>
                     </tr>
                   ) : (
@@ -1210,8 +1221,8 @@ export function DashboardClient() {
                             {pnl == null ? "-" : `${pnl.toFixed(2)}%`}
                           </td>
                           <td>
-                            <span className="stage-badge">s{p.stage ?? 0}</span>{" "}
-                            <span className="status-chip">{p.status || "-"}</span>
+                            <span className="stage-badge">{stageLabel(p.stage)}</span>{" "}
+                            <span className="status-chip">{positionStatusLabel(p.status)}</span>
                           </td>
                         </tr>
                       );
@@ -1219,7 +1230,7 @@ export function DashboardClient() {
                   )}
                 </tbody>
               </table>
-              {posWarn ? <p className="warn">{posWarn}</p> : null}
+              {posWarn ? <p className="warn">{warningLabel(posWarn)}</p> : null}
             </div>
           </section>
         </>
@@ -1256,7 +1267,7 @@ export function DashboardClient() {
                 ))}
               </div>
             </div>
-            {review.data_warning ? <p className="warn">{review.data_warning}</p> : null}
+            {review.data_warning ? <p className="warn">{warningLabel(review.data_warning)}</p> : null}
           </div>
 
           <div className="kpi-grid review-kpis">
@@ -1289,7 +1300,7 @@ export function DashboardClient() {
                 {buy.avg_chase_pct == null ? "-" : `${Number(buy.avg_chase_pct).toFixed(2)}%`}
               </div>
               <div className="muted review-sub">
-                평균 R:R {buy.avg_rr == null ? "-" : Number(buy.avg_rr).toFixed(2)}
+                평균 손익비 {buy.avg_rr == null ? "-" : Number(buy.avg_rr).toFixed(2)}
               </div>
             </div>
           </div>
@@ -1302,13 +1313,13 @@ export function DashboardClient() {
                   요약 복사
                 </button>
                 <button className="btn" type="button" onClick={downloadReviewJson}>
-                  JSON 다운로드
+                  기록 파일 받기
                 </button>
                 {copyMsg ? <span className="muted">{copyMsg}</span> : null}
               </div>
             </div>
             {(review.summary_lines || []).length > 0 ? (
-              <pre className="summary-block">{(review.summary_lines || []).join("\n")}</pre>
+              <pre className="summary-block">{plainKorean((review.summary_lines || []).join("\n"))}</pre>
             ) : (
               <p className="muted">요약 라인 없음</p>
             )}
@@ -1325,15 +1336,15 @@ export function DashboardClient() {
               />
               {(buy.cancelled ?? 0) > 0 ? (
                 <p className="muted review-sub">
-                  가드취소 상세: R:R {buy.cancelled_rr ?? 0} · 노후화 {buy.cancelled_stale ?? 0} ·
-                  VWAP {buy.cancelled_vwap ?? 0} · VI {buy.cancelled_safety ?? 0}
+                  가드취소 상세: 손익비 {buy.cancelled_rr ?? 0} · 시세 지연 {buy.cancelled_stale ?? 0} ·
+                  평균가 이탈 {buy.cancelled_vwap ?? 0} · 변동성완화 {buy.cancelled_safety ?? 0}
                 </p>
               ) : null}
               <ReviewTable
                 rows={buyRows}
                 empty={
                   (buy.records || []).length === 0
-                    ? "매수 followup 없음"
+                    ? "매수 후속기록 없음"
                     : "필터에 맞는 매수 판정 없음"
                 }
                 statusMap={BUY_STATUS}
@@ -1341,7 +1352,7 @@ export function DashboardClient() {
                   r.chase_pct == null
                     ? r.detail || ""
                     : `추격 ${Number(r.chase_pct).toFixed(2)}%${
-                        r.effective_rr != null ? ` · R:R ${Number(r.effective_rr).toFixed(2)}` : ""
+                        r.effective_rr != null ? ` · 손익비 ${Number(r.effective_rr).toFixed(2)}` : ""
                       }`
                 }
               />
@@ -1358,7 +1369,7 @@ export function DashboardClient() {
                 rows={sellRows}
                 empty={
                   (sell.records || []).length === 0
-                    ? "매도 followup 없음"
+                    ? "매도 후속기록 없음"
                     : "필터에 맞는 매도 판정 없음"
                 }
                 statusMap={SELL_STATUS}
@@ -1403,9 +1414,9 @@ export function DashboardClient() {
                 if (r.budget_blocked_krw != null && Number(r.budget_blocked_krw) > 0) {
                   bits.push(`보류금액 약 ${Number(r.budget_blocked_krw).toLocaleString("ko-KR")}원`);
                 }
-                if (r.priority) bits.push(`우선순위 ${r.priority}`);
-                if (r.reason) bits.push(`유형 ${r.reason}`);
-                if (r.detail) bits.push(String(r.detail));
+                if (r.priority) bits.push(`우선순위 ${deferPriorityLabel(r.priority)}`);
+                if (r.reason) bits.push(`유형 ${deferReasonLabel(r.reason)}`);
+                if (r.detail) bits.push(plainKorean(String(r.detail)));
                 return bits.join(" · ") || "사유 없음";
               }}
             />
@@ -1434,7 +1445,7 @@ export function DashboardClient() {
                 <div>
                   <h2 className="panel-title">분석 요약 ({analytics.days ?? analyticsDays}일)</h2>
                   <p className="muted tabular" style={{ margin: "0.25rem 0 0" }}>
-                    트립 {analytics.n_trips ?? 0} · 승률{" "}
+                    완료 매매 {analytics.n_trips ?? 0} · 승률{" "}
                     {winRatePct == null ? "-" : `${winRatePct.toFixed(1)}%`} · 누적{" "}
                     {latestCum == null ? "-" : latestCum.toLocaleString()}
                   </p>
@@ -1469,7 +1480,7 @@ export function DashboardClient() {
                 );
               })}
             </div>
-            {analytics.data_warning ? <p className="warn">{analytics.data_warning}</p> : null}
+            {analytics.data_warning ? <p className="warn">{warningLabel(analytics.data_warning)}</p> : null}
           </div>
           <div className="grid-2">
             <div className="card">
@@ -1477,7 +1488,7 @@ export function DashboardClient() {
               {(analytics.daily_pnl || []).length === 0 ? (
                 <div className="empty-state">
                   <p style={{ margin: "0 0 0.35rem", fontWeight: 600 }}>일별 손익 없음</p>
-                  <p className="muted" style={{ margin: 0 }}>워커 sync 후 분석 스냅샷이 채워집니다.</p>
+                  <p className="muted" style={{ margin: 0 }}>기록이 동기화되면 일별 손익이 채워집니다.</p>
                 </div>
               ) : (
                 <ul className="muted" style={{ margin: "0.5rem 0 0", paddingLeft: "1.1rem" }}>
@@ -1495,7 +1506,7 @@ export function DashboardClient() {
                 <div className="empty-state">
                   <p style={{ margin: "0 0 0.35rem", fontWeight: 600 }}>가드 사유 없음</p>
                   <p className="muted" style={{ margin: 0 }}>
-                    기간을 늘리거나 데이터가 sync된 뒤 다시 확인하세요.
+                    기간을 늘리거나 기록이 동기화된 뒤 다시 확인하세요.
                   </p>
                   <button
                     type="button"
@@ -1513,7 +1524,7 @@ export function DashboardClient() {
                     return (
                       <li key={g.reason}>
                         <div className="reason-bar-meta">
-                          <span>{g.reason}</span>
+                          <span>{plainKorean(g.reason)}</span>
                           <span className="tabular">{g.count}</span>
                         </div>
                         <div className="reason-bar-track">
@@ -1608,7 +1619,7 @@ export function DashboardClient() {
               <div>
                 <h2 className="panel-title">최근 브리핑</h2>
                 <p className="muted" style={{ margin: 0 }}>
-                  SCHEDULE 이벤트와 함께 확인
+                  일정 기록과 함께 확인
                 </p>
               </div>
               <button className="btn" type="button" onClick={() => setBriefingOpen(false)}>
@@ -1616,18 +1627,18 @@ export function DashboardClient() {
               </button>
             </div>
             <pre className="summary-block" style={{ marginBottom: "1rem" }}>
-              {overview.latest_briefing || "(브리핑 없음)"}
+              {plainKorean(overview.latest_briefing) || "(브리핑 없음)"}
             </pre>
-            <h3 className="panel-title">관련 SCHEDULE</h3>
+            <h3 className="panel-title">관련 일정</h3>
             {scheduleEvents.length === 0 ? (
-              <p className="muted">SCHEDULE 이벤트 없음</p>
+              <p className="muted">일정 기록 없음</p>
             ) : (
               scheduleEvents.map((ev, i) => (
                 <div key={`${ev.ts}-${i}`} className="feed-item SCHEDULE" style={{ marginBottom: "0.65rem" }}>
                   <div className="muted tabular">{(ev.ts || "").slice(0, 19)}</div>
-                  <div style={{ fontWeight: 600 }}>{ev.title || "(제목 없음)"}</div>
+                  <div style={{ fontWeight: 600 }}>{plainKorean(ev.title) || "(제목 없음)"}</div>
                   {ev.body ? (
-                    <pre className="feed-body muted clamped">{ev.body.slice(0, 400)}</pre>
+                    <pre className="feed-body muted clamped">{plainKorean(ev.body).slice(0, 400)}</pre>
                   ) : null}
                 </div>
               ))
@@ -1703,22 +1714,22 @@ function ReviewTable({
               <div className="review-card-top">
                 <strong>{r.name || "-"}</strong>
                 <span className={`status-chip ${statusTone(r.status)}`}>
-                  {r.status_label || statusLabel(statusMap, r.status)}
+                  {plainKorean(r.status_label) || statusLabel(statusMap, r.status)}
                 </span>
               </div>
               <div className="muted tabular">{(r.at || r.date || "-").slice(0, 16)}</div>
               {r.reason_detail ? (
                 <pre className="summary-block" style={{ marginTop: "0.35rem", whiteSpace: "pre-wrap" }}>
-                  {r.reason_detail}
+                  {plainKorean(r.reason_detail)}
                 </pre>
               ) : (
                 <p className="muted" style={{ margin: "0.35rem 0 0" }}>
-                  {extra(r) || "-"}
+                  {plainKorean(extra(r)) || "-"}
                 </p>
               )}
               {r.next_action ? (
                 <p className="muted" style={{ margin: "0.35rem 0 0", color: "var(--accent, #0284c7)" }}>
-                  → {r.next_action}
+                  → {plainKorean(r.next_action)}
                 </p>
               ) : null}
             </article>
@@ -1748,12 +1759,12 @@ function ReviewTable({
                 <td>{r.name || "-"}</td>
                 <td>
                   <span className={`status-chip ${statusTone(r.status)}`}>
-                    {r.status_label || statusLabel(statusMap, r.status)}
+                    {plainKorean(r.status_label) || statusLabel(statusMap, r.status)}
                   </span>
                 </td>
                 <td className="muted" style={{ whiteSpace: "pre-wrap" }}>
-                  {r.reason_detail || extra(r) || "-"}
-                  {r.next_action ? `\n→ ${r.next_action}` : ""}
+                  {plainKorean(r.reason_detail || extra(r)) || "-"}
+                  {r.next_action ? `\n→ ${plainKorean(r.next_action)}` : ""}
                 </td>
               </tr>
             ))

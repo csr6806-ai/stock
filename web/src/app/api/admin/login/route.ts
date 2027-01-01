@@ -14,7 +14,7 @@ export async function POST(request: Request) {
   }
 
   if (!verifyAdminPassword(password)) {
-    return NextResponse.json({ detail: "invalid credentials" }, { status: 401 });
+    return NextResponse.json({ detail: "비밀번호가 올바르지 않습니다" }, { status: 401 });
   }
 
   const token = issueAdminToken();

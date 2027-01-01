@@ -16,18 +16,18 @@ export type SectorTile = {
 
 const FALLBACK_KO: Record<string, string> = {
   MAP_MISSING: "매핑 없음",
-  PROXY_QQQ_SPY: "QQQ·SPY 대체",
+  PROXY_QQQ_SPY: "대표 지수 펀드 대체",
   UNMAPPED: "미매핑",
   DISABLED: "사용 안 함",
   DOMESTIC: "국내 기준",
   TICKER: "개별 종목 시세",
-  CACHE_MISS: "캐시 없음",
+  CACHE_MISS: "저장된 시세 없음",
 };
 
 function fallbackLabel(code: string | undefined): string {
   const raw = String(code || "").trim();
   if (!raw) return "";
-  return FALLBACK_KO[raw] || "기타 폴백";
+  return FALLBACK_KO[raw] || "기타 대체";
 }
 
 function heatClass(ret: number | null | undefined): string {
@@ -65,7 +65,7 @@ export function UsSectorHeatmap({
       {warning ? <p className="muted">{warning}</p> : null}
       <div className="sector-filters">
         <label>
-          GICS
+          업종 대분류
           <select value={gics} onChange={(e) => setGics(e.target.value)}>
             <option value="">전체</option>
             {majors.map((name) => (
@@ -96,7 +96,7 @@ export function UsSectorHeatmap({
               className={heatClass(ret == null ? null : Number(ret))}
               onClick={() => setSelected(row)}
             >
-              <strong>{row.sub_sector || row.sector_code}</strong>
+              <strong>{row.sub_sector || "이름 없는 섹터"}</strong>
               <span>{label}</span>
               <span className="muted">
                 {row.corr_strength || "-"}
@@ -110,12 +110,12 @@ export function UsSectorHeatmap({
       {selected ? (
         <div className="sector-detail">
           <h3>
-            {selected.sub_sector} ({selected.sector_code})
+            {selected.sub_sector || "섹터"}
           </h3>
-          <p>GICS {selected.gics_major || "-"} · 연관성 {selected.corr_strength || "-"}</p>
-          <p>미국 ETF {(selected.us_etfs || []).join(", ") || "-"}</p>
+          <p>업종 대분류 {selected.gics_major || "-"} · 연관성 {selected.corr_strength || "-"}</p>
+          <p>미국 상장지수펀드 {(selected.us_etfs || []).join(", ") || "-"}</p>
           <p>한국 종목 {(selected.kr_codes || []).join(", ") || "-"}</p>
-          {fallbackLabel(selected.fallback_used) ? <p>폴백 {fallbackLabel(selected.fallback_used)}</p> : null}
+          {fallbackLabel(selected.fallback_used) ? <p>대체 시세 {fallbackLabel(selected.fallback_used)}</p> : null}
         </div>
       ) : null}
     </section>

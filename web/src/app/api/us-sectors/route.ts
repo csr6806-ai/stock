@@ -7,7 +7,7 @@ const COLUMNS = "key, payload, data_warning, as_of, updated_at";
 
 export async function GET(request: Request) {
   if (!(await isAdminAuthenticated())) {
-    return NextResponse.json({ detail: "unauthorized" }, { status: 401 });
+    return NextResponse.json({ detail: "로그인이 필요합니다" }, { status: 401 });
   }
   const updatedAt = await fetchSnapshotUpdatedAt("us_sectors");
   const headers = new Headers({ "Cache-Control": "private, no-cache" });
@@ -18,7 +18,7 @@ export async function GET(request: Request) {
   const sb = getSupabaseAdmin();
   if (!sb) {
     return NextResponse.json(
-      { sectors: [], data_warning: "SUPABASE_SERVICE_ROLE_KEY 미설정" },
+      { sectors: [], data_warning: "저장소 연결 키가 없습니다" },
       { headers },
     );
   }
@@ -29,7 +29,7 @@ export async function GET(request: Request) {
     .maybeSingle();
   if (error || !data) {
     return NextResponse.json(
-      { sectors: [], data_warning: "supabase:us_sectors 스냅샷 없음" },
+      { sectors: [], data_warning: "미국 섹터 기록이 아직 없습니다" },
       { headers },
     );
   }

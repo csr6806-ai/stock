@@ -15,8 +15,8 @@ const sans = Manrope({
 });
 
 export const metadata: Metadata = {
-  title: "ai-stock 대시보드",
-  description: "Supabase + Vercel 주식 대시보드",
+  title: "주식 대시보드",
+  description: "실시간 매매 모니터와 복기 화면",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
