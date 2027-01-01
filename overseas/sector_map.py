@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import math
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -16,6 +18,9 @@ _ROOT = Path(__file__).resolve().parent.parent
 _CORR_RANK = {"상": 3, "중": 2, "하": 1}
 _PROXY_TICKERS = (("ND", "QQQ"), ("NY", "SPY"))
 _MAPPING_CACHE: dict[str, tuple[tuple[int, int], dict[str, "SectorMatch"], dict[str, list["SectorMatch"]]]] = {}
+_WORKBOOK_CACHE: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+_KST = timezone(timedelta(hours=9))
+_SOURCE_FILE = "config/data/us_kr_sector_mapping.xlsx"
 
 QuoteFn = Callable[[str, str, str], Any]
 DailyFn = Callable[..., Any]
@@ -670,61 +675,440 @@ def format_us_sector_report(
     return "\n".join(lines)
 
 
+def _finite_number(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def _split_keep(raw: Any, *, upper: bool = False) -> list[str]:
+    text = str(raw or "").replace("·", ",")
+    out: list[str] = []
+    for part in text.split(","):
+        item = part.strip()
+        if upper:
+            item = item.upper()
+        if item and item not in out:
+            out.append(item)
+    return out
+
+
+def _enabled_flag(raw: Any) -> bool:
+    return str(raw or "").strip().upper() in {"Y", "TRUE", "1"}
+
+
+def _kr_pairs(names: list[str], codes: list[str]) -> list[dict[str, str]]:
+    size = max(len(names), len(codes))
+    pairs: list[dict[str, str]] = []
+    for idx in range(size):
+        pairs.append(
+            {
+                "name": names[idx] if idx < len(names) else "",
+                "code": codes[idx] if idx < len(codes) else "",
+            }
+        )
+    return pairs
+
+
+def _sheet_rows(wb: Any, name: str) -> list[tuple[Any, ...]]:
+    if name not in wb.sheetnames:
+        return []
+    return [tuple(row) for row in wb[name].iter_rows(values_only=True)]
+
+
+def _cell(row: tuple[Any, ...] | list[Any], idx: int) -> Any:
+    if idx < 0 or idx >= len(row):
+        return None
+    return row[idx]
+
+
+def _header_map(row: tuple[Any, ...] | list[Any]) -> dict[str, int]:
+    found: dict[str, int] = {}
+    for idx, cell in enumerate(row):
+        name = str(cell or "").strip()
+        if name and name not in found:
+            found[name] = idx
+    return found
+
+
+def _read_json_dict(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _find_setting(data: Any, key: str) -> Any:
+    if isinstance(data, dict):
+        if key in data:
+            return data.get(key)
+        for value in data.values():
+            found = _find_setting(value, key)
+            if found is not None:
+                return found
+    return None
+
+
+def _runtime_setting(key: str) -> float | None:
+    for name in ("settings.json", "settings-default.json"):
+        found = _find_setting(_read_json_dict(_ROOT / "config" / "data" / name), key)
+        number = _finite_number(found)
+        if number is not None:
+            return number
+    return None
+
+
+def _parse_mapping_rows(rows: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
+    header_idx = None
+    headers: dict[str, int] = {}
+    for idx, row in enumerate(rows):
+        values = [str(cell or "").strip() for cell in row]
+        if "섹터코드" in values and "한국 종목코드" in values:
+            header_idx = idx
+            headers = _header_map(row)
+            break
+    if header_idx is None:
+        return []
+    parsed: list[dict[str, Any]] = []
+    for row in rows[header_idx + 1 :]:
+        sector_code = str(_cell(row, headers.get("섹터코드", -1)) or "").strip()
+        if not sector_code:
+            continue
+        names = _split_keep(_cell(row, headers.get("한국 매칭 대표주", -1)))
+        codes = _kr_codes(_cell(row, headers.get("한국 종목코드", -1)))
+        parsed.append(
+            {
+                "sector_code": sector_code,
+                "gics_major": str(_cell(row, headers.get("GICS 대분류", -1)) or "").strip(),
+                "sub_sector": str(_cell(row, headers.get("세분화 섹터", -1)) or "").strip(),
+                "us_etfs": _split_csv(_cell(row, headers.get("미국 대표 ETF", -1))),
+                "us_tickers": _split_csv(_cell(row, headers.get("미국 대표 종목(티커)", -1))),
+                "kr_names": names,
+                "kr_codes": codes,
+                "kr_pairs": _kr_pairs(names, codes),
+                "kr_etfs": _split_keep(_cell(row, headers.get("한국 매칭 ETF", -1))),
+                "corr_strength": str(_cell(row, headers.get("연관성", -1)) or "").strip(),
+                "enabled": _enabled_flag(_cell(row, headers.get("연동 사용", -1))),
+                "memo": str(_cell(row, headers.get("선정 근거 / 메모", -1)) or "").strip(),
+            }
+        )
+    return parsed
+
+
+def _summary_from_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    breakdown: dict[str, dict[str, Any]] = {}
+    enabled = 0
+    high = 0
+    for row in rows:
+        major = str(row.get("gics_major") or "").strip() or "기타"
+        item = breakdown.setdefault(major, {"gics_major": major, "count": 0, "high_corr_count": 0, "enabled_count": 0})
+        item["count"] += 1
+        if row.get("enabled"):
+            enabled += 1
+            item["enabled_count"] += 1
+        if str(row.get("corr_strength") or "") == "상":
+            high += 1
+            item["high_corr_count"] += 1
+    morning = _runtime_setting("us_sector_weight_morning")
+    nextday = _runtime_setting("us_sector_weight_pick")
+    majors = [name for name in breakdown if name != "기타"]
+    return {
+        "total_sectors": len(rows),
+        "enabled_sectors": enabled,
+        "high_corr_sectors": high,
+        "gics_count": len(majors) if majors else len(breakdown),
+        "morning_us_weight": morning,
+        "nextday_us_weight": nextday,
+        "gics_breakdown": list(breakdown.values()),
+    }
+
+
+def _parse_summary_sheet(rows: list[tuple[Any, ...]], mapping_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    computed = _summary_from_rows(mapping_rows)
+    if not rows:
+        return computed
+    labels: dict[str, Any] = {}
+    for idx, row in enumerate(rows):
+        values = list(row)
+        for col, cell in enumerate(values):
+            label = str(cell or "").strip()
+            if label and col + 2 < len(values) and rows[idx + 1 : idx + 2]:
+                nxt = rows[idx + 1][col] if col < len(rows[idx + 1]) else None
+                if label in {
+                    "전체 세분화 섹터 수",
+                    "연관성 [상] 핵심 섹터",
+                    "오전 추천 US 가중치(기본)",
+                    "익일 추천 US 가중치(기본)",
+                }:
+                    labels[label] = nxt
+    breakdown: list[dict[str, Any]] = []
+    header_idx = None
+    for idx, row in enumerate(rows):
+        values = [str(cell or "").strip() for cell in row]
+        if "GICS 대분류" in values and "세분화 수" in values:
+            header_idx = idx
+            break
+    if header_idx is not None:
+        enabled_by_gics = {str(item.get("gics_major") or ""): int(item.get("enabled_count") or 0) for item in computed["gics_breakdown"]}
+        for row in rows[header_idx + 1 :]:
+            major = str(_cell(row, 0) or "").strip()
+            if not major or major == "합계":
+                if major == "합계":
+                    break
+                continue
+            count = _finite_number(_cell(row, 1))
+            high = _finite_number(_cell(row, 2))
+            breakdown.append(
+                {
+                    "gics_major": major,
+                    "count": int(count) if count is not None else 0,
+                    "high_corr_count": int(high) if high is not None else 0,
+                    "enabled_count": enabled_by_gics.get(major, 0),
+                }
+            )
+    total = _finite_number(labels.get("전체 세분화 섹터 수"))
+    high_corr = _finite_number(labels.get("연관성 [상] 핵심 섹터"))
+    morning = computed["morning_us_weight"]
+    if morning is None:
+        morning = _finite_number(labels.get("오전 추천 US 가중치(기본)"))
+    nextday = computed["nextday_us_weight"]
+    if nextday is None:
+        nextday = _finite_number(labels.get("익일 추천 US 가중치(기본)"))
+    return {
+        "total_sectors": int(total) if total is not None else computed["total_sectors"],
+        "enabled_sectors": computed["enabled_sectors"],
+        "high_corr_sectors": int(high_corr) if high_corr is not None else computed["high_corr_sectors"],
+        "gics_count": len(breakdown) if breakdown else computed["gics_count"],
+        "morning_us_weight": morning,
+        "nextday_us_weight": nextday,
+        "gics_breakdown": breakdown or computed["gics_breakdown"],
+    }
+
+
+def _parse_config_weights(rows: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
+    parsed: list[dict[str, Any]] = []
+    section = ""
+    headers: list[str] = []
+    for row in rows:
+        values = [str(cell or "").strip() for cell in row]
+        nonempty = [value for value in values if value]
+        if not nonempty:
+            headers = []
+            continue
+        if len(nonempty) == 1 and nonempty[0].startswith("["):
+            section = nonempty[0]
+            headers = []
+            continue
+        if not headers and any(value in {"추천 모드", "장세 구분", "연관성 등급"} for value in values):
+            headers = values
+            continue
+        if not headers:
+            continue
+        item = {headers[idx]: values[idx] if idx < len(values) else "" for idx in range(len(headers)) if headers[idx]}
+        setting_key = ""
+        for key, value in item.items():
+            if "설정 키" in key:
+                setting_key = value
+                break
+        excel_value = _finite_number(item.get("US 섹터 가중치"))
+        runtime_value = _runtime_setting(setting_key) if setting_key else None
+        meets = item.get("50%↑ 충족")
+        parsed.append(
+            {
+                "section": section,
+                "label": nonempty[0],
+                "setting_key": setting_key,
+                "excel_value": excel_value,
+                "runtime_value": runtime_value,
+                "meets_half": True if meets == "OK" else (False if meets else None),
+                "values": item,
+            }
+        )
+    return parsed
+
+
+def _parse_how_to_use(rows: list[tuple[Any, ...]]) -> list[dict[str, str]]:
+    header_idx = None
+    headers: dict[str, int] = {}
+    for idx, row in enumerate(rows):
+        values = [str(cell or "").strip() for cell in row]
+        if "단계" in values and "상세 내용" in values:
+            header_idx = idx
+            headers = _header_map(row)
+            break
+    if header_idx is None:
+        return []
+    parsed: list[dict[str, str]] = []
+    for row in rows[header_idx + 1 :]:
+        step = str(_cell(row, headers.get("단계", -1)) or "").strip()
+        detail = str(_cell(row, headers.get("상세 내용", -1)) or "").strip()
+        if not step and not detail:
+            continue
+        parsed.append(
+            {
+                "step": step,
+                "category": str(_cell(row, headers.get("구분", -1)) or "").strip(),
+                "detail": detail,
+                "note": str(_cell(row, headers.get("비고", -1)) or "").strip(),
+            }
+        )
+    return parsed
+
+
+def load_sector_workbook_meta(path: str | Path | None = None) -> dict[str, Any]:
+    """엑셀 4개 시트를 읽는다. 파일이 없거나 시트가 빠져도 예외를 내지 않는다."""
+    import openpyxl
+
+    target = Path(path) if path else _ROOT / _SOURCE_FILE
+    if not target.is_absolute():
+        target = _ROOT / target
+    empty = {
+        "mapping_rows": [],
+        "summary": _summary_from_rows([]),
+        "config_weights": [],
+        "how_to_use": [],
+        "mapping_loaded": False,
+        "source_file": _SOURCE_FILE,
+    }
+    try:
+        st = target.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return copy.deepcopy(empty)
+    cached = _WORKBOOK_CACHE.get(str(target))
+    if cached is not None and cached[0] == stamp:
+        return copy.deepcopy(cached[1])
+    try:
+        wb = openpyxl.load_workbook(target, read_only=True, data_only=True)
+    except Exception:
+        return copy.deepcopy(empty)
+    try:
+        mapping_rows = _parse_mapping_rows(_sheet_rows(wb, "US_KR_Sector_Mapping"))
+        payload = {
+            "mapping_rows": mapping_rows,
+            "summary": _parse_summary_sheet(_sheet_rows(wb, "Summary"), mapping_rows),
+            "config_weights": _parse_config_weights(_sheet_rows(wb, "Config_Weights")),
+            "how_to_use": _parse_how_to_use(_sheet_rows(wb, "How_To_Use")),
+            "mapping_loaded": bool(mapping_rows),
+            "source_file": _SOURCE_FILE,
+        }
+    finally:
+        wb.close()
+    _WORKBOOK_CACHE[str(target)] = (stamp, payload)
+    return copy.deepcopy(payload)
+
+
+def _cached_return(ticker_cache: dict, symbol: str) -> float | None:
+    cached = ticker_cache.get(symbol) if isinstance(ticker_cache.get(symbol), dict) else {}
+    if cached.get("return_pct") is None:
+        return None
+    return _finite_number(cached.get("return_pct"))
+
+
+def _sector_quote(us_etfs: list[str], us_tickers: list[str], ticker_cache: dict) -> tuple[float | None, str]:
+    symbols = list(us_etfs) or list(us_tickers)
+    values: list[float] = []
+    fallback = ""
+    for symbol in symbols:
+        ret = _cached_return(ticker_cache, symbol)
+        if ret is None:
+            continue
+        values.append(ret)
+    if not values and us_etfs and us_tickers:
+        fallback = "TICKER"
+        for symbol in us_tickers:
+            ret = _cached_return(ticker_cache, symbol)
+            if ret is None:
+                continue
+            values.append(ret)
+    avg = (sum(values) / len(values)) if values else None
+    ret = _finite_number(avg)
+    if ret is None:
+        fallback = fallback or "CACHE_MISS"
+    return ret, fallback
+
+
 def heatmap_snapshot(*, map_path: str | None = None, cache_path: str | None = None) -> dict:
     """캐시에 있는 미국 섹터 등락만 모아 대시보드용 가벼운 행을 만든다. 시세 API는 호출하지 않는다."""
     cfg = {
         "us_sector_map_path": map_path or "config/data/us_kr_sector_mapping.xlsx",
         "us_sector_cache_path": cache_path or "config/data/us_sector_cache.json",
     }
-    by_sector, _by_kr = load_sector_mapping(cfg["us_sector_map_path"])
+    meta = load_sector_workbook_meta(cfg["us_sector_map_path"])
+    try:
+        by_sector, _by_kr = load_sector_mapping(cfg["us_sector_map_path"])
+    except Exception:
+        by_sector = {}
     cache = _load_cache(_cache_path(cfg))
     ticker_cache = cache.get("tickers") if isinstance(cache.get("tickers"), dict) else {}
     now = time.time()
-    rows: list[dict] = []
-    for match in by_sector.values():
-        symbols = list(match.us_etfs) or list(match.us_tickers)
-        values: list[float] = []
-        fallback = ""
-        for symbol in symbols:
-            cached = ticker_cache.get(symbol) if isinstance(ticker_cache.get(symbol), dict) else {}
-            if cached.get("return_pct") is None:
-                continue
-            try:
-                values.append(float(cached["return_pct"]))
-            except (TypeError, ValueError):
-                continue
-        if not values and match.us_etfs and match.us_tickers:
-            fallback = "TICKER"
-            for symbol in match.us_tickers:
-                cached = ticker_cache.get(symbol) if isinstance(ticker_cache.get(symbol), dict) else {}
-                if cached.get("return_pct") is None:
-                    continue
-                try:
-                    values.append(float(cached["return_pct"]))
-                except (TypeError, ValueError):
-                    continue
-        ret = (sum(values) / len(values)) if values else None
-        if ret is None:
-            fallback = fallback or "CACHE_MISS"
-        raw = raw_sector_score(ret, 10.0) if ret is not None else 50.0
-        rows.append(
+    mapping_rows = list(meta.get("mapping_rows") or [])
+    if not mapping_rows:
+        mapping_rows = [
             {
                 "sector_code": match.sector_code,
                 "gics_major": match.gics_major,
                 "sub_sector": match.sub_sector,
-                "us_return_pct": None if ret is None else round(float(ret), 4),
-                "effective_us_score": round(effective_us_score(raw, match.corr_strength), 2),
-                "corr_strength": match.corr_strength,
-                "kr_codes": list(match.kr_codes),
                 "us_etfs": list(match.us_etfs),
+                "us_tickers": list(match.us_tickers),
+                "kr_names": [],
+                "kr_codes": list(match.kr_codes),
+                "kr_pairs": _kr_pairs([], list(match.kr_codes)),
+                "kr_etfs": [],
+                "corr_strength": match.corr_strength,
+                "enabled": True,
+                "memo": "",
+            }
+            for match in by_sector.values()
+        ]
+    rows: list[dict] = []
+    row_updated = datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
+    for base in mapping_rows:
+        us_etfs = list(base.get("us_etfs") or [])
+        us_tickers = list(base.get("us_tickers") or [])
+        ret, fallback = _sector_quote(us_etfs, us_tickers, ticker_cache)
+        raw = raw_sector_score(ret, 10.0) if ret is not None else 50.0
+        score = _finite_number(effective_us_score(raw, str(base.get("corr_strength") or "")))
+        kr_names = list(base.get("kr_names") or [])
+        kr_codes = list(base.get("kr_codes") or [])
+        rows.append(
+            {
+                "sector_code": base.get("sector_code"),
+                "gics_major": base.get("gics_major"),
+                "sub_sector": base.get("sub_sector"),
+                "us_return_pct": None if ret is None else round(float(ret), 4),
+                "effective_us_score": None if score is None else round(float(score), 2),
+                "corr_strength": base.get("corr_strength"),
+                "kr_codes": kr_codes,
+                "us_etfs": us_etfs,
+                "us_tickers": us_tickers,
+                "kr_names": kr_names,
+                "kr_pairs": list(base.get("kr_pairs") or _kr_pairs(kr_names, kr_codes)),
+                "kr_etfs": list(base.get("kr_etfs") or []),
+                "enabled": bool(base.get("enabled")),
+                "memo": str(base.get("memo") or ""),
                 "fallback_used": fallback,
-                "updated_at": datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S"),
+                "updated_at": row_updated,
             }
         )
     rows.sort(key=lambda item: str(item.get("sector_code") or ""))
+    summary = meta.get("summary") if isinstance(meta.get("summary"), dict) else _summary_from_rows(mapping_rows)
     return {
         "as_of": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "count": len(rows),
         "sectors": rows,
         "data_warning": "" if rows else "미국 섹터 매핑 없음",
+        "summary": copy.deepcopy(summary),
+        "config_weights": copy.deepcopy(meta.get("config_weights") or []),
+        "how_to_use": copy.deepcopy(meta.get("how_to_use") or []),
+        "source_file": meta.get("source_file") or _SOURCE_FILE,
+        "mapping_loaded": bool(meta.get("mapping_loaded")),
+        "updated_at": datetime.now(_KST).isoformat(timespec="seconds"),
     }

@@ -18,7 +18,14 @@ export async function GET(request: Request) {
   const sb = getSupabaseAdmin();
   if (!sb) {
     return NextResponse.json(
-      { sectors: [], data_warning: "저장소 연결 키가 없습니다" },
+      {
+        sectors: [],
+        summary: null,
+        config_weights: [],
+        how_to_use: [],
+        mapping_loaded: false,
+        data_warning: "저장소 연결 키가 없습니다",
+      },
       { headers },
     );
   }
@@ -29,7 +36,14 @@ export async function GET(request: Request) {
     .maybeSingle();
   if (error || !data) {
     return NextResponse.json(
-      { sectors: [], data_warning: "미국 섹터 기록이 아직 없습니다" },
+      {
+        sectors: [],
+        summary: null,
+        config_weights: [],
+        how_to_use: [],
+        mapping_loaded: false,
+        data_warning: "미국 섹터 기록이 아직 없습니다",
+      },
       { headers },
     );
   }
