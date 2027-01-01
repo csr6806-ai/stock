@@ -299,6 +299,7 @@ export function DashboardClient() {
   const [showScrollTop, setShowScrollTop] = useState(false);
   const seenEventKeyRef = useRef<string>("");
   const etagRef = useRef<Record<string, string>>({});
+  const bottomTabsRef = useRef<HTMLDivElement | null>(null);
 
   const refresh = useCallback(async () => {
     const showSpinner = !eventsBootstrapped;
@@ -529,6 +530,34 @@ export function DashboardClient() {
 
   const pollingPausedRef = useRef(pollingPaused);
   pollingPausedRef.current = pollingPaused;
+
+  useEffect(() => {
+    const nav = bottomTabsRef.current;
+    if (!nav) return;
+    const pin = () => {
+      const mobile = window.matchMedia("(max-width: 720px)").matches;
+      const vv = window.visualViewport;
+      if (!mobile || !vv) {
+        nav.style.left = "";
+        nav.style.width = "";
+        nav.style.bottom = "";
+        return;
+      }
+      const bottomGap = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      nav.style.left = `${vv.offsetLeft}px`;
+      nav.style.width = `${vv.width}px`;
+      nav.style.bottom = `${bottomGap}px`;
+    };
+    pin();
+    window.visualViewport?.addEventListener("resize", pin);
+    window.visualViewport?.addEventListener("scroll", pin);
+    window.addEventListener("resize", pin);
+    return () => {
+      window.visualViewport?.removeEventListener("resize", pin);
+      window.visualViewport?.removeEventListener("scroll", pin);
+      window.removeEventListener("resize", pin);
+    };
+  }, []);
 
   useEffect(() => {
     const onVisibility = () => {
@@ -1210,6 +1239,7 @@ export function DashboardClient() {
                   </button>
                 ))}
               </div>
+              <div className="table-scroll">
               <table className="table-dense table-hairlines">
                 <thead>
                   <tr>
@@ -1247,6 +1277,7 @@ export function DashboardClient() {
                   )}
                 </tbody>
               </table>
+              </div>
               {posWarn ? <p className="warn">{warningLabel(posWarn)}</p> : null}
             </div>
           </section>
@@ -1568,6 +1599,7 @@ export function DashboardClient() {
       </div>
 
       <div
+        ref={bottomTabsRef}
         className="bottom-tabs"
         role="tablist"
         aria-label="대시보드 섹션 모바일"
