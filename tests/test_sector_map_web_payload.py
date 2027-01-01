@@ -129,6 +129,8 @@ class SectorMapWebPayloadTest(unittest.TestCase):
         self.assertTrue(snap["updated_at"])
         row = next(item for item in snap["sectors"] if item["sector_code"] == "IT_AI_GPU")
         self.assertIn("NVDA", row["us_tickers"])
+        self.assertEqual(row["us_names"][row["us_tickers"].index("NVDA")], "엔비디아")
+        self.assertEqual(row["us_etf_names"][row["us_etfs"].index("SMH")], "반에크 반도체 ETF")
         self.assertIn("SK하이닉스", row["kr_names"])
         self.assertTrue(row["kr_etfs"])
         self.assertTrue(row["enabled"])
@@ -148,6 +150,13 @@ class SectorMapWebPayloadTest(unittest.TestCase):
         self.assertTrue(morning["meets_half"])
         self.assertGreaterEqual(len(snap["how_to_use"]), 5)
         self.assertEqual(snap["how_to_use"][0]["step"], "1단계")
+        unnamed = [
+            ticker
+            for item in snap["sectors"]
+            for ticker, name in zip(item["us_tickers"], item["us_names"])
+            if not name
+        ]
+        self.assertEqual(sorted(set(unnamed)), ["ABB", "CTLT(참고)"])
 
         platform = next(item for item in snap["sectors"] if item["sector_code"] == "COMM_PLATFORM")
         self.assertEqual(len(platform["kr_pairs"]), max(len(platform["kr_names"]), len(platform["kr_codes"])))
@@ -160,6 +169,7 @@ class SectorMapWebPayloadTest(unittest.TestCase):
             snap = heatmap_snapshot(map_path=str(path), cache_path=str(Path(tmp) / "missing-cache.json"))
             json.dumps(snap, allow_nan=False)
             self.assertEqual(len(snap["sectors"]), 1)
+            self.assertEqual(snap["sectors"][0]["us_names"], ["엔비디아", "AMD(어드밴스드 마이크로 디바이시스)"])
             self.assertEqual(snap["summary"]["total_sectors"], 1)
             self.assertEqual(snap["summary"]["enabled_sectors"], 1)
             self.assertEqual(snap["config_weights"], [])
