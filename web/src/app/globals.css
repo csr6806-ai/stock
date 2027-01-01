@@ -31,6 +31,8 @@ body {
   margin: 0;
   padding: 0;
   min-height: 100%;
+  max-width: 100%;
+  overflow-x: clip;
   background:
     radial-gradient(900px 480px at 8% -8%, #13414a 0%, transparent 55%),
     radial-gradient(700px 420px at 92% 8%, #0f2f38 0%, transparent 50%),
@@ -56,9 +58,10 @@ a {
 }
 
 .shell {
-  max-width: 1120px;
+  max-width: min(1120px, 100%);
   margin: 0 auto;
   padding: 1rem 1rem 2.5rem;
+  min-width: 0;
 }
 
 .sector-filters select {
@@ -105,6 +108,8 @@ a {
 .sector-flat { background: var(--panel-2); }
 .sector-detail,
 .signal-block {
+  max-width: 100%;
+  overflow-x: auto;
   margin-top: 12px;
 }
 .sector-subviews {
@@ -353,6 +358,13 @@ input {
 .grid-2 {
   display: grid;
   gap: 0.9rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 @media (min-width: 960px) {
@@ -377,6 +389,8 @@ input {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
+  max-width: 100%;
   padding-top: 0.55rem;
 }
 
@@ -527,6 +541,8 @@ th {
 .tab-panel {
   outline: none;
   animation: tab-fade 180ms ease-out;
+  min-width: 0;
+  max-width: 100%;
 }
 
 @keyframes tab-fade {
@@ -715,6 +731,7 @@ button.kpi-card.kpi-sell::before {
 
 .feed-body {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   margin: 0.2rem 0 0;
   font-family: ui-monospace, Menlo, monospace;
   font-size: 12px;
@@ -938,6 +955,10 @@ button.kpi-card.kpi-sell::before {
   font-size: 0.75rem;
 }
 
+.bottom-tabs {
+  display: none;
+}
+
 @media (max-width: 720px) {
   .shell {
     padding: 0.65rem 0.75rem 5.5rem;
@@ -968,6 +989,9 @@ button.kpi-card.kpi-sell::before {
     z-index: 50;
     display: flex;
     gap: 0.25rem;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
     overflow-x: auto;
     padding: 0.45rem 0.55rem calc(0.45rem + env(safe-area-inset-bottom));
     background: color-mix(in srgb, var(--panel) 94%, black);
