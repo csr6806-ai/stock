@@ -34,7 +34,7 @@ import {
   type FeedDensity,
   type FeedTimeMode,
 } from "@/lib/dash-prefs";
-import { UsSectorHeatmap, type SectorTile } from "@/components/us-sector-heatmap";
+import { UsSectorHeatmap, type SectorTile, type SectorWorkbook } from "@/components/us-sector-heatmap";
 import { SignalAnalyticsPanel, type SignalTagRow } from "@/components/signal-analytics-panel";
 import { ControlTowerPanel, type ControlCommandRow } from "@/components/control-tower-panel";
 import { QuantLabPanel, type QuantLabPayload } from "@/components/quant-lab-panel";
@@ -269,6 +269,7 @@ export function DashboardClient() {
   const [analytics, setAnalytics] = useState<Analytics>({});
   const [sectors, setSectors] = useState<SectorTile[]>([]);
   const [sectorWarn, setSectorWarn] = useState("");
+  const [sectorBook, setSectorBook] = useState<SectorWorkbook>({});
   const [signalTags, setSignalTags] = useState<SignalTagRow[]>([]);
   const [signalWarn, setSignalWarn] = useState("");
   const [commands, setCommands] = useState<ControlCommandRow[]>([]);
@@ -338,9 +339,17 @@ export function DashboardClient() {
           const sTag = sRes.headers.get("ETag");
           if (sTag) etagRef.current["/api/us-sectors"] = sTag;
           if (sRes.status !== 304 && sRes.ok) {
-            const body = (await sRes.json()) as { sectors?: SectorTile[]; data_warning?: string };
+            const body = (await sRes.json()) as SectorWorkbook & { sectors?: SectorTile[]; data_warning?: string };
             setSectors(Array.isArray(body.sectors) ? body.sectors : []);
             setSectorWarn(warningLabel(body.data_warning || ""));
+            setSectorBook({
+              summary: body.summary,
+              config_weights: body.config_weights,
+              how_to_use: body.how_to_use,
+              source_file: body.source_file,
+              mapping_loaded: body.mapping_loaded,
+              updated_at: body.updated_at,
+            });
           }
         } else if (tab === "signals" && !etagRef.current["/api/signal-analytics"]) {
           const gRes = await pullExtra("/api/signal-analytics");
@@ -448,9 +457,17 @@ export function DashboardClient() {
         }
         remember("/api/us-sectors", sRes);
         if (sRes.status !== 304 && sRes.ok) {
-          const body = (await sRes.json()) as { sectors?: SectorTile[]; data_warning?: string };
+          const body = (await sRes.json()) as SectorWorkbook & { sectors?: SectorTile[]; data_warning?: string };
           setSectors(Array.isArray(body.sectors) ? body.sectors : []);
           setSectorWarn(warningLabel(body.data_warning || ""));
+          setSectorBook({
+            summary: body.summary,
+            config_weights: body.config_weights,
+            how_to_use: body.how_to_use,
+            source_file: body.source_file,
+            mapping_loaded: body.mapping_loaded,
+            updated_at: body.updated_at,
+          });
         }
       }
       if (tab === "signals" && !unchanged("signal_tags", "/api/signal-analytics")) {
@@ -1540,7 +1557,7 @@ export function DashboardClient() {
         </section>
       ) : null}
 
-      {tab === "sectors" ? <UsSectorHeatmap sectors={sectors} warning={sectorWarn} /> : null}
+      {tab === "sectors" ? <UsSectorHeatmap sectors={sectors} warning={sectorWarn} workbook={sectorBook} /> : null}
       {tab === "signals" ? <SignalAnalyticsPanel tags={signalTags} warning={signalWarn} /> : null}
       {tab === "quant" ? (
         <QuantLabPanel data={quantLab} warning={quantWarn} onSent={() => void refresh()} />
