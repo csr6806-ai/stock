@@ -80,7 +80,7 @@ const FALLBACK_KO: Record<string, string> = {
   DISABLED: "사용 안 함",
   DOMESTIC: "국내 기준",
   TICKER: "개별 종목 시세",
-  CACHE_MISS: "저장된 시세 없음",
+  CACHE_MISS: "미국 시세 자료 없음",
 };
 
 const SUBVIEWS: Array<{ id: SubView; label: string }> = [
@@ -113,7 +113,7 @@ function finiteNumber(value: number | null | undefined): number | null {
 
 function formatPct(value: number | null | undefined): string {
   const number = finiteNumber(value ?? null);
-  if (number == null) return "없음";
+  if (number == null) return "자료 없음";
   return `${number >= 0 ? "+" : ""}${number.toFixed(2)}%`;
 }
 
@@ -121,6 +121,25 @@ function formatScore(value: number | null | undefined): string {
   const number = finiteNumber(value ?? null);
   if (number == null) return "-";
   return number.toFixed(1);
+}
+
+function returnMissing(value: number | null | undefined): boolean {
+  return finiteNumber(value ?? null) == null;
+}
+
+function formatScoreCell(row: SectorTile): string {
+  const score = formatScore(row.effective_us_score);
+  if (returnMissing(row.us_return_pct) && score !== "-") return `${score} (중간값)`;
+  return score;
+}
+
+function formatReturnScoreLine(row: SectorTile): string {
+  if (returnMissing(row.us_return_pct)) {
+    const score = formatScore(row.effective_us_score);
+    if (score === "-") return "미국 등락률 자료 없음";
+    return `미국 등락률 자료 없음 · 중간 점수 ${score}`;
+  }
+  return `미국 등락률 ${formatPct(row.us_return_pct)} · 점수 ${formatScore(row.effective_us_score)}`;
 }
 
 function formatWeight(value: number | null | undefined): string {
@@ -371,6 +390,7 @@ export function UsSectorHeatmap({
               </select>
             </label>
           </div>
+          <p className="muted">등락률 자료가 없으면 칸에 자료 없음으로 표시하고, 점수는 중간값 50.0을 씁니다. 점수는 50이 중간입니다.</p>
           <div className="sector-grid">
             {heatmapRows.map((row) => {
               const ret = finiteNumber(row.us_return_pct);
@@ -382,7 +402,7 @@ export function UsSectorHeatmap({
                   onClick={() => setSelected(row)}
                 >
                   <strong>{row.sub_sector || "이름 없는 섹터"}</strong>
-                  <span>{formatPct(ret)}</span>
+                  <span>{ret == null ? "등락률 자료 없음" : formatPct(ret)}</span>
                   <span className="muted">
                     {row.corr_strength || "-"}
                     {fallbackLabel(row.fallback_used) ? ` · ${fallbackLabel(row.fallback_used)}` : ""}
@@ -403,15 +423,17 @@ export function UsSectorHeatmap({
                 {enabledLabel(selected.enabled)}
               </p>
               <p>
-                미국 등락률 {formatPct(selected.us_return_pct)} · 미국 섹터점수 {formatScore(selected.effective_us_score)}
+                {returnMissing(selected.us_return_pct)
+                  ? `미국 등락률 자료 없음 · 점수는 중간값 ${formatScore(selected.effective_us_score)}`
+                  : `미국 등락률 ${formatPct(selected.us_return_pct)} · 미국 섹터점수 ${formatScore(selected.effective_us_score)}`}
               </p>
               <p>미국 상장지수펀드 {usEtfLabel(selected)}</p>
               <p>미국 대표 종목 {usTickerLabel(selected)}</p>
               <p>한국 매칭 대표주 {krPairLabel(selected)}</p>
               <p>한국 매칭 상장지수펀드 {joinList(selected.kr_etfs)}</p>
               {selected.memo ? <p>선정 근거 {selected.memo}</p> : null}
-              {finiteNumber(selected.us_return_pct) == null ? (
-                <p>대체 시세 저장된 시세 없음</p>
+              {returnMissing(selected.us_return_pct) ? (
+                <p>저장된 미국 시세가 없어 등락률을 계산하지 못했습니다. 점수는 오르내림을 반영하지 않은 중간값입니다.</p>
               ) : fallbackLabel(selected.fallback_used) ? (
                 <p>대체 시세 {fallbackLabel(selected.fallback_used)}</p>
               ) : null}
@@ -474,7 +496,7 @@ export function UsSectorHeatmap({
               </button>
             </div>
             <p className="muted">
-              표시 {mappingRows.length} / 전체 {sectors.length}개 섹터
+              표시 {mappingRows.length} / 전체 {sectors.length}개 섹터. 점수는 50이 중간이고, 등락률 자료가 없으면 중간값 50.0을 표시합니다.
             </p>
             <p className="muted sector-scroll-hint">표는 옆으로 밀어 나머지 칸을 볼 수 있습니다.</p>
             <div className="sector-table-wrap">
@@ -515,7 +537,7 @@ export function UsSectorHeatmap({
                         </span>
                       </td>
                       <td>{formatPct(row.us_return_pct)}</td>
-                      <td>{formatScore(row.effective_us_score)}</td>
+                      <td>{formatScoreCell(row)}</td>
                       <td>{row.memo || "-"}</td>
                     </tr>
                   ))}
@@ -536,9 +558,7 @@ export function UsSectorHeatmap({
                   <p>미국 {usEtfLabel(row)} · {usTickerLabel(row)}</p>
                   <p>한국 {krPairLabel(row)}</p>
                   <p>{row.memo || "선정 근거 없음"}</p>
-                  <p>
-                    {formatPct(row.us_return_pct)} · 점수 {formatScore(row.effective_us_score)}
-                  </p>
+                  <p>{formatReturnScoreLine(row)}</p>
                 </article>
               ))}
             </div>
