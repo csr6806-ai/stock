@@ -52,7 +52,7 @@ npm run sync:vercel-env  # .env.local → Vercel env
 ```
 
 `main` 머지 후 **Vercel Production이 자동 배포**합니다. 웹 UI 변경은 텔레그램 `restart` / Oracle 봇 재기동이 필요 없습니다(봇·매매 프로세스와 별개).  
-헤더·로그인에 표시되는 화면 버전은 `web/src/lib/dashboard-version.ts` 의 `DASHBOARD_UI_VERSION`(현재 `v6.23`)이며, 운영 정본은 `utils/app_version.py` 와 맞춥니다. 형식은 `v6.23` 이고, 소스 배포마다 minor 를 올립니다. 미국 섹터 화면은 미국 종목·상장지수펀드를 `한글명 (코드)` 로 보여 주고, 한글명이 확인되지 않은 코드는 코드만 표시합니다.
+헤더·로그인에 표시되는 화면 버전은 `web/src/lib/dashboard-version.ts` 의 `DASHBOARD_UI_VERSION`(현재 `v6.24`)이며, 운영 정본은 `utils/app_version.py` 와 맞춥니다. 형식은 `v6.24` 이고, 소스 배포마다 minor 를 올립니다. 미국 섹터 화면은 미국 종목·상장지수펀드를 `한글명 (코드)` 로 보여 주고, 한글명이 확인되지 않은 코드는 코드만 표시합니다. 미국 등락률이 저장되어 있지 않으면 `등락률 자료 없음`과 중간 점수 `50.0`을 함께 보여 줍니다.
 
 Production URL 을 `NEXT_PUBLIC_SITE_URL` 에 넣고 다시 `sync:vercel-env` → Redeploy.
 
