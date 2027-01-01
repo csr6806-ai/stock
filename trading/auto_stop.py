@@ -495,7 +495,7 @@ def _sell(
     from utils.sell_cooldown import record_loss_sell, record_sell
     from utils.trade_strategy import strategy_scope
 
-    full = reason in ("hard", "stop", "trail")
+    full = reason in ("hard", "stop", "trail", "hold_expiry")
     mfe_pct, mae_pct = _mfe_mae_pct(entry)
     meta = (
         f" · MFE {mfe_pct:+.2f}% · MAE {mae_pct:+.2f}%"
@@ -511,6 +511,25 @@ def _sell(
             detail_out.append(msg)
         print(f"[auto_stop] {entry.label} 매도 생략: {msg}", flush=True)
         return False
+    from utils.sellable import resolve_order_qty, shortage_message
+
+    # 전량 청산은 미체결 매도에 묶인 수량을 풀고, 익절 일부는 가능 수량만 판다.
+    cancel_pending = full
+    able, note = resolve_order_qty(host, entry.stk_cd, qty, cancel_pending=cancel_pending)
+    if able <= 0:
+        release_sell(entry.stk_cd)
+        fail_msg = "매도가능수량 부족" + (f" · {note}" if note else "")
+        if detail_out is not None:
+            detail_out.append(fail_msg)
+        print(f"[auto_stop] {entry.label} 매도 생략: {fail_msg}", flush=True)
+        return False
+    if able < qty:
+        print(
+            f"[auto_stop] {entry.label} 매도 수량 {qty}주 → 매매가능 {able}주"
+            + (f" ({note})" if note else ""),
+            flush=True,
+        )
+        qty = able
     try:
         with strategy_scope(STRATEGY_TAG):
             register_order(
@@ -534,6 +553,21 @@ def _sell(
             detail_out.append(str(exc))
         _notify(f"[ERR] 자동 청산 {entry.label} 매도 주문 오류: {exc} ({SELL_RETRY_SEC}초 후 재시도)")
         return False
+    if result.get("return_code") not in (0, "0", None) and shortage_message(str(result.get("return_msg") or "")):
+        able2, note2 = resolve_order_qty(host, entry.stk_cd, qty, cancel_pending=True)
+        if able2 > 0:
+            try:
+                with strategy_scope(STRATEGY_TAG):
+                    result = fn_kt10001(host, entry.stk_cd, able2, fill_priority=True)
+                qty = able2
+                if note2:
+                    print(f"[auto_stop] {entry.label} 매도가능 재확인: {note2}", flush=True)
+            except Exception as exc:
+                release_sell(entry.stk_cd)
+                if detail_out is not None:
+                    detail_out.append(str(exc))
+                _notify(f"[ERR] 자동 청산 {entry.label} 매도 주문 오류: {exc} ({SELL_RETRY_SEC}초 후 재시도)")
+                return False
     if result.get("return_code") not in (0, "0", None):
         release_sell(entry.stk_cd)
         fail_msg = str(result.get("return_msg") or "알 수 없는 오류")

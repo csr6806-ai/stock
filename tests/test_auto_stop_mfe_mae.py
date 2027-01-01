@@ -10,6 +10,7 @@ from datetime import datetime
 from unittest import mock
 
 from trading import auto_stop as ast
+from trading.auto_stop import StopEntry
 from trading import exit_policy as ep
 from trading.trade_review import (
     RoundTrip,
@@ -183,6 +184,67 @@ class ReviewParseTest(unittest.TestCase):
         entry = ast.StopEntry(**{k: v for k, v in raw.items() if k in ast._FIELD_NAMES})
         self.assertEqual(entry.low_water, 0)
         self.assertFalse(entry.pre_tp1_armed)
+
+
+class AutoStopSellQtyTest(unittest.TestCase):
+    def test_full_exit_orders_tradeable_qty(self) -> None:
+        from trading import sell_claim
+
+        sell_claim.reset_sell_claims()
+        entry = StopEntry("111111", "실패종목", 10, 1000, 1200, "1", "2026-12-30T15:00:00", status="held")
+        placed: list[int] = []
+
+        def _order(_host, _code, qty, fill_priority=True):
+            placed.append(qty)
+            return {"return_code": 0, "ord_no": "9"}
+
+        with mock.patch("utils.sellable.resolve_order_qty", return_value=(4, "매매가능 4/10주")), mock.patch(
+            "api.kt10001.fn_kt10001", side_effect=_order
+        ), mock.patch("trading.trade_log.register_order"), mock.patch(
+            "trading.safety_guard.record_trade_result"
+        ), mock.patch("utils.sell_cooldown.record_sell"), mock.patch(
+            "utils.sell_cooldown.record_loss_sell"
+        ), mock.patch("trading.sell_followup.schedule_sell_followup"), mock.patch(
+            "trading.fractional_manager.manager.register_sell"
+        ), mock.patch.object(ast, "_notify"):
+            ok = ast._sell("host", entry, 10, 1100, 10, "hold_expiry")
+        sell_claim.reset_sell_claims()
+        self.assertTrue(ok)
+        self.assertEqual(placed, [4])
+
+    def test_shortage_retries_with_refreshed_qty(self) -> None:
+        from trading import sell_claim
+
+        sell_claim.reset_sell_claims()
+        entry = StopEntry("111111", "실패종목", 6, 1000, 1200, "1", "2026-12-30T15:00:00", status="held")
+        calls = {"n": 0}
+        placed: list[int] = []
+
+        def _order(_host, _code, qty, fill_priority=True):
+            calls["n"] += 1
+            placed.append(qty)
+            if calls["n"] == 1:
+                return {
+                    "return_code": 20,
+                    "return_msg": "[2000](800033:모의투자 매도가능수량이 부족합니다.)",
+                }
+            return {"return_code": 0, "ord_no": "8"}
+
+        with mock.patch(
+            "utils.sellable.resolve_order_qty", side_effect=[(6, ""), (2, "매도미체결 1/1건 취소")]
+        ), mock.patch("api.kt10001.fn_kt10001", side_effect=_order), mock.patch(
+            "trading.trade_log.register_order"
+        ), mock.patch("trading.safety_guard.record_trade_result"), mock.patch(
+            "utils.sell_cooldown.record_sell"
+        ), mock.patch("utils.sell_cooldown.record_loss_sell"), mock.patch(
+            "trading.sell_followup.schedule_sell_followup"
+        ), mock.patch("trading.fractional_manager.manager.register_sell"), mock.patch.object(
+            ast, "_notify"
+        ):
+            ok = ast._sell("host", entry, 6, 1100, 6, "stop")
+        sell_claim.reset_sell_claims()
+        self.assertTrue(ok)
+        self.assertEqual(placed, [6, 2])
 
 
 class SettingsDefaultTest(unittest.TestCase):

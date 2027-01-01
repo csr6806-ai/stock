@@ -163,3 +163,26 @@ def prepare_sell_qty(
         note_parts.append(f"매매가능 {hit.tradeable}/{hit.held}주")
     note = " · ".join(note_parts)
     return qty, hit.name, note
+
+
+def shortage_message(message: str) -> bool:
+    text = str(message or "")
+    return "800033" in text or "매도가능수량" in text
+
+
+def resolve_order_qty(
+    host: str,
+    stk_cd: str,
+    wanted: int,
+    *,
+    cancel_pending: bool,
+) -> tuple[int, str]:
+    """주문 직전 매매가능수량. 조회 실패 때만 요청 수량을 그대로 쓴다."""
+    try:
+        qty, _name, note = prepare_sell_qty(
+            host, stk_cd, wanted, cancel_pending=cancel_pending
+        )
+    except Exception as exc:
+        print(f"[sellable] {stk_cd} 매매가능 조회 실패, 요청 수량 유지: {exc}", flush=True)
+        return max(0, int(wanted or 0)), ""
+    return max(0, int(qty or 0)), note
