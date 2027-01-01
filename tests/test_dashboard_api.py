@@ -73,7 +73,7 @@ class DashboardAuthApiTest(unittest.TestCase):
         self.assertEqual(health.status_code, 200)
         body = health.json()
         self.assertEqual(body.get("status"), "ok")
-        self.assertEqual(body.get("ui_version"), "6.18")
+        self.assertEqual(body.get("ui_version"), "6.19")
 
     def test_login_success_and_rate_limit(self) -> None:
         ok = self.client.post(
@@ -457,12 +457,12 @@ class DashboardPasswordChangeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log_dir = Path(tmp) / "logs"
             log_dir.mkdir()
-            # 2026-12-25 is Friday. Weekend files are ignored by the loader.
-            (log_dir / "20261225_paper.csv").write_text(
+            # 2026-12-30 is a trading day. Holiday and weekend files are ignored.
+            (log_dir / "20261230_paper.csv").write_text(
                 "체결시간,종목명,매수매도,가격,수량,전략,남은주식수량,종목코드\n"
-                "2026-12-25 09:15:02,한화손해보험,매수,5200,3,auto_buy,3,000370\n"
-                "2026-12-25 10:40:11,한화손해보험,매도,5400,3,auto_sell,0,000370\n"
-                "2026-12-25 14:05:44,카카오,매도,41000,2,stls_손절,0,035720\n",
+                "2026-12-30 09:15:02,한화손해보험,매수,5200,3,auto_buy,3,000370\n"
+                "2026-12-30 10:40:11,한화손해보험,매도,5400,3,auto_sell,0,000370\n"
+                "2026-12-30 14:05:44,카카오,매도,41000,2,stls_손절,0,035720\n",
                 encoding="utf-8",
             )
             events_path = log_dir / "dashboard_events.jsonl"
@@ -505,6 +505,7 @@ class DashboardPasswordChangeTest(unittest.TestCase):
             self.assertEqual(buy_body["fill_summary"]["count"], 1)
             self.assertEqual(buy_body["fill_summary"]["name_count"], 1)
             self.assertIn("09:15:02", (buy_body["events"][0].get("body") or ""))
+            self.assertNotIn("매도 금액", buy_body["events"][0].get("body") or "")
             self.assertNotIn("000370", buy.text)
 
             sell_body = sell.json()
@@ -514,7 +515,13 @@ class DashboardPasswordChangeTest(unittest.TestCase):
             self.assertFalse(any("리스크 펄스" in title for title in sell_titles))
             self.assertEqual(sell_body["fill_summary"]["sell_count"], 1)
             self.assertEqual(sell_body["fill_summary"]["stop_count"], 1)
-            self.assertTrue(any(ev.get("category") == "STOP" for ev in sell_body["events"]))
+            self.assertEqual(sell_body["fill_summary"]["stop_amount"], 82000)
+            self.assertEqual(sell_body["fill_summary"]["take_amount"], 0)
+            stop_event = next(ev for ev in sell_body["events"] if ev.get("category") == "STOP")
+            self.assertIn("매도 82,000원", stop_event.get("title") or "")
+            self.assertIn("매도 금액 82,000원", stop_event.get("body") or "")
+            plain_sell = next(ev for ev in sell_body["events"] if ev.get("category") == "SELL")
+            self.assertNotIn("매도 금액", plain_sell.get("body") or "")
             self.assertNotIn("035720", sell.text)
 
             whole_events = whole.json().get("events") or []
@@ -538,18 +545,18 @@ class DashboardPasswordChangeTest(unittest.TestCase):
             root = Path(tmp)
             log_dir = root / "logs"
             log_dir.mkdir()
-            (log_dir / "20261225_paper.csv").write_text(
+            (log_dir / "20261230_paper.csv").write_text(
                 "체결시간,종목명,매수매도,가격,수량,전략,남은주식수량,종목코드\n"
-                "2026-12-25 10:40:11,한화손해보험,매도,5400,3,auto_sell,0,000370\n"
-                "2026-12-25 11:05:00,삼성전자,매도,78000,1,stls_익절,0,005930\n"
-                "2026-12-25 13:10:00,카카오,매도,42000,2,auto_stop,0,035720\n"
-                "2026-12-25 14:05:44,카카오,매도,41000,2,stls_손절,0,035720\n",
+                "2026-12-30 10:40:11,한화손해보험,매도,5400,3,auto_sell,0,000370\n"
+                "2026-12-30 11:05:00,삼성전자,매도,78000,1,stls_익절,0,005930\n"
+                "2026-12-30 13:10:00,카카오,매도,42000,2,auto_stop,0,035720\n"
+                "2026-12-30 14:05:44,카카오,매도,41000,2,stls_손절,0,035720\n",
                 encoding="utf-8",
             )
             journal = root / "order_journal.csv"
             journal.write_text(
                 "일시,모드,코드,종목명,구분,수량,전략,사유,종합,수급,차트,섹터,시황,유동성,재료\n"
-                "2026-12-25 13:09:40,paper,035720,카카오,sell,2,auto_stop,1차 익절 (터치 확인) · 현재가 42,000원 · 손절가 40,000원,,,,,,,\n",
+                "2026-12-30 13:09:40,paper,035720,카카오,sell,2,auto_stop,1차 익절 (터치 확인) · 현재가 42,000원 · 손절가 40,000원,,,,,,,\n",
                 encoding="utf-8",
             )
             with mock.patch.object(paths, "_LOG_DIR", log_dir), mock.patch.object(
@@ -565,9 +572,13 @@ class DashboardPasswordChangeTest(unittest.TestCase):
             self.assertEqual(body["fill_summary"]["take_count"], 2)
             self.assertEqual(body["fill_summary"]["stop_count"], 1)
             self.assertEqual(body["fill_summary"]["sell_count"], 1)
+            self.assertEqual(body["fill_summary"]["take_amount"], 162000)
+            self.assertEqual(body["fill_summary"]["stop_amount"], 82000)
             self.assertEqual(len(take_rows), 2)
             self.assertTrue(any(ev.get("side_label") == "익절" for ev in take_rows))
             self.assertTrue(any("1차 익절" in (ev.get("body") or "") for ev in take_rows))
+            self.assertTrue(any("매도 금액 78,000원" in (ev.get("body") or "") for ev in take_rows))
+            self.assertTrue(any("매도 84,000원" in (ev.get("title") or "") for ev in take_rows))
             self.assertNotIn("005930", sell.text)
             self.assertNotIn("035720", sell.text)
 

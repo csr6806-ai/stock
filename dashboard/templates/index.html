@@ -1159,7 +1159,8 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
         const q=(document.getElementById('eventSearch')||{}).value||'';
         const fill=lastFillSummary;
         const hist=lastHistorySummary;
-        const fillNote=fill?(' · 실제 체결 '+fill.count+'건 · 종목 '+fill.name_count+'개 · 최근 '+fill.lookback_days+'일'+(fill.stop_count?(' · 손절 '+fill.stop_count+'건'):'')+(fill.take_count?(' · 익절 '+fill.take_count+'건'):'')):'';
+        const won=n=>Number(n||0).toLocaleString('ko-KR')+'원';
+        const fillNote=fill?(' · 실제 체결 '+fill.count+'건 · 종목 '+fill.name_count+'개 · 최근 '+fill.lookback_days+'일'+(fill.stop_count?(' · 손절 '+fill.stop_count+'건 · 손절 매도 '+won(fill.stop_amount)): '')+(fill.take_count?(' · 익절 '+fill.take_count+'건 · 익절 매도 '+won(fill.take_amount)): '')):'';
         const histNote=hist?(activeCat==='SCHEDULE'?(' · 실제 기록 '+hist.count+'건 · 스케줄 '+hist.schedule_count+' · 추천 '+hist.recommend_count):(' · 실제 기록 '+hist.count+'건 · 배포 '+hist.deploy_count+' · 오류 '+hist.error_count)):'';
         const kindNote=historyKind?(historyKind==='schedule'?' · 스케줄만':(historyKind==='recommend'?' · 추천만':(historyKind==='error'?' · 오류만':' · 배포만'))):'';
         feedStatus.textContent='적용 필터: '+(catHit?catHit.label:'전체')+(String(q).trim()?' · 검색 '+String(q).trim():'')+fillNote+histNote+kindNote+' · 표시 '+shown.length+'건';
@@ -1402,7 +1403,7 @@ const CATS=[{id:'',label:'전체'},{id:'BUY',label:'매수'},{id:'SELL',label:'�
       if(activeCat) u.searchParams.set('category', activeCat); if(q) u.searchParams.set('q', q); u.searchParams.set('limit', String(requestLimit));
       if(!lastEvents.length) document.getElementById('feed').innerHTML='<div class="skeleton"></div><div class="skeleton short"></div><div class="skeleton"></div><div class="skeleton short"></div>';
       const d=await jget(u); const events=d.events||[];
-      lastFillSummary=(activeCat==='BUY'||activeCat==='SELL')?(d.fill_summary||{count:0,name_count:0,lookback_days:14,stop_count:0,take_count:0}):null;
+      lastFillSummary=(activeCat==='BUY'||activeCat==='SELL')?(d.fill_summary||{count:0,name_count:0,lookback_days:14,stop_count:0,take_count:0,stop_amount:0,take_amount:0}):null;
       lastHistorySummary=recordFilter?(d.history_summary||{count:0,schedule_count:0,recommend_count:0,deploy_count:0,error_count:0}):null;
       const newest=events[0]; const key=newest?`${newest.ts}|${newest.category}|${newest.title}`:'';
       const sameQuery=lastEventQuery===queryKey;
