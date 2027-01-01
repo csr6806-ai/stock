@@ -19,8 +19,10 @@ _CORR_RANK = {"상": 3, "중": 2, "하": 1}
 _PROXY_TICKERS = (("ND", "QQQ"), ("NY", "SPY"))
 _MAPPING_CACHE: dict[str, tuple[tuple[int, int], dict[str, "SectorMatch"], dict[str, list["SectorMatch"]]]] = {}
 _WORKBOOK_CACHE: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+_US_NAME_CACHE: tuple[tuple[int, int], dict[str, str]] | None = None
 _KST = timezone(timedelta(hours=9))
 _SOURCE_FILE = "config/data/us_kr_sector_mapping.xlsx"
+_US_NAME_FILE = _ROOT / "web" / "src" / "lib" / "us-symbol-names.json"
 
 QuoteFn = Callable[[str, str, str], Any]
 DailyFn = Callable[..., Any]
@@ -28,6 +30,52 @@ DailyFn = Callable[..., Any]
 
 def _clamp(value: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, value))
+
+
+def _has_hangul(text: str) -> bool:
+    return any("가" <= ch <= "힣" for ch in text)
+
+
+def us_symbol_key(raw: Any) -> str:
+    text = str(raw or "").strip().upper()
+    note_at = text.find("(")
+    if note_at >= 0:
+        text = text[:note_at]
+    return text.strip()
+
+
+def load_us_symbol_names() -> dict[str, str]:
+    """웹에 묶어 둔 미국 종목 한글명. 시세 API는 호출하지 않는다."""
+    global _US_NAME_CACHE
+    path = _US_NAME_FILE
+    try:
+        stamp = path.stat()
+        key = (int(stamp.st_mtime_ns), int(stamp.st_size))
+    except OSError:
+        return {}
+    if _US_NAME_CACHE and _US_NAME_CACHE[0] == key:
+        return dict(_US_NAME_CACHE[1])
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    names: dict[str, str] = {}
+    if isinstance(raw, dict):
+        for code, name in raw.items():
+            label = str(name or "").strip()
+            symbol = us_symbol_key(code)
+            if symbol and label and _has_hangul(label):
+                names[symbol] = label
+    _US_NAME_CACHE = (key, names)
+    return dict(names)
+
+
+def us_symbol_name(raw: Any) -> str:
+    return load_us_symbol_names().get(us_symbol_key(raw), "")
+
+
+def _us_names(symbols: list[str]) -> list[str]:
+    return [us_symbol_name(symbol) for symbol in symbols]
 
 
 def _split_csv(raw: Any) -> list[str]:
@@ -1089,6 +1137,8 @@ def heatmap_snapshot(*, map_path: str | None = None, cache_path: str | None = No
                 "kr_codes": kr_codes,
                 "us_etfs": us_etfs,
                 "us_tickers": us_tickers,
+                "us_etf_names": _us_names(us_etfs),
+                "us_names": _us_names(us_tickers),
                 "kr_names": kr_names,
                 "kr_pairs": list(base.get("kr_pairs") or _kr_pairs(kr_names, kr_codes)),
                 "kr_etfs": list(base.get("kr_etfs") or []),

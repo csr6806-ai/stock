@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { usSymbolList, usSymbolSearchText } from "@/lib/us-symbol-label";
 
 export type KrPair = {
   name?: string;
@@ -17,6 +18,8 @@ export type SectorTile = {
   kr_codes?: string[];
   us_etfs?: string[];
   us_tickers?: string[];
+  us_etf_names?: string[];
+  us_names?: string[];
   kr_names?: string[];
   kr_pairs?: KrPair[];
   kr_etfs?: string[];
@@ -144,6 +147,14 @@ function krPairs(row: SectorTile): KrPair[] {
   return pairs;
 }
 
+function usTickerLabel(row: SectorTile): string {
+  return usSymbolList(row.us_tickers, row.us_names);
+}
+
+function usEtfLabel(row: SectorTile): string {
+  return usSymbolList(row.us_etfs, row.us_etf_names);
+}
+
 function krPairLabel(row: SectorTile): string {
   const pairs = krPairs(row);
   if (pairs.length === 0) return "-";
@@ -175,8 +186,8 @@ function searchBlob(row: SectorTile): string {
     row.sub_sector,
     row.sector_code,
     row.gics_major,
-    ...(row.us_etfs || []),
-    ...(row.us_tickers || []),
+    ...usSymbolSearchText(row.us_etfs, row.us_etf_names),
+    ...usSymbolSearchText(row.us_tickers, row.us_names),
     ...(row.kr_names || []),
     ...(row.kr_codes || []),
     ...(row.kr_etfs || []),
@@ -222,8 +233,8 @@ function downloadCsv(rows: SectorTile[]) {
         row.gics_major || "",
         row.sub_sector || "",
         row.sector_code || "",
-        joinList(row.us_etfs) === "-" ? "" : joinList(row.us_etfs),
-        joinList(row.us_tickers) === "-" ? "" : joinList(row.us_tickers),
+        usEtfLabel(row) === "-" ? "" : usEtfLabel(row),
+        usTickerLabel(row) === "-" ? "" : usTickerLabel(row),
         krPairLabel(row) === "-" ? "" : krPairLabel(row),
         joinList(row.kr_etfs) === "-" ? "" : joinList(row.kr_etfs),
         row.corr_strength || "",
@@ -394,8 +405,8 @@ export function UsSectorHeatmap({
               <p>
                 미국 등락률 {formatPct(selected.us_return_pct)} · 미국 섹터점수 {formatScore(selected.effective_us_score)}
               </p>
-              <p>미국 상장지수펀드 {joinList(selected.us_etfs)}</p>
-              <p>미국 대표 종목 {joinList(selected.us_tickers)}</p>
+              <p>미국 상장지수펀드 {usEtfLabel(selected)}</p>
+              <p>미국 대표 종목 {usTickerLabel(selected)}</p>
               <p>한국 매칭 대표주 {krPairLabel(selected)}</p>
               <p>한국 매칭 상장지수펀드 {joinList(selected.kr_etfs)}</p>
               {selected.memo ? <p>선정 근거 {selected.memo}</p> : null}
@@ -491,8 +502,8 @@ export function UsSectorHeatmap({
                         {row.sub_sector || "-"}
                         {row.sector_code ? ` (${row.sector_code})` : ""}
                       </td>
-                      <td>{joinList(row.us_etfs)}</td>
-                      <td>{joinList(row.us_tickers)}</td>
+                      <td>{usEtfLabel(row)}</td>
+                      <td>{usTickerLabel(row)}</td>
                       <td>{krPairLabel(row)}</td>
                       <td>{joinList(row.kr_etfs)}</td>
                       <td>
@@ -522,7 +533,7 @@ export function UsSectorHeatmap({
                     {row.gics_major || "-"} · <span className={corrBadgeClass(row.corr_strength)}>{row.corr_strength || "-"}</span> ·{" "}
                     {enabledLabel(row.enabled)}
                   </p>
-                  <p>미국 {joinList(row.us_etfs)} · {joinList(row.us_tickers)}</p>
+                  <p>미국 {usEtfLabel(row)} · {usTickerLabel(row)}</p>
                   <p>한국 {krPairLabel(row)}</p>
                   <p>{row.memo || "선정 근거 없음"}</p>
                   <p>
