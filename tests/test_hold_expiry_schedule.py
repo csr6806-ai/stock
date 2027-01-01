@@ -297,3 +297,56 @@ class HoldExpiryScheduleTest(unittest.TestCase):
         sell_claim.reset_sell_claims()
         self.assertTrue(ok)
         self.assertEqual(detail, "")
+
+    def test_hold_sell_orders_tradeable_qty_when_held_is_higher(self) -> None:
+        from trading import hold_expiry_schedule, sell_claim
+
+        sell_claim.reset_sell_claims()
+        placed: list[int] = []
+
+        def _order(_host, _code, qty, fill_priority=True):
+            placed.append(qty)
+            return {"return_code": 0, "ord_no": "1"}
+
+        with mock.patch.object(hold_expiry_schedule, "_held_qty", return_value=10), mock.patch(
+            "trading.auto_stop.list_stops", return_value=[]
+        ), mock.patch(
+            "utils.sellable.resolve_order_qty", return_value=(4, "매매가능 4/10주")
+        ), mock.patch("api.kt10001.fn_kt10001", side_effect=_order), mock.patch(
+            "trading.trade_log.register_order"
+        ):
+            ok, detail = hold_expiry_schedule._sell_one("host", "111111", "실패종목", 10, 1200, "만기")
+        sell_claim.reset_sell_claims()
+        self.assertTrue(ok)
+        self.assertEqual(detail, "")
+        self.assertEqual(placed, [4])
+
+    def test_hold_sell_retries_after_sellable_shortage(self) -> None:
+        from trading import hold_expiry_schedule, sell_claim
+
+        sell_claim.reset_sell_claims()
+        calls = {"n": 0}
+        placed: list[int] = []
+
+        def _order(_host, _code, qty, fill_priority=True):
+            calls["n"] += 1
+            placed.append(qty)
+            if calls["n"] == 1:
+                return {
+                    "return_code": 20,
+                    "return_msg": "[2000](800033:모의투자 매도가능수량이 부족합니다.)",
+                }
+            return {"return_code": 0, "ord_no": "2"}
+
+        with mock.patch.object(hold_expiry_schedule, "_held_qty", return_value=6), mock.patch(
+            "trading.auto_stop.list_stops", return_value=[]
+        ), mock.patch(
+            "utils.sellable.resolve_order_qty", side_effect=[(6, ""), (3, "매도미체결 1/1건 취소")]
+        ), mock.patch("api.kt10001.fn_kt10001", side_effect=_order), mock.patch(
+            "trading.trade_log.register_order"
+        ):
+            ok, detail = hold_expiry_schedule._sell_one("host", "111111", "실패종목", 6, 1200, "만기")
+        sell_claim.reset_sell_claims()
+        self.assertTrue(ok)
+        self.assertEqual(detail, "")
+        self.assertEqual(placed, [6, 3])

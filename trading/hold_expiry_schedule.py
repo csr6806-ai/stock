@@ -85,7 +85,9 @@ def _sell_one(host: str, code: str, name: str, qty: int, price: int, reason: str
         return True, ""
     if current is not None:
         qty = min(qty, current)
-    if sell_claimed(norm) or _pending_sell(host, norm):
+    # 다른 매도가 진행 중이면 중복 주문을 내지 않는다. 미체결만 남은 경우는
+    # 아래에서 해제하고 매매가능 수량으로 다시 판다.
+    if sell_claimed(norm):
         return True, ""
     for entry in list_stops():
         if normalize_stk_cd(entry.stk_cd) != norm:
@@ -103,10 +105,26 @@ def _sell_one(host: str, code: str, name: str, qty: int, price: int, reason: str
     from api.kt10001 import fn_kt10001
     from trading.sell_claim import claim_sell, release_sell
     from trading.trade_log import register_order
+    from utils.sellable import resolve_order_qty, shortage_message
     from utils.trade_strategy import strategy_scope
 
     if not claim_sell(norm):
         return True, ""
+    able, note = resolve_order_qty(host, norm, qty, cancel_pending=True)
+    if able <= 0:
+        release_sell(norm)
+        if _already_handled(host, norm, qty) or (_held_qty(host, norm) or 0) <= 0:
+            return True, ""
+        message = "매도가능수량 부족" + (f" · {note}" if note else "")
+        print(f"[hold_expiry] {name} 매도 실패: {message}", flush=True)
+        return False, message
+    if able < qty:
+        print(
+            f"[hold_expiry] {name} 매도 수량 {qty}주 → 매매가능 {able}주"
+            + (f" ({note})" if note else ""),
+            flush=True,
+        )
+        qty = able
     try:
         with strategy_scope("auto_stop"):
             register_order(
@@ -122,11 +140,22 @@ def _sell_one(host: str, code: str, name: str, qty: int, price: int, reason: str
         release_sell(norm)
         print(f"[hold_expiry] {name} 매도 오류: {exc}", flush=True)
         return False, str(exc)
+    if result.get("return_code") not in (0, "0", None) and shortage_message(str(result.get("return_msg") or "")):
+        able2, _note2 = resolve_order_qty(host, norm, qty, cancel_pending=True)
+        if able2 > 0:
+            try:
+                with strategy_scope("auto_stop"):
+                    result = fn_kt10001(host, norm, able2, fill_priority=True)
+                qty = able2
+            except Exception as exc:
+                release_sell(norm)
+                print(f"[hold_expiry] {name} 매도 오류: {exc}", flush=True)
+                return False, str(exc)
     if result.get("return_code") not in (0, "0", None):
         message = str(result.get("return_msg") or "알 수 없는 오류")
         release_sell(norm)
         print(f"[hold_expiry] {name} 매도 실패: {message}", flush=True)
-        if "800033" in message or "매도가능수량" in message:
+        if shortage_message(message):
             if _already_handled(host, norm, qty):
                 return True, ""
         return False, message

@@ -10,6 +10,7 @@ from utils.sellable import (
     cancel_pending_sells,
     fetch_sellable_holdings,
     prepare_sell_qty,
+    resolve_order_qty,
 )
 
 
@@ -88,6 +89,22 @@ class PrepareSellQtyTest(unittest.TestCase):
         self.assertEqual(qty, 415)
         self.assertEqual(name, "청담글로벌")
         self.assertIn("취소", note)
+
+    def test_resolve_keeps_zero_when_tradeable_is_zero(self) -> None:
+        holding = SellableHolding("020560", "아시아나항공", 216, 0)
+        with (
+            mock.patch("utils.sellable.cancel_pending_sells", return_value=(0, 0)),
+            mock.patch("utils.sellable.fetch_sellable_holdings", return_value=[holding]),
+        ):
+            qty, note = resolve_order_qty("https://host", "020560", 216, cancel_pending=True)
+        self.assertEqual(qty, 0)
+        self.assertIn("매매가능 0/216", note)
+
+    def test_resolve_falls_back_only_when_lookup_fails(self) -> None:
+        with mock.patch("utils.sellable.prepare_sell_qty", side_effect=RuntimeError("조회 실패")):
+            qty, note = resolve_order_qty("https://host", "020560", 7, cancel_pending=False)
+        self.assertEqual(qty, 7)
+        self.assertEqual(note, "")
 
 
 class SellAllUsesTradeableTest(unittest.TestCase):
