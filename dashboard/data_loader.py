@@ -489,6 +489,13 @@ def _strategy_label(tag: str) -> str:
         return tag or "전략 기록 없음"
 
 
+def _fill_amount(row: dict) -> int:
+    try:
+        return int(row.get("price") or 0) * int(row.get("qty") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _fill_strategy_line(label: str) -> str:
     text = str(label or "").strip() or "전략 기록 없음"
     if text.startswith("전략"):
@@ -695,30 +702,41 @@ def load_trade_fill_events(
     sell_count = sum(1 for row in fills if row["category"] == "SELL")
     stop_count = sum(1 for row in fills if row["category"] == "STOP")
     take_count = sum(1 for row in fills if row["category"] == "TAKE")
+    stop_amount = sum(_fill_amount(row) for row in fills if row["category"] == "STOP")
+    take_amount = sum(_fill_amount(row) for row in fills if row["category"] == "TAKE")
     events = []
     for row in fills[:limit]:
         when = row["time"]
+        amount = _fill_amount(row)
+        exit_fill = row["category"] in ("STOP", "TAKE")
+        title = f"{row['name']} {row['qty']}주 · {row['price']:,}원"
+        if exit_fill:
+            title += f" · 매도 {amount:,}원"
+        body_lines = [
+            f"체결 시각 {when:%Y-%m-%d %H:%M:%S}",
+            f"종목 {row['name']}",
+            f"구분 {row['side_label']}",
+            f"수량 {row['qty']}주",
+            f"가격 {row['price']:,}원",
+        ]
+        if exit_fill:
+            body_lines.append(f"매도 금액 {amount:,}원")
+        body_lines.append(_fill_strategy_line(row["strategy_label"]))
+        reason_head = _reason_head(row.get("reason") or "")
+        if reason_head:
+            body_lines.append(f"사유 {reason_head}")
+        body_lines.append(f"계좌 {row['mode_label']}")
         events.append(
             {
                 "ts": when.replace(tzinfo=_KST).isoformat(timespec="seconds"),
                 "category": row["category"],
-                "title": f"{row['name']} {row['qty']}주 · {row['price']:,}원",
-                "body": "\n".join(
-                    [
-                        f"체결 시각 {when:%Y-%m-%d %H:%M:%S}",
-                        f"종목 {row['name']}",
-                        f"구분 {row['side_label']}",
-                        f"수량 {row['qty']}주",
-                        f"가격 {row['price']:,}원",
-                        _fill_strategy_line(row["strategy_label"]),
-                        *( [f"사유 {_reason_head(row.get('reason') or '')}"] if _reason_head(row.get("reason") or "") else [] ),
-                        f"계좌 {row['mode_label']}",
-                    ]
-                ),
+                "title": title,
+                "body": "\n".join(body_lines),
                 "names": [row["name"]],
                 "source": "fill",
                 "qty": row["qty"],
                 "price": row["price"],
+                "amount": amount,
                 "side_label": row["side_label"],
             }
         )
@@ -735,6 +753,8 @@ def load_trade_fill_events(
                 "sell_count": sell_count,
                 "stop_count": stop_count,
                 "take_count": take_count,
+                "stop_amount": stop_amount,
+                "take_amount": take_amount,
                 "lookback_days": max(1, min(int(days or _FILL_LOOKBACK_DAYS), 90)),
             },
         }
